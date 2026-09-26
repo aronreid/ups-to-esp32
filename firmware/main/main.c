@@ -21,6 +21,7 @@
 #include "freertos/task.h"
 #include "nvs_flash.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 
 static const char *TAG = "main";
 
@@ -114,6 +115,28 @@ static void factory_gesture_task(void *arg)
     }
 }
 
+#if CONFIG_UPSA_MEM_DIAG
+/* Heap and stacks, measured. Stack is reported as bytes NEVER used, so a task
+ * sized with a small figure here is the one to look at, and a large one is
+ * memory given back by shrinking its stack. */
+static void mem_diag_task(void *arg)
+{
+    static TaskStatus_t st[24];
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(10000));
+        ESP_LOGI("memdiag", "heap internal free %u, lowest %u, largest block %u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        UBaseType_t n = uxTaskGetSystemState(st, sizeof(st) / sizeof(st[0]), NULL);
+        for (UBaseType_t i = 0; i < n; i++) {
+            ESP_LOGI("memdiag", "  stack unused %5u  %s",
+                     (unsigned)st[i].usStackHighWaterMark, st[i].pcTaskName);
+        }
+    }
+}
+#endif
+
 void app_main(void)
 {
     esp_err_t err = nvs_flash_init();
@@ -138,6 +161,9 @@ void app_main(void)
     ESP_ERROR_CHECK(ota_start());
 
     xTaskCreate(factory_gesture_task, "factory_btn", 2560, NULL, 2, NULL);
+#if CONFIG_UPSA_MEM_DIAG
+    xTaskCreate(mem_diag_task, "memdiag", 3072, NULL, 1, NULL);
+#endif
 
     ESP_LOGI(TAG, "%s up", BOARD_NAME);
 

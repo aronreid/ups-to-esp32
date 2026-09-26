@@ -43,6 +43,8 @@ run "firmware: OTA states match the page" python3 "$here/test_ota_states.py"
 run "firmware: JSON escaping"          python3 "$here/test_json_escape.py"
 run "firmware: OLED shows every LED state" python3 "$here/test_display_parity.py"
 run "firmware: release notes abridging" python3 "$here/test_release_notes.py"
+run "firmware: Tripp Lite legacy protocol" python3 "$here/test_tripplite_legacy.py"
+run "firmware: Prometheus /metrics" python3 "$here/test_metrics.py"
 run "docs: published schematic matches the design" python3 "$here/test_schematic_docs.py"
 
 echo

@@ -60,6 +60,12 @@ jobs:
         run: python3 tools/test/test_release_notes.py
       - name: published schematic matches the design
         run: python3 tools/test/test_schematic_docs.py
+      # No legacy Tripp Lite has been on the bench: this is the evidence the
+      # port of NUT's decoding is right, against the replies NUT documents.
+      - name: Tripp Lite legacy protocol
+        run: python3 tools/test/test_tripplite_legacy.py
+      - name: Prometheus /metrics format and naming
+        run: python3 tools/test/test_metrics.py
 
   firmware:
     name: firmware builds (ESP-IDF ${{ matrix.idf }})

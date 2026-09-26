@@ -49,6 +49,38 @@ cannot store one.** The usage is absent from its report descriptor, so there is
 nowhere on the UPS to write it and nothing to read back. The firmware detects
 this and does not offer the control. The APC does carry the field.
 
+## Supported but not yet tested: Tripp Lite
+
+Tripp Lite has two USB interfaces, and the firmware now handles both. **Neither
+has been run against a real Tripp Lite yet**; both are ports of Network UPS
+Tools, which does run on them.
+
+- **Standard HID** (current models: AVR, ECO, INTERNET, OMNI, SMART, SMX, SU;
+  USB ID `09ae:` + the protocol number, e.g. `2010`, `3015`). The generic
+  parser reads these. `ups_profiles.c` adds NUT's `tripplite-hid.c` corrections:
+  battery voltage x0.1 on protocols 1xxx-2xxx, the SMART1500LCDT scaling on
+  3016/3024, a chemistry-string workaround on 1003 and 2005, and status flags
+  moved back to the Battery System page where a unit (OMNI1000LCD) misplaces
+  them -- without which such a unit would never be seen on battery.
+- **Legacy protocol** (older OMNIVS, SMARTPRO, some SMART and INTERNETOFFICE
+  revisions; USB ID `09ae:0001`). A vendor protocol, not HID Power Device: short
+  commands by SET_REPORT, replies on the interrupt endpoint. `tripplite_legacy.c`
+  ports NUT's `tripplite_usb.c` decoding for all six protocol variants (1001,
+  2001, 3003, 0004, 3005, 3017), and turns the UPS's watchdog off at start-up as
+  NUT does. It reports status, battery voltage, input and output voltage,
+  frequency and load; **battery charge is estimated from voltage**, because
+  these units do not report it. Controls (self-test, beeper, shutdown) are not
+  ported. `tools/test/test_tripplite_legacy.py` checks the decoding against the
+  example replies NUT documents from real units.
+
+  Before this, a legacy unit parsed to zero fields, failed every poll, and sent
+  the board into its VBUS recovery loop, power-cycling the UPS's USB port on a
+  backoff indefinitely.
+
+Not ported: NUT reads Tripp Lite's `UPS.PowerSummary.Voltage` as output voltage,
+where APC uses the same path for battery voltage. That needs a capture to
+settle, not a guess.
+
 ## Known vendor quirks
 
 **CyberPower voltage scaling.** Several CPS models report `output.voltage` with

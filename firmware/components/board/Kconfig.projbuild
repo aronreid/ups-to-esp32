@@ -64,6 +64,16 @@ config UPSA_HAVE_OLED
         Only offered on boards whose header takes a standard module as
         seated. Rev A's does not; see UPSA_BOARD_OLED_OK.
 
+config UPSA_MEM_DIAG
+    bool "Log heap and task stack use every 10 s (diagnostics)"
+    default n
+    select FREERTOS_USE_TRACE_FACILITY
+    help
+        Logs internal heap free, lowest-ever free and largest free block, and
+        every task's unused stack. For sizing stacks and buffers against
+        measured use rather than guesses; off in releases, where the trace
+        facility it needs costs a little RAM of its own.
+
 config UPSA_VBUS_CYCLE_MS
     int "VBUS off-time when power-cycling a wedged UPS interface (ms)"
     default 2000

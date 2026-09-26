@@ -2,6 +2,7 @@
 #include "webui.h"
 #include "ups_hid.h"
 #include "netmgr.h"
+#include "metrics.h"
 #include "nut_server.h"
 #include "ota.h"
 #include "nvs.h"
@@ -83,6 +84,39 @@ static int json_num(char *p, size_t cap, const char *name, float v, bool last)
     return snprintf(p, cap, "\"%s\":null%s", name, last ? "" : ",");
 }
 
+/* HOW MANY TIMES HAS THIS BOARD CRASHED? Counted in NVS, because uptime
+ * and last_reset only describe the CURRENT life: a board that panics,
+ * reboots in under a second and rejoins Wi-Fi looks perfectly healthy
+ * thirty seconds later, and the only trace is a reset reason nobody reads.
+ * One did exactly that here and it was found by chance.
+ *
+ * Counted once per boot, on the first request served -- /api/status or
+ * /metrics, whichever comes first -- and only for the reasons that mean
+ * something went wrong, not for an ordinary power-on or a deliberate restart
+ * after an update. */
+static uint32_t crash_count(void)
+{
+    static bool counted;
+    static uint32_t crashes;
+    if (!counted) {
+        counted = true;
+        esp_reset_reason_t rr = esp_reset_reason();
+        nvs_handle_t h;
+        if (nvs_open("upsa", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_get_u32(h, "crashes", &crashes);
+            if (rr == ESP_RST_PANIC || rr == ESP_RST_TASK_WDT ||
+                rr == ESP_RST_INT_WDT || rr == ESP_RST_WDT ||
+                rr == ESP_RST_BROWNOUT) {
+                crashes++;
+                nvs_set_u32(h, "crashes", crashes);
+                nvs_commit(h);
+            }
+            nvs_close(h);
+        }
+    }
+    return crashes;
+}
+
 static esp_err_t get_status(httpd_req_t *req)
 {
     /* Evidence for the OTA confirm gate: the server is answering, not merely
@@ -129,32 +163,7 @@ static esp_err_t get_status(httpd_req_t *req)
                    "reset-reason table must match esp_reset_reason_t");
     esp_reset_reason_t rr = esp_reset_reason();
 
-    /* HOW MANY TIMES HAS THIS BOARD CRASHED? Counted in NVS, because uptime
-     * and last_reset only describe the CURRENT life: a board that panics,
-     * reboots in under a second and rejoins Wi-Fi looks perfectly healthy
-     * thirty seconds later, and the only trace is a reset reason nobody reads.
-     * One did exactly that here and it was found by chance.
-     *
-     * Counted once per boot, on the first request served, and only for the
-     * reasons that mean something went wrong -- not for an ordinary power-on
-     * or a deliberate restart after an update. */
-    static bool counted;
-    static uint32_t crashes;
-    if (!counted) {
-        counted = true;
-        nvs_handle_t h;
-        if (nvs_open("upsa", NVS_READWRITE, &h) == ESP_OK) {
-            nvs_get_u32(h, "crashes", &crashes);
-            if (rr == ESP_RST_PANIC || rr == ESP_RST_TASK_WDT ||
-                rr == ESP_RST_INT_WDT || rr == ESP_RST_WDT ||
-                rr == ESP_RST_BROWNOUT) {
-                crashes++;
-                nvs_set_u32(h, "crashes", crashes);
-                nvs_commit(h);
-            }
-            nvs_close(h);
-        }
-    }
+    uint32_t crashes = crash_count();
     const char *why = (rr < sizeof(RST) / sizeof(RST[0])) ? RST[rr] : "unknown";
 
     n += snprintf(buf + n, sizeof(buf) - n,
@@ -235,6 +244,37 @@ static esp_err_t get_status(httpd_req_t *req)
 
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, n);
+}
+
+static void metrics_chunk(void *ctx, const char *text)
+{
+    httpd_resp_sendstr_chunk((httpd_req_t *)ctx, text);
+}
+
+/* Prometheus scrape target. Streamed line by line through metrics_render(),
+ * so its size never has to fit a buffer: the UPS side grows with what the UPS
+ * reports. See metrics.h for the naming. */
+static esp_err_t get_metrics(httpd_req_t *req)
+{
+    static ups_data_t d;                /* static for the stack; one server task */
+    ups_hid_get(&d);
+    const esp_app_desc_t *app = esp_app_get_description();
+    metrics_src_t m = {
+        .ups = &d,
+        .ups_name = nut_server_ups_name(),
+        .board = BOARD_NAME,
+        .version = app->version,
+        .hostname = netmgr_hostname(),
+        .uptime_s = (uint64_t)(esp_timer_get_time() / 1000000),
+        .heap_free = esp_get_free_heap_size(),
+        .heap_min_free = esp_get_minimum_free_heap_size(),
+        .wifi_rssi = netmgr_rssi(),
+        .nut_clients = nut_server_clients(),
+        .crashes = crash_count(),
+    };
+    httpd_resp_set_type(req, "text/plain; version=0.0.4; charset=utf-8");
+    metrics_render(&m, metrics_chunk, req);
+    return httpd_resp_sendstr_chunk(req, NULL);
 }
 
 static esp_err_t post_ups_reset(httpd_req_t *req)
@@ -531,14 +571,14 @@ static esp_err_t post_reboot(httpd_req_t *req)
 
 /* One place that knows how many routes there are, used both to size the
  * server's handler table and to walk it. */
-#define ROUTE_COUNT 13
+#define ROUTE_COUNT 14
 
 esp_err_t webui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
-    /* The default is 8 and this serves 13. Exceeding it used to abort inside
+    /* The default is 8 and this serves 14. Exceeding it used to abort inside
      * ESP_ERROR_CHECK below, which boot-looped the device -- it is set from the
      * table rather than a round number so adding a route cannot reintroduce
      * that. */
@@ -564,6 +604,7 @@ esp_err_t webui_start(void)
     static const httpd_uri_t routes[] = {
         { .uri = "/",              .method = HTTP_GET,  .handler = get_root },
         { .uri = "/api/status",    .method = HTTP_GET,  .handler = get_status },
+        { .uri = "/metrics",       .method = HTTP_GET,  .handler = get_metrics },
         { .uri = "/api/scan",      .method = HTTP_GET,  .handler = get_scan },
         { .uri = "/api/descriptor", .method = HTTP_GET, .handler = get_descriptor },
         { .uri = "/api/wifi",      .method = HTTP_POST, .handler = post_wifi },

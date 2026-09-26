@@ -446,6 +446,38 @@ The same wildcard route is an ordinary 404 once the device is on a real
 network. Redirecting every stray request there would break a browser rather
 than help it.
 
+## Prometheus metrics
+
+`GET /metrics` is a Prometheus scrape target in the text exposition format,
+rendered by `components/webui/metrics.c` and streamed line by line, so its size
+never has to fit a buffer.
+
+UPS readings use **nut_exporter's names**, checked against its README: every
+NUT variable as `network_ups_tools_<name, dots as underscores>` with a `ups`
+label, the status as `network_ups_tools_ups_status{flag="OL"}` with each flag
+present as 0 or 1, and `network_ups_tools_device_info` carrying mfr, model,
+serial and USB IDs. Dashboards and alerts written against nut_exporter should
+work with Prometheus scraping the board directly. Only the seven flags this
+firmware can set are exported (OL, OB, LB, RB, CHRG, DISCHRG, OVER);
+nut_exporter can list others, which would be permanently zero here.
+
+The board's own health is under `ups_esp32_`: `ups_attached`, `build_info`,
+`uptime_seconds`, `crashes_total`, `heap_free_bytes`, `heap_min_free_bytes`,
+`wifi_rssi_dbm`, `nut_clients`.
+
+A value the UPS does not report is **absent**, never 0 -- the same rule as NUT
+and `/api/status`. A missing series is honest; a battery charge of zero pages
+someone. `tools/test/test_metrics.py` renders three boards on the host and
+checks the format (with `prometheus_client`'s own parser when installed), the
+naming, and the absences.
+
+```yaml
+scrape_configs:
+  - job_name: ups
+    static_configs:
+      - targets: ["ups-esp32-XXXX.local:80"]
+```
+
 ## Discovery
 
 `netmgr` advertises `ups-esp32-XXXX.local` over mDNS once an address is acquired

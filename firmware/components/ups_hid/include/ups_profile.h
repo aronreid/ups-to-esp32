@@ -12,6 +12,11 @@
  * UPS is observed to report something incorrectly, and record what was observed
  * in the note field. An empty profile table should still yield a working NUT
  * server for a conformant device.
+ *
+ * "Observed" may be upstream: a correction Network UPS Tools carries for a
+ * real unit is evidence too, and the Tripp Lite entries are ported that way.
+ * The note must then say it came from NUT and has not been measured here,
+ * until it has.
  */
 #ifndef UPSA_UPS_PROFILE_H
 #define UPSA_UPS_PROFILE_H

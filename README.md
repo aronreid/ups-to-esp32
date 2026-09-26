@@ -69,6 +69,7 @@ Standard NUT variable names, standard status flags (`OL`, `OB`, `LB`, `CHRG`,
 | **Synology DSM** | Control Panel → Hardware & Power → UPS → *Network UPS server*, point at the board's address. |
 | **TrueNAS / unraid** | UPS service in "slave"/network mode, same address and port. |
 | **Linux** | `upsmon` / `upsc ups@ups-esp32-XXXX.local` |
+| **Prometheus** | Scrape `http://ups-esp32-XXXX.local/metrics` directly — no exporter in between. Metric names follow `nut_exporter` (`network_ups_tools_battery_charge`, `network_ups_tools_ups_status{flag="OB"}`, …), so its dashboards and alerts carry over. |
 
 **Commands are discovered, not assumed.** The firmware reads the UPS's own report
 descriptor and offers only what that unit implements — so `LIST CMD` on the CyberPower
