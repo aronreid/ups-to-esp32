@@ -48,8 +48,11 @@ import os
 import struct
 import sys
 
+import zipfile
+
 import numpy as np
-from manifold3d import CrossSection, JoinType, Manifold, OpType, set_circular_segments
+from manifold3d import (CrossSection, FillRule, JoinType, Manifold, OpType,
+                        set_circular_segments)
 
 set_circular_segments(64)
 
@@ -123,6 +126,19 @@ UNDERSIDE = ([(2.45, 18.45 + 2.54 * i, 1.0) for i in range(7)]            # J5
              + [(24.45, 52.2, 0.6), (30.23, 52.2, 0.6), (23.02, 51.67, 1.0),
                 (23.02, 55.85, 1.0), (31.66, 51.67, 1.0), (31.66, 55.85, 1.0)])  # J1
 MID_POSTS = [(18.0, 30.0), (28.0, 40.0)]
+
+# Lid labels: (text, u, v, cap height, align, which covers). Inlaid 0.6 mm into
+# the top, which is the side on the bed when a cover prints upside down: the
+# engraving shows on a one-colour print, and the labelled .3mf fills it with a
+# second filament in the first three layers. Each word sits beside what it
+# names, and none reaches a hole in the lid.
+LABEL_DEPTH = 0.6
+LABELS = [
+    ("STATUS", 13.3, 29.95, 2.6, "r", "plain"),
+    ("FAULT", 22.6, 29.95, 2.6, "l", "plain"),
+    ("UPS", 10.99, 52.0, 2.8, "c", "both"),
+    ("POWER", 27.34, 52.0, 2.8, "c", "both"),
+]
 
 # ---- derived ------------------------------------------------------------------
 U0, U1 = -SLOP, BOARD_W + SLOP
@@ -321,7 +337,87 @@ def build(oled=False):
         cover -= cyl(u, v, Z_TOP, h + 1, PINHOLE)
 
     cover -= openings
+    labels = lid_labels(h, "both" if oled else "plain")
+    if labels is not None:
+        cover -= labels
     return tray, cover, tray_wall
+
+
+def lid_labels(h, which):
+    """The label solids for one cover, in the build frame, top at the lid top.
+
+    Laid out as the words read from above -- x along u, y = -v -- and then
+    mirrored into the build frame, which board_frame_to_model() mirrors back."""
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.textpath import TextPath
+    font = FontProperties(family="DejaVu Sans", weight="bold")
+    out = None
+    for text, u, v, cap, align, covers in LABELS:
+        if covers == "plain" and which != "plain":
+            continue
+        tp = TextPath((0, 0), text, size=cap / 0.73, prop=font)   # DejaVu cap = 0.73 em
+        cs = CrossSection([p[:, :2] for p in tp.to_polygons(closed_only=True)],
+                          FillRule.EvenOdd)
+        x0, y0, x1, _ = cs.bounds()
+        dx = {"l": -x0, "r": -x1, "c": -(x0 + x1) / 2}[align]
+        m = (cs.translate((u + dx, -v - cap / 2 - y0))
+             .extrude(LABEL_DEPTH + 0.01).translate((0, 0, h - LABEL_DEPTH))
+             .mirror((0, 1, 0)))
+        out = m if out is None else out + m
+    return out
+
+
+def write_3mf(path, parts):
+    """A two-filament project for Bambu Studio (and Orca): one object, one part
+    per (name, manifold, filament), placed mid-plate. The filament numbers are
+    the project's slots; which colour each is, is chosen when printing."""
+    allv = np.vstack([np.asarray(m.to_mesh().vert_properties)[:, :3] for _, m, _ in parts])
+    lo, hi = allv.min(0), allv.max(0)
+    shift = np.array([128.0, 128.0, 0.0]) - np.array([(lo[0] + hi[0]) / 2,
+                                                      (lo[1] + hi[1]) / 2, lo[2]])
+    objs, comps, cfg = [], [], []
+    for i, (name, m, fil) in enumerate(parts, start=1):
+        mesh = m.to_mesh()
+        v = np.asarray(mesh.vert_properties)[:, :3] + shift
+        t = np.asarray(mesh.tri_verts)
+        vs = "".join(f'<vertex x="{a:.4f}" y="{b:.4f}" z="{c:.4f}"/>' for a, b, c in v)
+        ts = "".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in t)
+        objs.append(f'<object id="{i}" type="model"><mesh><vertices>{vs}</vertices>'
+                    f'<triangles>{ts}</triangles></mesh></object>')
+        comps.append(f'<component objectid="{i}"/>')
+        cfg.append(f'    <part id="{i}" subtype="normal_part">\n'
+                   f'      <metadata key="name" value="{name}"/>\n'
+                   f'      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n'
+                   f'      <metadata key="extruder" value="{fil}"/>\n'
+                   f'    </part>\n')
+    top = len(parts) + 1
+    title = os.path.splitext(os.path.basename(path))[0]
+    model = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+             '<model unit="millimeter" xml:lang="en-US" '
+             'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n'
+             f'<metadata name="Title">{title}</metadata>\n'
+             f'<resources>{"".join(objs)}<object id="{top}" type="model">'
+             f'<components>{"".join(comps)}</components></object></resources>\n'
+             f'<build><item objectid="{top}"/></build>\n</model>\n')
+    settings = ('<?xml version="1.0" encoding="UTF-8"?>\n<config>\n'
+                f'  <object id="{top}">\n'
+                f'    <metadata key="name" value="{title}"/>\n'
+                '    <metadata key="extruder" value="1"/>\n'
+                f'{"".join(cfg)}  </object>\n</config>\n')
+    types = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+             '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>'
+             '<Default Extension="config" ContentType="application/xml"/></Types>\n')
+    rels = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Target="/3D/3dmodel.model" Id="rel0" '
+            'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>\n')
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", types)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("3D/3dmodel.model", model)
+        z.writestr("Metadata/model_settings.config", settings)
 
 
 def lightpipe():
@@ -400,6 +496,13 @@ def main():
             check_assembly(name, m, design, h)
         p = os.path.join(OUT, f"ups-adaptor-{name}.stl")
         write_stl(m, p)
+        if h is not None:
+            # the same cover with its engraved labels filled by filament 2
+            lab = lid_labels(h, "both" if name == "cover-oled" else "plain")
+            lab = print_upside_down(board_frame_to_model(lab), h)
+            q = os.path.join(OUT, f"ups-adaptor-{name}-labelled.3mf")
+            write_3mf(q, [(name, m, 1), ("labels", lab, 2)])
+            print(f"{os.path.relpath(q, ROOT)}  labels in filament 2")
         (x0, y0, z0), (x1, y1, z1) = np.array(m.bounding_box()).reshape(2, 3)
         print(f"{os.path.relpath(p, ROOT)}  {x1 - x0:.1f} x {y1 - y0:.1f} x {z1 - z0:.1f} mm  "
               f"{m.volume() / 1000:.1f} cm3")

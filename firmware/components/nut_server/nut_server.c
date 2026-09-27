@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "ota.h"
 #include "nut_server.h"
 #include "ups_hid.h"
 #include "freertos/FreeRTOS.h"
@@ -201,6 +202,9 @@ static int split(char *line, char *argv[], int max)
 
 static void handle_line(int sock, char *line)
 {
+    /* A NUT client being answered is evidence a fresh image works, for the
+     * OTA confirm gate, exactly as a page view is. */
+    ota_note_request_served();
     char *a[5];
     int argc = split(line, a, 5);
     if (argc == 0) return;
@@ -431,7 +435,11 @@ static void nut_listen_task(void *arg)
 
         ESP_LOGI(TAG, "client from %s", inet_ntoa(peer.sin_addr));
         s_clients++;
-        if (xTaskCreate(nut_client_task, "nut_cli", 4096,
+        /* 5 KB, not 4: two clients listing every variable took a 4 KB stack
+         * to within 64 bytes of overflowing (memdiag, v0.08) -- a 1.4 KB reply
+         * buffer, the UPS snapshot, and newlib formatting floats, which is
+         * stack-hungry. One more nested call would have crashed the board. */
+        if (xTaskCreate(nut_client_task, "nut_cli", 5120,
                         (void *)(intptr_t)sock, 4, NULL) != pdPASS) {
             ESP_LOGW(TAG, "out of memory for client, dropping");
             s_clients--;

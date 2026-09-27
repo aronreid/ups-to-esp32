@@ -74,6 +74,15 @@ config UPSA_MEM_DIAG
         measured use rather than guesses; off in releases, where the trace
         facility it needs costs a little RAM of its own.
 
+config UPSA_CRASH_TEST
+    bool "Bench only: cause an interrupt-watchdog crash a minute after boot"
+    default n
+    help
+        Tests the crash recorder (components/crashlog): one minute after boot
+        a task turns interrupts off and spins until the interrupt watchdog
+        resets the board, which is what boards in the field have been seen to
+        do. The next boot shows where on the page. Never in a release.
+
 config UPSA_VBUS_CYCLE_MS
     int "VBUS off-time when power-cycling a wedged UPS interface (ms)"
     default 2000

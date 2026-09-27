@@ -17,6 +17,8 @@
 #include "webui.h"
 #include "ota.h"
 #include "display.h"
+#include "fleet.h"
+#include "crashlog.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -137,6 +139,23 @@ static void mem_diag_task(void *arg)
 }
 #endif
 
+#if CONFIG_UPSA_CRASH_TEST
+/* See Kconfig UPSA_CRASH_TEST. Not static and not inlined, so the recorded
+ * backtrace names it. */
+void __attribute__((noinline)) crash_test_spin(void)
+{
+    portDISABLE_INTERRUPTS();
+    for (volatile uint32_t i = 0; ; i++) { }
+}
+
+static void crash_test_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(60 * 1000));
+    ESP_LOGE(TAG, "CRASH TEST: spinning with interrupts off");
+    crash_test_spin();
+}
+#endif
+
 void app_main(void)
 {
     esp_err_t err = nvs_flash_init();
@@ -145,6 +164,8 @@ void app_main(void)
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+    /* First, before anything can crash again: what the last crash left. */
+    crashlog_init();
 
     ESP_ERROR_CHECK(board_init());
     board_status_set(BOARD_STATUS_BOOTING);
@@ -159,8 +180,14 @@ void app_main(void)
     ESP_ERROR_CHECK(ups_hid_start());
     ESP_ERROR_CHECK(nut_server_start(NUT_DEFAULT_PORT));
     ESP_ERROR_CHECK(ota_start());
+    /* NOT ESP_ERROR_CHECK. The heartbeat is an extra; a board that cannot
+     * start it must still serve NUT, not boot-loop. */
+    if (fleet_start() != ESP_OK) ESP_LOGE(TAG, "fleet heartbeat did not start");
 
     xTaskCreate(factory_gesture_task, "factory_btn", 2560, NULL, 2, NULL);
+#if CONFIG_UPSA_CRASH_TEST
+    xTaskCreate(crash_test_task, "crashtest", 2048, NULL, 1, NULL);
+#endif
 #if CONFIG_UPSA_MEM_DIAG
     xTaskCreate(mem_diag_task, "memdiag", 3072, NULL, 1, NULL);
 #endif

@@ -61,6 +61,9 @@ jobs:
                  -DUPSA_IMAGE_NAME=ups-adaptor-reva \
                  -DPROJECT_VER="${GITHUB_REF_NAME}" build
           cp firmware/build/ups-adaptor-reva.bin ups-adaptor-reva.bin
+          # The ELF, so a crash a board records (components/crashlog) can be
+          # decoded against exactly the build it happened in.
+          cp firmware/build/ups-adaptor-reva.elf ups-adaptor-reva.elf
           # A SINGLE-FILE image, flashable at 0x0 with no offsets to get wrong.
           # The app binary alone is only installable onto a board that already
           # has a bootloader, a partition table and an otadata -- which a board
@@ -96,6 +99,10 @@ jobs:
           # UPSA_REVA_OLED_VCC_FIRST drives a display on Rev A, which is safe
           # only with a VCC-first module. Shipped, it would invite a customer
           # to plug in a standard module -- which Rev A powers backwards.
+          if grep -q "^CONFIG_UPSA_CRASH_TEST=y" firmware/sdkconfig; then
+            echo "::error::a release image has the crash-test switch on: it would crash every board"
+            exit 1
+          fi
           if grep -q "^CONFIG_UPSA_REVA_OLED_VCC_FIRST=y" firmware/sdkconfig; then
             echo "::error::a release image has the bench-only Rev A display option set"
             exit 1
@@ -181,7 +188,7 @@ jobs:
         shell: bash
         run: |
           case "${GITHUB_REF_NAME}" in
-            *-rc*) echo "pre=true"  >> "$GITHUB_OUTPUT"; echo "release candidate: devices will NOT see this";;
+            *-rc*|*-dev*) echo "pre=true"  >> "$GITHUB_OUTPUT"; echo "pre-release: only dev (and, when named, debug) boards see this";;
             *)     echo "pre=false" >> "$GITHUB_OUTPUT"; echo "production release: every device will be offered this";;
           esac
 
@@ -267,5 +274,6 @@ jobs:
           files: |
             ups-adaptor-reva.bin
             ups-adaptor-reva-full.bin
+            ups-adaptor-reva.elf
             SHA256SUMS.txt
           body_path: release-notes.md

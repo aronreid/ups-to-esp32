@@ -53,6 +53,15 @@ typedef enum {
  *
  * So the most this can do by itself is notice, and say so.
  */
+/* Which releases a board follows, set by the fleet server's heartbeat reply:
+ *   PRODUCTION  full releases, offered; the owner presses Install.
+ *   DEBUG       the one release the project names as stable enough (target),
+ *               normally a release candidate; installed automatically.
+ *   DEV         the newest build of any kind (-dev, -rc, release), or the
+ *               target if one is named; installed automatically.
+ * A board that never hears from the server is PRODUCTION. */
+typedef enum { OTA_CH_PRODUCTION = 0, OTA_CH_DEBUG = 1, OTA_CH_DEV = 2 } ota_channel_t;
+
 typedef struct {
     ota_state_t state;
     char  running[48];     /* version this firmware was built as */
@@ -76,6 +85,12 @@ typedef struct {
      * reboot would keep refusing the corrected file. An explicit check from
      * the page clears it, so a person is never stuck. */
     char  refused[48];
+    ota_channel_t channel;
+    char  target[32];      /* the release the server names, "" for none      */
+    /* Install what the channel offers without waiting for a person: dev and
+     * debug boards, which are the project's own. Never over a local build,
+     * never twice for a release that failed to take. */
+    bool  auto_install;
 } ota_status_t;
 
 esp_err_t ota_start(void);              /* start the worker task */
@@ -94,6 +109,23 @@ esp_err_t ota_install(void);            /* download and write, non-blocking */
 /* Permit or forbid the periodic check. Stored in NVS, so it survives a reboot
  * and an update. Installing still needs a person either way. */
 esp_err_t ota_set_auto_check(bool enabled);
+
+/* From the fleet heartbeat. Persisted, so a board keeps its channel when the
+ * server cannot be reached; flash is written only when something changes, and
+ * a change triggers a check. target must look like a tag (v0.09-rc2) or "". */
+esp_err_t ota_set_channel(ota_channel_t ch, const char *target, bool auto_install);
+const char *ota_channel_name(ota_channel_t ch);
+
+/* Evidence that the board works, for the confirm gate below: a completed
+ * HTTPS round trip is as good as the three served requests it asks for. */
+void      ota_note_proven(void);
+
+/* One TLS connection at a time, board-wide. A handshake and its record buffers
+ * are the largest thing this firmware allocates; the update check and the
+ * fleet heartbeat each take this first, so their peaks never add up. The
+ * update check waits for it; the heartbeat only tries, and goes later. */
+bool      ota_tls_take(uint32_t wait_ms);
+void      ota_tls_give(void);
 
 /* Marks the running image good and cancels the pending rollback -- but only
  * once the device has EARNED it. Returns true when the image is confirmed (or

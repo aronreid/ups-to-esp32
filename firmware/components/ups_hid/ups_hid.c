@@ -1172,7 +1172,9 @@ esp_err_t ups_hid_start(void)
         return err;
     }
 
-    if (xTaskCreate(usb_lib_task, "usb_lib", 4096, NULL, 6, NULL) != pdPASS) {
+    /* Measured deepest ~1 KB (v0.08, memdiag, a UPS attached and polled):
+     * it only pumps usb_host_lib_handle_events. */
+    if (xTaskCreate(usb_lib_task, "usb_lib", 3072, NULL, 6, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
 

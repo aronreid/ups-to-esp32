@@ -3,6 +3,8 @@
 #include "ups_hid.h"
 #include "netmgr.h"
 #include "metrics.h"
+#include "fleet.h"
+#include "crashlog.h"
 #include "nut_server.h"
 #include "ota.h"
 #include "nvs.h"
@@ -137,7 +139,7 @@ static esp_err_t get_status(httpd_req_t *req)
     static char buf[2048];
     /* Escape scratch, static for the same reason as buf. Two bytes per input
      * byte is the worst case for a quote-heavy string, plus a terminator. */
-    static char e1[200], e2[200], e3[200], e4[200];
+    static char e1[200], e2[200], e3[200], e4[200], e5[24];
     int n = 0;
     n += snprintf(buf + n, sizeof(buf) - n, "{");
     /* Why the device last restarted, how long it has been up, and the worst
@@ -233,14 +235,35 @@ static esp_err_t get_status(httpd_req_t *req)
                   "\"ota\":{\"state\":%d,\"latest\":\"%s\",\"progress\":%d,"
                   "\"pending\":%s,\"auto\":%s,\"checked\":%s,\"dev\":%s,"
                   "\"error\":\"%s\","
-                  "\"refused\":\"%s\"}}",
+                  "\"refused\":\"%s\",\"channel\":\"%s\",\"target\":\"%s\","
+                  "\"auto_install\":%s},",
                   board_vbus_fault() ? "true" : "false",
                   (int)o.state, jesc(o.latest, e1, sizeof(e1)), o.progress,
                   o.pending_verify ? "true" : "false",
                   o.auto_check ? "true" : "false",
                   o.checked_once ? "true" : "false",
                   o.dev_build ? "true" : "false",
-                  jesc(o.error, e2, sizeof(e2)), jesc(o.refused, e3, sizeof(e3)));
+                  jesc(o.error, e2, sizeof(e2)), jesc(o.refused, e3, sizeof(e3)),
+                  jesc(ota_channel_name(o.channel), e5, sizeof(e5)),
+                  jesc(o.target, e4, sizeof(e4)),
+                  o.auto_install ? "true" : "false");
+    /* Where the last crash happened: the panic's reason and a backtrace to
+     * decode against the release's ELF. "" if none has been recorded. */
+    n += snprintf(buf + n, sizeof(buf) - n, "\"last_crash\":\"%s\",",
+                  jesc(crashlog_last(), e1, sizeof(e1)));
+    /* The fleet heartbeat: whether it is built in, what the owner allows, and
+     * how the last one went. last_ok is seconds ago, -1 if never this boot. */
+    fleet_status_t f;
+    fleet_get(&f);
+    int64_t now_s = esp_timer_get_time() / 1000000;
+    n += snprintf(buf + n, sizeof(buf) - n,
+                  "\"fleet\":{\"configured\":%s,\"enabled\":%s,\"stats\":%s,"
+                  "\"channel\":\"%s\",\"sent\":%u,\"last_ok\":%lld,\"error\":\"%s\"}}",
+                  f.configured ? "true" : "false", f.enabled ? "true" : "false",
+                  f.stats ? "true" : "false", jesc(f.channel, e2, sizeof(e2)),
+                  (unsigned)f.sent,
+                  (long long)(f.last_ok_s < 0 ? -1 : now_s - f.last_ok_s),
+                  jesc(f.last_error, e1, sizeof(e1)));
 
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, n);
@@ -529,6 +552,33 @@ static esp_err_t post_ota_install(httpd_req_t *req)
 
 /* Turns the periodic CHECK on or off. There is deliberately no equivalent for
  * installing: that always needs a person, so there is nothing to configure. */
+/* {"enabled":bool,"stats":bool}: the owner's fleet reporting choices. */
+static esp_err_t post_fleet(httpd_req_t *req)
+{
+    char body[96];
+    int len = req->content_len;
+    if (len <= 0 || len >= (int)sizeof(body)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too large");
+        return ESP_FAIL;
+    }
+    int got = httpd_req_recv(req, body, len);
+    if (got <= 0) return ESP_FAIL;
+    body[got] = '\0';
+
+    cJSON *root = cJSON_Parse(body);
+    const cJSON *en = root ? cJSON_GetObjectItemCaseSensitive(root, "enabled") : NULL;
+    const cJSON *st = root ? cJSON_GetObjectItemCaseSensitive(root, "stats") : NULL;
+    esp_err_t err = (cJSON_IsBool(en) && cJSON_IsBool(st))
+                    ? fleet_set(cJSON_IsTrue(en), cJSON_IsTrue(st))
+                    : ESP_ERR_INVALID_ARG;
+    cJSON_Delete(root);
+
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, err == ESP_OK ? "{\"ok\":true}"
+                           : "{\"ok\":false,\"error\":\"bad request\"}",
+                           HTTPD_RESP_USE_STRLEN);
+}
+
 static esp_err_t post_ota_auto(httpd_req_t *req)
 {
     char body[64];
@@ -571,14 +621,14 @@ static esp_err_t post_reboot(httpd_req_t *req)
 
 /* One place that knows how many routes there are, used both to size the
  * server's handler table and to walk it. */
-#define ROUTE_COUNT 14
+#define ROUTE_COUNT 15
 
 esp_err_t webui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
-    /* The default is 8 and this serves 14. Exceeding it used to abort inside
+    /* The default is 8 and this serves 15. Exceeding it used to abort inside
      * ESP_ERROR_CHECK below, which boot-looped the device -- it is set from the
      * table rather than a round number so adding a route cannot reintroduce
      * that. */
@@ -589,8 +639,12 @@ esp_err_t webui_start(void)
      * board within seconds of ANY request arriving, including the status
      * page's own three-second poll. It grew that way one endpoint at a time
      * and nothing complained until a UPS was attached and the responses got
-     * longer. */
-    cfg.stack_size = 8192;
+     * longer.
+     *
+     * 8 KB was then generous: measured on v0.08 under page, status and
+     * /metrics load, the deepest it went was 3.7 KB. 6.5 KB keeps get_scan's
+     * sixteen AP records and 2 KB of margin on top of that. */
+    cfg.stack_size = 6656;
 
     httpd_handle_t server = NULL;
     esp_err_t err = httpd_start(&server, &cfg);
@@ -614,6 +668,7 @@ esp_err_t webui_start(void)
         { .uri = "/api/ota/check",   .method = HTTP_POST, .handler = post_ota_check },
         { .uri = "/api/ota/install", .method = HTTP_POST, .handler = post_ota_install },
         { .uri = "/api/ota/auto",    .method = HTTP_POST, .handler = post_ota_auto },
+        { .uri = "/api/fleet",       .method = HTTP_POST, .handler = post_fleet },
         { .uri = "/api/reboot",      .method = HTTP_POST, .handler = post_reboot },
         { .uri = "/*",             .method = HTTP_GET,  .handler = get_catchall },
     };

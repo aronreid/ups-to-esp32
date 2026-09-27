@@ -23,8 +23,12 @@
 
 static const char *TAG = "ota";
 
-/* The releases endpoint, not a branch: see the note in ota.h. */
-#define GH_API "https://api.github.com/repos/aronreid/ups-to-esp32/releases/latest"
+/* The releases endpoint, not a branch: see the note in ota.h. /latest skips
+ * prereleases; the list, newest first, includes them -- one item is enough. */
+#define GH_REPO   "https://api.github.com/repos/aronreid/ups-to-esp32/releases"
+#define GH_API    GH_REPO "/latest"
+#define GH_NEWEST GH_REPO "?per_page=1"
+#define GH_TAG    GH_REPO "/tags/"
 
 /* GitHub's release JSON is a few kilobytes and most of it is authorship and
  * URLs we do not want. Capped so a surprising response cannot exhaust the heap
@@ -48,17 +52,36 @@ static SemaphoreHandle_t s_lock;
 static QueueHandle_t     s_q;
 static char              s_url[256];
 static volatile uint32_t s_requests;     /* HTTP requests completed this boot */
+static SemaphoreHandle_t s_tls;          /* see ota_tls_take() */
+static volatile bool     s_reboot_due;   /* an automatic install finished */
+/* When the fleet server last confirmed this board's channel, this boot. An
+ * automatic install needs it recent: a board whose server is unreachable --
+ * no internet, or the heartbeat blocked on an IoT network -- must not keep
+ * acting on a tier it may since have been taken off. Unheard, it only offers,
+ * like any production board. */
+static volatile int64_t  s_channel_heard_us = -1;
+#define CHANNEL_FRESH_US    (48LL * 60 * 60 * 1000000)
+static void do_install(void);
 
 typedef enum { REQ_CHECK, REQ_INSTALL } req_t;
 
 #define NVS_NS         "upsa"
 #define NVS_KEY_AUTO   "ota_auto"
+#define NVS_KEY_RC     "ota_rc"      /* v0.09-rc1's on/off; read once to migrate */
+#define NVS_KEY_CH     "ota_ch"
+#define NVS_KEY_TGT    "ota_tgt"
+#define NVS_KEY_AI     "ota_ai"
+#define NVS_KEY_TRY    "ota_try"     /* the release last auto-installed ... */
+#define NVS_KEY_TRIES  "ota_tries"   /* ... and how many times it was tried */
+#define AUTO_TRIES_MAX 2
 
 /* Long enough that GitHub's unauthenticated rate limit is irrelevant, short
  * enough that a security fix is noticed within a day. The first check waits a
  * minute after boot so it never competes with Wi-Fi association or the UPS
  * enumerating. */
 #define CHECK_INTERVAL_MS   (12 * 60 * 60 * 1000)
+/* Dev and debug boards are kept current: a new build reaches them the same day. */
+#define AUTO_INTERVAL_MS    (3 * 60 * 60 * 1000)
 #define FIRST_CHECK_MS      (60 * 1000)
 
 /* What a freshly installed image must survive before the rollback is given up.
@@ -81,8 +104,22 @@ static void set_state(ota_state_t st, const char *err)
 /* Fetch the latest release and pick out the asset for THIS board. */
 static esp_err_t fetch_latest(char *tag, size_t tag_cap, char *url, size_t url_cap)
 {
+    ota_channel_t ch;
+    char target[32];
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    ch = s_st.channel;
+    strlcpy(target, s_st.target, sizeof(target));
+    xSemaphoreGive(s_lock);
+
+    /* production: the latest full release. debug: the named release, or the
+     * latest full one if none is named yet. dev: the named release, or the
+     * newest of any kind. */
+    char api[160];
+    if (ch != OTA_CH_PRODUCTION && target[0]) snprintf(api, sizeof(api), GH_TAG "%s", target);
+    else strlcpy(api, ch == OTA_CH_DEV ? GH_NEWEST : GH_API, sizeof(api));
+
     esp_http_client_config_t cfg = {
-        .url = GH_API,
+        .url = api,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .timeout_ms = 15000,
         .keep_alive_enable = false,
@@ -130,14 +167,17 @@ static esp_err_t fetch_latest(char *tag, size_t tag_cap, char *url, size_t url_c
     cJSON *root = cJSON_Parse(body);
     free(body);
     if (!root) return ESP_ERR_INVALID_RESPONSE;
+    /* The release-candidate endpoint answers with a list of one. */
+    const cJSON *rel = cJSON_IsArray(root) ? cJSON_GetArrayItem(root, 0) : root;
+    if (!rel) { cJSON_Delete(root); return ESP_ERR_NOT_FOUND; }
 
     err = ESP_ERR_NOT_FOUND;
-    const cJSON *jtag = cJSON_GetObjectItemCaseSensitive(root, "tag_name");
+    const cJSON *jtag = cJSON_GetObjectItemCaseSensitive(rel, "tag_name");
     if (cJSON_IsString(jtag)) {
         strlcpy(tag, jtag->valuestring, tag_cap);
 
-        const cJSON *jbody = cJSON_GetObjectItemCaseSensitive(root, "body");
-        const cJSON *jhtml = cJSON_GetObjectItemCaseSensitive(root, "html_url");
+        const cJSON *jbody = cJSON_GetObjectItemCaseSensitive(rel, "body");
+        const cJSON *jhtml = cJSON_GetObjectItemCaseSensitive(rel, "html_url");
         xSemaphoreTake(s_lock, portMAX_DELAY);
         ota_abridge_notes(cJSON_IsString(jbody) ? jbody->valuestring : NULL,
                       s_notes, sizeof(s_notes));
@@ -151,7 +191,7 @@ static esp_err_t fetch_latest(char *tag, size_t tag_cap, char *url, size_t url_c
         char want[64];
         snprintf(want, sizeof(want), "ups-adaptor-%s.bin", BOARD_OTA_TARGET);
 
-        const cJSON *assets = cJSON_GetObjectItemCaseSensitive(root, "assets");
+        const cJSON *assets = cJSON_GetObjectItemCaseSensitive(rel, "assets");
         const cJSON *a = NULL;
         cJSON_ArrayForEach(a, assets) {
             const cJSON *name = cJSON_GetObjectItemCaseSensitive(a, "name");
@@ -179,6 +219,52 @@ static bool is_release_version(const char *v)
     return !strstr(v, "-g") && !strstr(v, "dirty");
 }
 
+/* Dev and debug boards take what their channel offers without waiting for a
+ * person. Not over a local build (a bench board being tested by hand), not
+ * while a fresh image is still on trial, and at most AUTO_TRIES_MAX times for
+ * one release: an image that rolled back, or will not download, is left
+ * offered on the page rather than retried forever. */
+static void maybe_auto_install(const char *tag)
+{
+    bool go;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    go = s_st.auto_install && s_st.channel != OTA_CH_PRODUCTION &&
+         !s_st.dev_build && !s_st.pending_verify;
+    xSemaphoreGive(s_lock);
+    if (!go) return;
+    if (s_channel_heard_us < 0 ||
+        esp_timer_get_time() - s_channel_heard_us > CHANNEL_FRESH_US) {
+        ESP_LOGW(TAG, "%s offered, not installed: the fleet server has not confirmed "
+                      "this board's channel recently", tag);
+        return;
+    }
+
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    char tried[48] = "";
+    size_t len = sizeof(tried);
+    uint8_t tries = 0;
+    if (nvs_get_str(h, NVS_KEY_TRY, tried, &len) == ESP_OK && strcmp(tried, tag) == 0) {
+        nvs_get_u8(h, NVS_KEY_TRIES, &tries);
+    }
+    if (tries >= AUTO_TRIES_MAX) {
+        nvs_close(h);
+        ESP_LOGW(TAG, "%s already tried %u times; offering it instead", tag, tries);
+        return;
+    }
+    nvs_set_str(h, NVS_KEY_TRY, tag);
+    nvs_set_u8(h, NVS_KEY_TRIES, tries + 1);
+    nvs_commit(h);
+    nvs_close(h);
+
+    ESP_LOGW(TAG, "installing %s automatically (%s channel, attempt %u)",
+             tag, ota_channel_name(s_st.channel), tries + 1);
+    do_install();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_reboot_due = s_st.state == OTA_INSTALLED;
+    xSemaphoreGive(s_lock);
+}
+
 static void do_check(bool asked)
 {
     ota_state_t before;
@@ -196,7 +282,10 @@ static void do_check(bool asked)
     }
 
     char tag[48] = "", url[256] = "";
+    /* Waits for a heartbeat in flight; those last seconds, not minutes. */
+    ota_tls_take(UINT32_MAX);
     esp_err_t err = fetch_latest(tag, sizeof(tag), url, sizeof(url));
+    ota_tls_give();
     if (err != ESP_OK) {
         /* A check nobody asked for fails quietly. Wi-Fi drops and GitHub has
          * outages, and waking up to a red error about neither is how people
@@ -228,9 +317,10 @@ static void do_check(bool asked)
     xSemaphoreGive(s_lock);
     if (refused) set_state(OTA_INCOMPATIBLE, "the published image is for a different board");
     else         set_state(differs ? OTA_AVAILABLE : OTA_UP_TO_DATE, NULL);
+    if (!refused && differs) maybe_auto_install(tag);
 }
 
-static void do_install(void)
+static void do_install_gated(void)
 {
     char url[256];
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -331,6 +421,25 @@ static void do_install(void)
     set_state(OTA_INSTALLED, NULL);
 }
 
+/* The download holds the TLS gate throughout: a heartbeat waits for it. */
+static void do_install(void)
+{
+    ota_tls_take(UINT32_MAX);
+    do_install_gated();
+    ota_tls_give();
+}
+
+bool ota_tls_take(uint32_t wait_ms)
+{
+    return xSemaphoreTake(s_tls, wait_ms == UINT32_MAX ? portMAX_DELAY
+                                                       : pdMS_TO_TICKS(wait_ms)) == pdTRUE;
+}
+
+void ota_tls_give(void)
+{
+    xSemaphoreGive(s_tls);
+}
+
 static void ota_task(void *arg)
 {
     TickType_t wait = pdMS_TO_TICKS(FIRST_CHECK_MS);
@@ -340,20 +449,25 @@ static void ota_task(void *arg)
         if (xQueueReceive(s_q, &req, wait) == pdTRUE) {
             if (req == REQ_CHECK) do_check(true);     /* a person asked */
             else                  do_install();
-            wait = pdMS_TO_TICKS(CHECK_INTERVAL_MS);
-            continue;
+        } else {
+            /* The timer fired. Only look if permitted and actually online. */
+            bool may;
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            /* A dev or debug board checks whatever "check daily" says: the
+             * project put it on that channel to be kept current. */
+            may = (s_st.auto_check || s_st.auto_install)
+                  && s_st.state != OTA_INSTALLED && s_st.state != OTA_DOWNLOADING;
+            xSemaphoreGive(s_lock);
+            if (may && netmgr_state() == NETMGR_STA_CONNECTED) do_check(false);
         }
-
-        /* The timer fired. Only look if permitted and actually online -- and
-         * never install, whatever it finds. */
-        bool may;
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        may = s_st.auto_check && s_st.state != OTA_INSTALLED
-                              && s_st.state != OTA_DOWNLOADING;
-        xSemaphoreGive(s_lock);
-
-        if (may && netmgr_state() == NETMGR_STA_CONNECTED) do_check(false);
-        wait = pdMS_TO_TICKS(CHECK_INTERVAL_MS);
+        wait = pdMS_TO_TICKS(s_st.auto_install ? AUTO_INTERVAL_MS : CHECK_INTERVAL_MS);
+        /* An automatic install runs the new image at once: nobody is there to
+         * press Restart. It goes on trial and rolls back by itself if bad. */
+        if (s_reboot_due) {
+            ESP_LOGW(TAG, "restarting into the new image");
+            vTaskDelay(pdMS_TO_TICKS(3000));
+            esp_restart();
+        }
     }
 }
 
@@ -361,7 +475,8 @@ esp_err_t ota_start(void)
 {
     s_lock = xSemaphoreCreateMutex();
     s_q    = xQueueCreate(2, sizeof(req_t));
-    if (!s_lock || !s_q) return ESP_ERR_NO_MEM;
+    s_tls  = xSemaphoreCreateMutex();
+    if (!s_lock || !s_q || !s_tls) return ESP_ERR_NO_MEM;
 
     const esp_app_desc_t *app = esp_app_get_description();
     strlcpy(s_st.running, app->version, sizeof(s_st.running));
@@ -375,6 +490,14 @@ esp_err_t ota_start(void)
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         uint8_t v;
         if (nvs_get_u8(h, NVS_KEY_AUTO, &v) == ESP_OK) s_st.auto_check = v != 0;
+        if (nvs_get_u8(h, NVS_KEY_CH, &v) == ESP_OK && v <= OTA_CH_DEV) {
+            s_st.channel = (ota_channel_t)v;
+        } else if (nvs_get_u8(h, NVS_KEY_RC, &v) == ESP_OK && v) {
+            s_st.channel = OTA_CH_DEV;          /* v0.09-rc1 called this "rc" */
+        }
+        size_t len = sizeof(s_st.target);
+        if (nvs_get_str(h, NVS_KEY_TGT, s_st.target, &len) != ESP_OK) s_st.target[0] = '\0';
+        if (nvs_get_u8(h, NVS_KEY_AI, &v) == ESP_OK) s_st.auto_install = v != 0;
         nvs_close(h);
     }
 
@@ -434,6 +557,64 @@ esp_err_t ota_set_auto_check(bool enabled)
     xSemaphoreGive(s_lock);
     ESP_LOGI(TAG, "periodic update check %s", enabled ? "enabled" : "disabled");
     return ESP_OK;
+}
+
+const char *ota_channel_name(ota_channel_t ch)
+{
+    return ch == OTA_CH_DEV ? "dev" : ch == OTA_CH_DEBUG ? "debug" : "production";
+}
+
+/* A tag as release.yml makes them: v, a digit, then letters, digits, dots and
+ * dashes. Anything else from the server is ignored rather than put in a URL. */
+static bool tag_ok(const char *t)
+{
+    if (!t || t[0] != 'v' || !isdigit((unsigned char)t[1]) || strlen(t) > 31) return false;
+    for (const char *p = t; *p; p++) {
+        if (!isalnum((unsigned char)*p) && *p != '.' && *p != '-') return false;
+    }
+    return true;
+}
+
+esp_err_t ota_set_channel(ota_channel_t ch, const char *target, bool auto_install)
+{
+    if (ch > OTA_CH_DEV) ch = OTA_CH_PRODUCTION;
+    char tgt[32] = "";
+    if (target && target[0] && tag_ok(target)) strlcpy(tgt, target, sizeof(tgt));
+    /* Production never installs by itself, whatever the server says. */
+    if (ch == OTA_CH_PRODUCTION) auto_install = false;
+    s_channel_heard_us = esp_timer_get_time();
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool same = s_st.channel == ch && strcmp(s_st.target, tgt) == 0 &&
+                s_st.auto_install == auto_install;
+    xSemaphoreGive(s_lock);
+    /* Called on every heartbeat: flash is written only when it changes. */
+    if (same) return ESP_OK;
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    nvs_set_u8(h, NVS_KEY_CH, (uint8_t)ch);
+    nvs_set_str(h, NVS_KEY_TGT, tgt);
+    nvs_set_u8(h, NVS_KEY_AI, auto_install ? 1 : 0);
+    err = nvs_commit(h);
+    nvs_close(h);
+    if (err != ESP_OK) return err;
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_st.channel = ch;
+    strlcpy(s_st.target, tgt, sizeof(s_st.target));
+    s_st.auto_install = auto_install;
+    xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "update channel %s%s%s, %s", ota_channel_name(ch),
+             tgt[0] ? " -> " : "", tgt, auto_install ? "installs automatically" : "offers only");
+    /* Look again now rather than in up to twelve hours. */
+    return enqueue(REQ_CHECK);
+}
+
+void ota_note_proven(void)
+{
+    if (s_requests < CONFIRM_MIN_REQUESTS) s_requests = CONFIRM_MIN_REQUESTS;
 }
 esp_err_t ota_install(void) { return enqueue(REQ_INSTALL); }
 

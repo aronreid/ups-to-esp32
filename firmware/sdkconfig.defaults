@@ -43,3 +43,25 @@ CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
 # The TLS handshake needs a bigger stack than the default HTTP client task.
 CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=n
+
+# --- Memory -----------------------------------------------------------------
+# The update check is the board's deepest dip: a TLS handshake to GitHub plus
+# the release response took internal heap from 203 KB to 132 KB (v0.08,
+# measured). mbedTLS otherwise holds a fixed 16 KB receive and 4 KB send record
+# buffer for the life of every connection; dynamic buffers size them to what
+# is in flight, and the handshake's configuration and CA data are freed as
+# soon as it completes. The fleet heartbeat is TLS too, and shares a gate
+# with the update check (ota_tls_take) so the two never overlap.
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
+# Task stacks, trimmed from measured deepest use (memdiag, v0.08, a UPS
+# attached, the page and /metrics under load), each keeping over 1 KB spare.
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560
+CONFIG_MDNS_TASK_STACK_SIZE=3584
+
+# --- Fleet heartbeat (components/fleet) -------------------------------------
+# The project's Supabase URL and its PUBLIC publishable key. Both are meant to
+# be public; the key can only call heartbeat() (telemetry/supabase.sql).
+CONFIG_UPSA_FLEET_URL="https://gffauvhiqmpzkldtmfqn.supabase.co"
+CONFIG_UPSA_FLEET_KEY="sb_publishable_uOtmJ4x81-MDidqRUpT1AA_b9ev9fR0"

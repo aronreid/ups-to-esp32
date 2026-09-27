@@ -190,8 +190,9 @@ and the cover snaps on and holds it down. STLs are in
 | `ups-adaptor-cover.stl` | the cover, with light pipes over the LEDs and pinholes for RESET and BOOT |
 | `ups-adaptor-cover-oled.stl` | a taller cover with a window, for a board with the display fitted |
 | `ups-adaptor-lightpipes.stl` | two 3 mm light pipes, printed in clear PETG |
+| `ups-adaptor-cover-labelled.3mf`, `ups-adaptor-cover-oled-labelled.3mf` | the same covers as two-colour Bambu Studio / Orca projects: STATUS and FAULT beside the light pipes, UPS and POWER over the ports, inlaid 0.6 mm into the top and assigned to filament 2. The plain STLs carry the same words engraved, for a one-colour print |
 
-Either tray takes either cover. Print the cover upside down, as the STL is oriented.
+Either tray takes either cover. Print the cover upside down, as the STL is oriented; the labels are then the first three layers, so a two-colour print changes filament only there.
 
 ### Schematic
 
@@ -263,6 +264,34 @@ tools/pack-fab.sh                      # the files a PCB order takes
 ```
 
 ---
+
+## Fleet reporting
+
+A few times a day each board checks in with the project's database, so we can
+tell which boards are alive and which firmware they run. **It is on by
+default, says so on the board's page, and one click turns it off.** What it
+sends: the board's hardware (MAC) address, its firmware version, how long it
+has been up, why it last restarted, and -- if it has ever crashed -- where:
+the crash's reason and code addresses, nothing else. The reply names the
+board's release tier. Only the project's own test boards are put on the
+development or debug tiers, which install test builds by themselves; every
+other board is only ever *offered* updates, and nothing installs without you
+pressing Install. A board that cannot reach the server always behaves that
+way.
+
+**Anonymous stats are opt-in**, off until you tick the box: the UPS's make,
+model and USB id, its charge, runtime, load and input voltage, the battery
+date, Wi-Fi signal strength, how many NUT clients are connected, and the lowest
+free memory. **Never** the UPS serial number, your Wi-Fi name, or any address
+on your network, and the server does not keep your IP address. Unticking stats
+deletes what was kept.
+
+None of it can get in the way of the board's job. It runs at the lowest
+priority, waits for memory rather than taking it from NUT or the UPS, never
+runs at the same time as an update check, gives up on a slow server in ten
+seconds, and backs off when the server is away. A board that never reaches the
+server behaves exactly like one that has the switch off. The database side is
+`telemetry/supabase.sql`, so you can see exactly what is stored.
 
 ## Documentation
 

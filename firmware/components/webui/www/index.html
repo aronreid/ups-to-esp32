@@ -196,6 +196,13 @@ body.setup #wifi-card button.btn.pri{width:100%;padding:13px;font-size:15px;marg
   text-decoration:underline;cursor:pointer;padding:0}
 #fw .calm label{display:flex;align-items:center;gap:6px;margin:0;cursor:pointer}
 #fw .calm input{width:auto}
+/* Fleet reporting: the same quiet one-line style as the firmware line. */
+#fleet .calm{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  color:var(--dim);font-size:12.5px;padding:0 2px 10px}
+#fleet label{display:flex;align-items:center;gap:6px;margin:0;cursor:pointer}
+#fleet input{width:auto}
+#fleet details{flex-basis:100%}
+#fleet summary{cursor:pointer}
 /* What changed in the offered release: a few bullets and the way to the rest. */
 #fw .fwnotes{margin:10px 0 0;padding-left:18px;font-size:13px;line-height:1.45}
 #fw .fwnotes li+li{margin-top:3px}
@@ -233,6 +240,7 @@ body[data-ui=b] #nut-fields{grid-template-columns:repeat(auto-fit,minmax(124px,1
   </div>
 
   <section id="fw"></section>
+  <section id="fleet"></section>
 
   <details class="card" id="nut-card">
     <summary><span class="k">NUT</span><span id="nut-sum"> </span></summary>
@@ -557,6 +565,48 @@ function ota(s){
   };
 }
 
+// Fleet reporting. The heartbeat is on unless the owner turns it off, and the
+// extra stats are off unless the owner turns them on; both say, right here,
+// exactly what leaves the board. Rebuilt only when something changes, so a
+// click is never undone by the next poll.
+let fleetBuilt=null;
+function fleet(s){
+  const f=s.fleet; if(!f) return;
+  const ago = f.last_ok<0 ? null : f.last_ok<120 ? `${f.last_ok}s ago`
+            : f.last_ok<7200 ? `${Math.round(f.last_ok/60)} min ago` : `${(f.last_ok/3600).toFixed(1)} h ago`;
+  const st = !f.configured ? 'not set up in this build'
+           : !f.enabled ? 'off'
+           : ago ? `last check-in ${ago}${f.channel==='dev'?' · <b>dev board</b>: installs test builds automatically'
+                   :f.channel==='debug'?' · <b>debug board</b>: installs vetted release candidates automatically':''}`
+           : f.error ? esc(f.error) : 'first check-in a few minutes after start-up';
+  const key=[f.configured,f.enabled,f.stats,f.channel,ago&&Math.round(f.last_ok/60),f.error].join('|');
+  if(key===fleetBuilt) return;
+  fleetBuilt=key;
+  $('fleet').innerHTML=`<div class="calm">
+      <span>Fleet reporting · ${st}</span>
+      <label title="Tells the project this board is alive and which firmware it runs.">
+        <input type="checkbox" id="fl-on"${f.enabled?' checked':''}${f.configured?'':' disabled'}> check in</label>
+      <label title="Optional. Helps the project see which UPSes and conditions boards meet.">
+        <input type="checkbox" id="fl-stats"${f.stats?' checked':''}${f.configured&&f.enabled?'':' disabled'}> share anonymous stats</label>
+      <details><summary>what is sent</summary>
+        Check-in, a few times a day: this board's hardware address, its firmware version,
+        how long it has been up and why it last restarted. The reply says whether this is a
+        development or debug board -- the project's own test boards, which install
+        test builds by themselves. Every other board is only ever <i>offered</i> updates.
+        Stats, only if ticked: the UPS's make, model and USB id, its charge, runtime, load and
+        input voltage, the battery date, Wi-Fi signal strength, NUT client count and the lowest
+        free memory. Never the UPS serial number, your Wi-Fi name or any address on your network.
+        Unticking stats deletes what was kept. Nothing here affects how the board serves your UPS.
+      </details></div>`;
+  const send=async()=>{
+    const r=await(await fetch('/api/fleet',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({enabled:$('fl-on').checked,stats:$('fl-stats').checked})})).json();
+    toast(r.ok?'Saved':'failed'); fleetBuilt=null; poll();
+  };
+  $('fl-on').onchange=()=>{ if(!$('fl-on').checked) $('fl-stats').checked=false; send(); };
+  $('fl-stats').onchange=send;
+}
+
 // What changed in the offered release, from /api/ota/notes: the bullets under
 // "## What changed" in its GitHub release, abridged on the board, and a link to
 // the full notes. Fetched once per tag; the card is rebuilt more often than
@@ -660,9 +710,13 @@ async function poll(){
     // found by chance. This makes it impossible to miss.
     const cr = s.crashes > 0
       ? ` · <b>${s.crashes} crash${s.crashes === 1 ? '' : 'es'}</b> since flashing` : '';
+    // Where the last one happened, so a crash reported from the field can be
+    // found in the code: the panic's reason and a backtrace to decode.
+    const lc = s.last_crash
+      ? `<div style="font-size:11.5px;opacity:.8;margin-top:2px;word-break:break-all">last crash: ${esc(s.last_crash)}</div>` : '';
     $('sub').innerHTML = `${s.board} · ${s.version}${upTxt}` +
       (rst ? `<span style="color:var(--bad)">${rst}</span>` : '') +
-      (cr  ? `<span style="color:var(--bad)">${cr}</span>` : '');
+      (cr  ? `<span style="color:var(--bad)">${cr}</span>` : '') + lc;
 
     const [tone,ic,head,detail]=explain(u);
     const colour=tone==='ok'?'var(--ok)':tone==='warn'?'var(--warn)':'var(--bad)';
@@ -708,6 +762,7 @@ async function poll(){
     // mDNS is offered first: it survives a DHCP lease change, which the
     // address does not.
     ota(s);
+    fleet(s);
 
     const nut=s.nut||{};
     const host=(w0=>w0)(s.wifi.ip);
