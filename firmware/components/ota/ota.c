@@ -27,7 +27,11 @@ static const char *TAG = "ota";
  * prereleases; the list, newest first, includes them -- one item is enough. */
 #define GH_REPO   "https://api.github.com/repos/aronreid/ups-to-esp32/releases"
 #define GH_API    GH_REPO "/latest"
-#define GH_NEWEST GH_REPO "?per_page=1"
+/* The ten most recent releases. NOT per_page=1: GitHub does not list them
+ * newest first -- v0.09 came back ahead of v0.10-rc1, published half an hour
+ * later, and a dev board said "up to date". So the list is scanned and the
+ * newest by publish date wins; see newest_tag(). */
+#define GH_RECENT GH_REPO "?per_page=10"
 #define GH_TAG    GH_REPO "/tags/"
 
 /* GitHub's release JSON is a few kilobytes and most of it is authorship and
@@ -101,6 +105,102 @@ static void set_state(ota_state_t st, const char *err)
     xSemaphoreGive(s_lock);
 }
 
+/* Scan text for "key" : "value" and return just past the value, or NULL if
+ * it is not all there yet. GitHub pretty-prints ("key": "value"), so any
+ * whitespace around the colon is allowed. */
+static const char *json_str(const char *p, const char *key, char *out, size_t cap)
+{
+    char pat[24];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *s = strstr(p, pat);
+    if (!s) return NULL;
+    s += strlen(pat);
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+    if (*s != ':') return NULL;
+    s++;
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+    if (*s != '"') return NULL;
+    s++;
+    const char *e = strchr(s, '"');
+    if (!e) return NULL;
+    size_t n = (size_t)(e - s) < cap - 1 ? (size_t)(e - s) : cap - 1;
+    memcpy(out, s, n);
+    out[n] = '\0';
+    return e + 1;
+}
+
+/* The newest release of any kind, by published_at, from the ten most recent.
+ * The response is tens of kilobytes -- every asset's uploader, every body --
+ * so it is streamed through a small window rather than parsed: only each
+ * release's tag_name and the published_at that follows it are picked out.
+ * Assets carry created_at and updated_at but no published_at, so the pairing
+ * cannot be fooled by them. */
+static esp_err_t newest_tag(char *best, size_t cap)
+{
+    esp_http_client_config_t cfg = {
+        .url = GH_RECENT,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = 15000,
+        .keep_alive_enable = false,
+        .buffer_size = 4096,
+        .buffer_size_tx = 2048,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c) return ESP_ERR_NO_MEM;
+    esp_http_client_set_header(c, "User-Agent", "ups-esp32");
+    esp_http_client_set_header(c, "Accept", "application/vnd.github+json");
+    esp_err_t err = esp_http_client_open(c, 0);
+    if (err != ESP_OK) { esp_http_client_cleanup(c); return err; }
+    esp_http_client_fetch_headers(c);
+    if (esp_http_client_get_status_code(c) != 200) {
+        esp_http_client_close(c); esp_http_client_cleanup(c);
+        return ESP_FAIL;
+    }
+
+    enum { WIN = 2048, CHUNK = 1024 };
+    char *win = malloc(WIN + 1);
+    if (!win) { esp_http_client_close(c); esp_http_client_cleanup(c); return ESP_ERR_NO_MEM; }
+    char cur_tag[48] = "", best_at[24] = "";
+    best[0] = '\0';
+    int have = 0, r;
+    while ((r = esp_http_client_read(c, win + have, (have + CHUNK <= WIN) ? CHUNK : WIN - have)) > 0) {
+        have += r;
+        win[have] = '\0';
+        /* Consume every complete pair in the window. */
+        const char *p = win, *q;
+        char v[48];
+        for (;;) {
+            const char *t = strstr(p, "\"tag_name\"");
+            const char *a = strstr(p, "\"published_at\"");
+            if (t && (!a || t < a)) {
+                if (!(q = json_str(p, "tag_name", v, sizeof(v)))) break;   /* cut off */
+                strlcpy(cur_tag, v, sizeof(cur_tag));
+                p = q;
+            } else if (a) {
+                if (!(q = json_str(p, "published_at", v, sizeof(v)))) break;
+                /* ISO 8601 in UTC compares as text. */
+                if (cur_tag[0] && strcmp(v, best_at) > 0) {
+                    strlcpy(best_at, v, sizeof(best_at));
+                    strlcpy(best, cur_tag, cap);
+                }
+                cur_tag[0] = '\0';
+                p = q;
+            } else {
+                break;
+            }
+        }
+        /* Keep the tail, where a key may have been cut in two. */
+        int keep = have - (int)(p - win);
+        if (keep > 256) keep = 256;
+        memmove(win, win + have - keep, keep);
+        have = keep;
+    }
+    free(win);
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    return best[0] ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
 /* Fetch the latest release and pick out the asset for THIS board. */
 static esp_err_t fetch_latest(char *tag, size_t tag_cap, char *url, size_t url_cap)
 {
@@ -115,8 +215,16 @@ static esp_err_t fetch_latest(char *tag, size_t tag_cap, char *url, size_t url_c
      * latest full one if none is named yet. dev: the named release, or the
      * newest of any kind. */
     char api[160];
-    if (ch != OTA_CH_PRODUCTION && target[0]) snprintf(api, sizeof(api), GH_TAG "%s", target);
-    else strlcpy(api, ch == OTA_CH_DEV ? GH_NEWEST : GH_API, sizeof(api));
+    if (ch != OTA_CH_PRODUCTION && target[0]) {
+        snprintf(api, sizeof(api), GH_TAG "%s", target);
+    } else if (ch == OTA_CH_DEV) {
+        char newest[48];
+        esp_err_t e = newest_tag(newest, sizeof(newest));
+        if (e != ESP_OK) return e;
+        snprintf(api, sizeof(api), GH_TAG "%s", newest);
+    } else {
+        strlcpy(api, GH_API, sizeof(api));
+    }
 
     esp_http_client_config_t cfg = {
         .url = api,

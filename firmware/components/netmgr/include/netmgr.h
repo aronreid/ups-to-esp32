@@ -39,7 +39,26 @@ netmgr_state_t netmgr_state(void);
  *
  *   Already on a network: store, then reboot into STA a beat later so the
  *   HTTP reply gets out first. */
-esp_err_t netmgr_provision(const char *ssid, const char *pass);
+/* A fixed IPv4 address, or DHCP. Strings, dotted quad; dns may be "" to use
+ * the gateway. */
+typedef struct {
+    bool is_static;
+    char ip[16], mask[16], gw[16], dns[16];
+} netmgr_ipcfg_t;
+
+/* ip may be NULL: DHCP. In setup it is stored only if the join succeeds AND
+ * the gateway answers from the fixed address, so a typo is never saved. */
+esp_err_t netmgr_provision(const char *ssid, const char *pass, const netmgr_ipcfg_t *ip);
+
+/* Check a configuration; false with a reason a person can act on. */
+bool netmgr_ipcfg_check(const netmgr_ipcfg_t *c, char *why, size_t why_len);
+/* The stored configuration, and whether the fixed address failed this
+ * session -- the gateway did not answer from it -- so DHCP is in use. */
+void netmgr_ipcfg_get(netmgr_ipcfg_t *out, bool *fell_back);
+/* Store it and restart onto it. The page is reached over the old address. */
+esp_err_t netmgr_ipcfg_set(const netmgr_ipcfg_t *c, char *why, size_t why_len);
+/* What the interface actually has now. */
+void netmgr_ipcfg_current(netmgr_ipcfg_t *out);
 
 typedef enum {
     NETMGR_JOIN_IDLE,

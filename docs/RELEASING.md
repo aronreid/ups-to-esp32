@@ -133,9 +133,71 @@ On a board, with a UPS attached, before promoting:
 
 ## Publishing
 
+`tools/release.sh` is the actual mechanism now; the commands below are what it
+runs, not a substitute for it. It only accepts `main`, clean, and only tags a
+`-rc`/`-dev` name straight through (a production tag additionally needs an rc
+of the identical source that already ran the smoke list, rule 1):
+
 ```sh
-tools/publish.sh --push                                       # rebuild the public tree
-git tag -a v0.03-rc1 -m "..." && git push github v0.03-rc1   # invisible to devices
-#   ... flash it, work the smoke list, including rule 2 ...
-git tag -a v0.03 -m "..."     && git push github v0.03       # every device is offered this
+tools/release.sh v0.11-rc1 notes.txt            # check every gate, push nothing
+tools/release.sh v0.11-rc1 notes.txt --push     # ...then tag and publish
 ```
+
+Internally that is `tools/publish.sh` (the scanned orphan commit) plus
+`git tag` and `git push github public:main --force` and the tag, then the same
+tag and `main` to `origin`. Running the pieces by hand skips the gates in
+`## Rules` above and the scan in `tools/publish.sh` -- both exist because a
+release has shipped broken before (the table near the top of this file).
+
+**A fix on a private branch never releases from that branch.** `main` carries
+no Rev B content (or anything else not yet public); `rev-b` and every other
+work branch do, and the GitHub push hook (`tools/git-hooks/pre-push`) refuses
+a push to GitHub that is not `main`'s scanned tree regardless. So a fix made on
+`rev-b` that also belongs on shipped (Rev A) boards is moved to `main` first,
+in a *separate worktree* that already has `main` checked out -- `git checkout
+main` fails inside the same worktree as `rev-b` while another worktree has
+`main` out, which is normal, not a problem to work around:
+
+```sh
+# On the branch the fix was made on, e.g. rev-b: commit ONLY the fix, nothing
+# that names the private branch's own work (docs/rev-b.md, board profiles
+# that do not exist on main yet, ...).
+git commit -m "..." -- path/to/the/fix/files
+
+# In the OTHER worktree that already has main checked out:
+git branch -f a-temp-name main
+git checkout a-temp-name
+git cherry-pick <the fix commit>
+git checkout main && git merge --ff-only a-temp-name && git branch -d a-temp-name
+
+# Then the ordinary release, from there:
+. ~/esp/esp-idf/export.sh   # tools/release.sh refuses without it (rule 5 gate)
+tools/release.sh vX.Y-rcN notes.txt --push
+```
+
+`tools/release.sh`'s own step 7 (`public build`) is the check that actually
+matters here: it scans the tree it is about to publish and refuses if
+anything on the forbidden list is in it, so a mistake in the steps above --
+picking up a file that names Rev B, say -- is caught before anything leaves
+this machine, not after.
+
+## OTA channels
+
+Set by the fleet server's heartbeat reply (`ota_set_channel()`,
+`firmware/components/ota/ota.c`), and what decides whether a fix like the one
+above needs a person at each board or reaches it on its own:
+
+| Channel | Gets | Installs |
+|---|---|---|
+| `PRODUCTION` | full releases only (`/releases/latest`, so never a `-rc`) | the owner presses Install |
+| `DEBUG` | the one release the project names as its current target, normally an `-rc` | automatically |
+| `DEV` | the newest build of any kind, or the named target if one is set | automatically |
+
+A board that has never heard from the fleet server is `PRODUCTION` by
+default -- auto-install is opt-in per board, never the fallback. The two bench
+boards are on `DEV`, which is the whole reason a bench board is useful for
+this: tag an `-rc`, push it, and it is running on real hardware within a
+couple of minutes with nobody touching either board. That is also exactly why
+`-rc` releases are invisible to `/releases/latest` (rule 1) -- the only
+boards an untested `-rc` ever reaches are the ones deliberately put on a
+channel that installs it without asking.

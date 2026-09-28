@@ -66,6 +66,10 @@ jobs:
         run: python3 tools/test/test_tripplite_legacy.py
       - name: Prometheus /metrics format and naming
         run: python3 tools/test/test_metrics.py
+      # Off by default; on, every change needs it. Also fails if a POST route
+      # is added without the check.
+      - name: optional login
+        run: python3 tools/test/test_auth.py
 
   firmware:
     name: firmware builds (ESP-IDF ${{ matrix.idf }})

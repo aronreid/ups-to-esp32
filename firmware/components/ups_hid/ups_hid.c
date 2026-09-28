@@ -2,6 +2,7 @@
 #include "ups_hid.h"
 #include "hid_parser.h"
 #include "tripplite_legacy.h"
+#include "status_hold.h"
 #include "board.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -10,6 +11,7 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "usb/usb_host.h"
+#include "mbedtls/sha256.h"
 #include <math.h>
 #include <string.h>
 
@@ -20,6 +22,16 @@ static const char *TAG = "ups_hid";
 /* After restoring VBUS, how long to wait for a bus-powered UPS to report that
  * it went away. A self-powered one never does; see do_recover(). */
 #define VBUS_GONE_WAIT_MS     1500
+
+/* How long to hold the last known status through an all-zero reading before
+ * giving up and forcing a VBUS recovery. A CyberPower EC850LCD reported no
+ * status bits for ~2 minutes after a test (2026-09-27, docs/rev-b.md); this
+ * is comfortably longer than that observed glitch, short enough that a UPS
+ * genuinely gone quiet still gets recovered well inside a shutdown script's
+ * patience. */
+#define STATUS_HOLD_US (5LL * 60 * 1000000)
+_Static_assert(STATUS_HOLD_UNKNOWN == (uint32_t)UPS_STATUS_UNKNOWN,
+               "status_hold.h's stand-in for UPS_STATUS_UNKNOWN drifted");
 
 /* Recovery backoff. A UPS that is simply unplugged must not have its VBUS
  * cycled every ten seconds forever, but one that may yet come back must not be
@@ -123,12 +135,84 @@ static void ctrl_cb(usb_transfer_t *xfer)
     xSemaphoreGive((SemaphoreHandle_t)xfer->context);
 }
 
+/* A control transfer that timed out, still owned by the USB stack.
+ *
+ * THIS IS WHY BOARDS ON A CYBERPOWER CRASHED. ctrl_in and ctrl_out used to
+ * free a transfer that had not completed in CTRL_TIMEOUT_MS -- while it was
+ * still queued on the control pipe. The pipe's queue then pointed into freed
+ * memory, the next allocation (a TLS handshake is the big one: an update
+ * check) wrote over it, and when the stack next flushed the control pipe it
+ * walked a corrupted list inside its critical section until the interrupt
+ * watchdog reset the board. Recorded on a CyberPower EC850LCD, twice, v0.09:
+ * hcd_pipe_command -> _pipe_cmd_flush -> _buffer_flush_all, from
+ * usbh_process's handle_ep0_flush. An APC, which always answers in time,
+ * never hit it.
+ *
+ * ESP-IDF has no public way to cancel a control transfer, and closing a
+ * device with one in flight trips an assert. So a late one is PARKED: no new
+ * control transfer is submitted until it completes -- when the UPS answers,
+ * or the device goes away -- and only then is it freed. Only one control
+ * transfer is ever in flight, so the shared completion semaphore stays
+ * unambiguous. */
+static usb_transfer_t *s_ctrl_parked;
+
+/* Reclaim the parked transfer if it has completed, waiting up to wait_ms.
+ * True when nothing is parked any more. */
+static bool ctrl_reclaim(int wait_ms)
+{
+    if (!s_ctrl_parked) return true;
+    for (int waited = 0; ; waited += 10) {
+        if (xSemaphoreTake(s_ctrl_done, 0) == pdTRUE) {
+            ESP_LOGW(TAG, "late control transfer completed (status %d); freed",
+                     s_ctrl_parked->status);
+            usb_host_transfer_free(s_ctrl_parked);
+            s_ctrl_parked = NULL;
+            return true;
+        }
+        if (waited >= wait_ms) return false;
+        usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
+    }
+}
+
+/* Submit a control transfer and wait for it. False on refusal or timeout; a
+ * timed-out transfer is parked, never freed -- see s_ctrl_parked. */
+static bool ctrl_run(usb_transfer_t *xfer)
+{
+    xSemaphoreTake(s_ctrl_done, 0);         /* nothing else is in flight */
+    if (usb_host_transfer_submit_control(s_client, xfer) != ESP_OK) return false;
+    /* Transfer callbacks are delivered from usb_host_client_handle_events,
+     * which this same task owns. Blocking on the semaphore without pumping
+     * events deadlocks: the callback that would give it can never run. So
+     * pump while waiting. */
+    for (int waited = 0; waited < CTRL_TIMEOUT_MS; waited += 10) {
+        usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
+        if (xSemaphoreTake(s_ctrl_done, 0) == pdTRUE) return true;
+    }
+    ESP_LOGW(TAG, "control transfer timed out; parked until the UPS answers");
+    s_ctrl_parked = xfer;
+    return false;
+}
+
+/* Close the device -- but never with a control transfer in flight, which
+ * ESP-IDF asserts on. True if it was closed. */
+static bool dev_close_safely(void)
+{
+    if (!ctrl_reclaim(1000)) {
+        ESP_LOGE(TAG, "a control transfer is still in flight; not closing the device yet");
+        return false;
+    }
+    usb_host_interface_release(s_client, s_dev, s_hid_iface);
+    usb_host_device_close(s_client, s_dev);
+    return true;
+}
+
 /* Blocking control OUT transfer: same shape as ctrl_in, with the payload
  * copied in after the setup packet instead of read out of it. Returns true if
  * the device ACKed. */
 static bool ctrl_out(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
                      uint16_t wIndex, const uint8_t *data, uint16_t len)
 {
+    if (!ctrl_reclaim(2000)) return false;  /* the control pipe is still busy */
     usb_transfer_t *xfer = NULL;
     if (usb_host_transfer_alloc(sizeof(usb_setup_packet_t) + len, 0, &xfer) != ESP_OK) {
         return false;
@@ -148,16 +232,11 @@ static bool ctrl_out(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
     xfer->callback         = ctrl_cb;
     xfer->context          = s_ctrl_done;
 
-    bool done = false;
-    if (usb_host_transfer_submit_control(s_client, xfer) == ESP_OK) {
-        /* Same reason as ctrl_in: this task owns the event pump, so it has to
-         * keep pumping or the completion callback can never run. */
-        for (int waited = 0; waited < CTRL_TIMEOUT_MS; waited += 10) {
-            usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
-            if (xSemaphoreTake(s_ctrl_done, 0) == pdTRUE) { done = true; break; }
-        }
+    if (!ctrl_run(xfer)) {
+        if (xfer != s_ctrl_parked) usb_host_transfer_free(xfer);   /* refused */
+        return false;
     }
-    bool ok = done && xfer->status == USB_TRANSFER_STATUS_COMPLETED;
+    bool ok = xfer->status == USB_TRANSFER_STATUS_COMPLETED;
     usb_host_transfer_free(xfer);
     return ok;
 }
@@ -166,6 +245,7 @@ static bool ctrl_out(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
 static int ctrl_in(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
                    uint16_t wIndex, uint16_t wLength, uint8_t *out)
 {
+    if (!ctrl_reclaim(2000)) return -1;     /* the control pipe is still busy */
     usb_transfer_t *xfer = NULL;
     if (usb_host_transfer_alloc(sizeof(usb_setup_packet_t) + wLength, 0, &xfer) != ESP_OK) {
         return -1;
@@ -185,18 +265,11 @@ static int ctrl_in(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
     xfer->context          = s_ctrl_done;
 
     int got = -1;
-    bool done = false;
-    if (usb_host_transfer_submit_control(s_client, xfer) == ESP_OK) {
-        /* Transfer callbacks are delivered from usb_host_client_handle_events,
-         * which this same task owns. Blocking on the semaphore without pumping
-         * events deadlocks: the callback that would give it can never run. So
-         * pump while waiting. */
-        for (int waited = 0; waited < CTRL_TIMEOUT_MS; waited += 10) {
-            usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
-            if (xSemaphoreTake(s_ctrl_done, 0) == pdTRUE) { done = true; break; }
-        }
+    if (!ctrl_run(xfer)) {
+        if (xfer != s_ctrl_parked) usb_host_transfer_free(xfer);   /* refused */
+        return -1;
     }
-    if (done && xfer->status == USB_TRANSFER_STATUS_COMPLETED) {
+    if (xfer->status == USB_TRANSFER_STATUS_COMPLETED) {
         got = xfer->actual_num_bytes - sizeof(usb_setup_packet_t);
         if (got < 0) got = 0;
         if (got > wLength) got = wLength;
@@ -597,6 +670,13 @@ static bool enumerate(void)
         return false;
     }
 
+    /* Its fingerprint, for the fleet's table of UPS models seen. */
+    uint8_t sum[32];
+    if (mbedtls_sha256(s_report_desc, n, sum, 0) == 0) {
+        for (int i = 0; i < 8; i++) snprintf(local.desc_hash + 2 * i, 3, "%02x", sum[i]);
+    }
+    local.desc_len = (uint16_t)n;
+
     /* Dump it so it can be diffed byte-for-byte against a host capture. */
     ESP_LOGI(TAG, "---- BEGIN REPORT DESCRIPTOR (%d bytes) ----", n);
     for (int i = 0; i < n; i += 16) {
@@ -911,7 +991,13 @@ static bool poll_values(ups_data_t *d)
             break;
         }
     }
-    if (saw_flag) d->status = status;
+    /* status_hold() itself never gives up: ups_task forces a stuck hold
+     * through, with a VBUS recovery, once STATUS_HOLD_US has passed (see
+     * the check after this poll's result is applied). */
+    if (saw_flag) {
+        d->status = status_hold(status, d->status, &d->status_hold_since_us,
+                                esp_timer_get_time());
+    }
 
     if (s_date_field) {
         for (size_t i = 0; i < s_poll_count; i++) {
@@ -1030,6 +1116,19 @@ static void ups_task(void *arg)
             esp_err_t res = req.recover ? do_recover()
                           : s_dev        ? execute_cmd(&req)
                                          : ESP_ERR_INVALID_STATE;
+            /* A UPS's report cache has been seen to wedge during a test (an
+             * APC RS 1000G reported "on mains, 100%" for 15 minutes of a real
+             * outage mid-deep-test, 2026-09-27). VBUS only powers the UPS's
+             * USB interface chip, not the test itself, which its own
+             * controller runs regardless -- cycling it does not interrupt
+             * the test, only the USB link, forcing a fresh read after the
+             * one command already known to correlate with a stale one. The
+             * caller still gets the test-start result in res; do_recover()'s
+             * own outcome is a bonus, not something it asked about. */
+            if (res == ESP_OK && !req.recover &&
+                (req.cmd == UPS_CMD_TEST_QUICK || req.cmd == UPS_CMD_TEST_DEEP)) {
+                do_recover();
+            }
             xQueueSend(s_cmd_done, &res, 0);
         }
 
@@ -1038,10 +1137,11 @@ static void ups_task(void *arg)
          * Ordered before the attach check so an unplug/replug faster than one
          * loop iteration still tears down before it builds up. */
         if (s_dev_gone) {
+            /* A device that left completes whatever it had in flight; if a
+             * parked transfer has not come back yet, try again next loop. */
+            if (s_dev && !dev_close_safely()) continue;
             s_dev_gone = false;
             if (s_dev) {
-                usb_host_interface_release(s_client, s_dev, s_hid_iface);
-                usb_host_device_close(s_client, s_dev);
                 s_dev = NULL;
                 s_hid_iface = 0xFF;
             }
@@ -1059,10 +1159,10 @@ static void ups_task(void *arg)
         if (s_dev_pending && !s_dev) {
             s_dev_pending = false;
             if (!enumerate()) {
-                if (s_dev) {
-                    usb_host_device_close(s_client, s_dev);
-                    s_dev = NULL;
-                }
+                /* Enumeration talks on the control pipe too: close only once
+                 * nothing is in flight. If something is, the device stays
+                 * open, polls fail, and the recovery cycle takes it from there. */
+                if (s_dev && dev_close_safely()) s_dev = NULL;
             }
         }
 
@@ -1083,10 +1183,12 @@ static void ups_task(void *arg)
         const bool have_dev = (s_dev != NULL);
 
         ups_data_t fresh;
+        float prev_runtime = UPS_VALUE_ABSENT;
         if (have_dev && (s_poll_count || s_legacy)) {
             xSemaphoreTake(s_lock, portMAX_DELAY);
             fresh = s_data;                 /* keep identity and link state */
             xSemaphoreGive(s_lock);
+            prev_runtime = fresh.battery_runtime;
             ok = s_legacy ? tl_poll(&fresh) : poll_values(&fresh);
         }
 
@@ -1102,6 +1204,11 @@ static void ups_task(void *arg)
             fresh.attached       = true;
             fresh.poll_failures  = 0;
             fresh.last_update_us = esp_timer_get_time();
+            if (fresh.battery_runtime != UPS_VALUE_ABSENT &&
+                (fresh.runtime_changed_us == 0 ||
+                 fabsf(fresh.battery_runtime - prev_runtime) >= 1.0f)) {
+                fresh.runtime_changed_us = fresh.last_update_us;
+            }
             s_data = fresh;
             log_readings(&fresh);
         } else {
@@ -1142,6 +1249,20 @@ static void ups_task(void *arg)
                     s_recovery_backoff_us = RECOVERY_BACKOFF_MAX_US;
                 }
             }
+        }
+
+        /* The poll itself succeeded -- this is not the unresponsive case
+         * above -- but the status has read all-zero, held rather than
+         * reported, for longer than a post-test glitch should ever run.
+         * Force it through with the same VBUS recovery used for a wedged
+         * link, on the chance a fresh enumeration clears whatever cached the
+         * stale report. */
+        if (ok && fresh.status_hold_since_us != 0 &&
+            now - fresh.status_hold_since_us >= STATUS_HOLD_US) {
+            ESP_LOGW(TAG, "UPS status has read all-zero for over %llds "
+                          "despite good polls, forcing a VBUS recovery",
+                     (long long)(STATUS_HOLD_US / 1000000));
+            do_recover();
         }
     }
 }
@@ -1373,8 +1494,7 @@ static esp_err_t do_recover(void)
     if (s_dev && !s_dev_gone) {
         ESP_LOGW(TAG, "UPS stayed connected through the VBUS cycle "
                       "(self-powered), re-enumerating it in place");
-        usb_host_interface_release(s_client, s_dev, s_hid_iface);
-        usb_host_device_close(s_client, s_dev);
+        if (!dev_close_safely()) return ESP_ERR_INVALID_STATE;   /* next recovery retries */
         s_dev = NULL;
         s_hid_iface = 0xFF;
         s_legacy = false;

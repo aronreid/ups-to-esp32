@@ -5,8 +5,12 @@
 #include "metrics.h"
 #include "fleet.h"
 #include "crashlog.h"
+#include "esp_mac.h"
+#include "esp_wifi.h"
 #include "nut_server.h"
 #include "ota.h"
+#include "auth.h"
+#include "mbedtls/base64.h"
 #include "nvs.h"
 #include "board.h"
 #include "esp_http_server.h"
@@ -22,14 +26,23 @@
 
 static const char *TAG = "webui";
 
-extern const uint8_t index_html_start[] asm("_binary_index_html_start");
-extern const uint8_t index_html_end[]   asm("_binary_index_html_end");
+/* Defined further down; used by handlers that come first. */
+static bool may_read(httpd_req_t *req);
+static esp_err_t send_err(httpd_req_t *req, const char *why);
+
+/* The page, gzipped at build time (CMakeLists.txt). */
+extern const uint8_t index_html_start[] asm("_binary_index_html_gz_start");
+extern const uint8_t index_html_end[]   asm("_binary_index_html_gz_end");
 
 static esp_err_t get_root(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    /* Never cached: a firmware update changes this page, and a browser that
+     * kept the old one showed old controls on new firmware. */
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, (const char *)index_html_start,
-                           index_html_end - index_html_start - 1);
+                           index_html_end - index_html_start);
 }
 
 /* Append "name":value, or "name":null where the UPS does not report it.
@@ -121,6 +134,7 @@ static uint32_t crash_count(void)
 
 static esp_err_t get_status(httpd_req_t *req)
 {
+    if (!may_read(req)) return ESP_OK;
     /* Evidence for the OTA confirm gate: the server is answering, not merely
      * listening. Counted here rather than at registration because the bugs
      * that shipped let the device listen and then die on the first request. */
@@ -225,6 +239,13 @@ static esp_err_t get_status(httpd_req_t *req)
     } else {
         n += snprintf(buf + n, sizeof(buf) - n, "\"battery_mfr_date\":null,");
     }
+    /* runtime_age_s: how long the UPS's runtime figure has gone unchanged,
+     * -1 if never reported. desc: the report descriptor's fingerprint. */
+    n += snprintf(buf + n, sizeof(buf) - n,
+                  "\"runtime_age_s\":%lld,\"desc_hash\":\"%s\",\"desc_len\":%u,",
+                  (long long)(d.runtime_changed_us
+                              ? (esp_timer_get_time() - d.runtime_changed_us) / 1000000 : -1),
+                  jesc(d.desc_hash, e1, sizeof(e1)), (unsigned)d.desc_len);
     n += snprintf(buf + n, sizeof(buf) - n,
                   "\"caps\":%lu,\"beeper\":%u,\"test_result\":%u",
                   (unsigned long)d.caps, d.beeper, d.test_result);
@@ -257,13 +278,16 @@ static esp_err_t get_status(httpd_req_t *req)
     fleet_get(&f);
     int64_t now_s = esp_timer_get_time() / 1000000;
     n += snprintf(buf + n, sizeof(buf) - n,
-                  "\"fleet\":{\"configured\":%s,\"enabled\":%s,\"stats\":%s,"
-                  "\"channel\":\"%s\",\"sent\":%u,\"last_ok\":%lld,\"error\":\"%s\"}}",
+                  "\"fleet\":{\"configured\":%s,\"enabled\":%s,\"stats\":%s,\"stats_auto\":%s,"
+                  "\"channel\":\"%s\",\"sent\":%u,\"last_ok\":%lld,\"error\":\"%s\"},"
+                  "\"auth\":{\"enabled\":%s}}",
                   f.configured ? "true" : "false", f.enabled ? "true" : "false",
-                  f.stats ? "true" : "false", jesc(f.channel, e2, sizeof(e2)),
+                  f.stats ? "true" : "false", f.stats_auto ? "true" : "false",
+                  jesc(f.channel, e2, sizeof(e2)),
                   (unsigned)f.sent,
                   (long long)(f.last_ok_s < 0 ? -1 : now_s - f.last_ok_s),
-                  jesc(f.last_error, e1, sizeof(e1)));
+                  jesc(f.last_error, e1, sizeof(e1)),
+                  auth_enabled() ? "true" : "false");
 
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, n);
@@ -300,8 +324,209 @@ static esp_err_t get_metrics(httpd_req_t *req)
     return httpd_resp_sendstr_chunk(req, NULL);
 }
 
+static esp_err_t deny(httpd_req_t *req, const char *status, const char *json)
+{
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
+}
+
+/* A request a browser sent from some OTHER page is refused, always: without
+ * this, any web page open on any computer on the LAN could post load.off to
+ * the board in the background, and the Origin header is the one thing that
+ * page cannot forge. curl and scripts send no Origin and are unaffected. */
+static bool origin_ok(httpd_req_t *req)
+{
+    char origin[128] = "", host[96] = "";
+    esp_err_t oe = httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
+    bool has_origin = oe == ESP_OK || oe == ESP_ERR_HTTPD_RESULT_TRUNC;
+    httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host));
+    if (auth_origin_ok(has_origin ? origin : NULL, host)) return true;
+    ESP_LOGW(TAG, "refused %s sent from another page (%s)", req->uri, origin);
+    deny(req, "403 Forbidden", "{\"ok\":false,\"error\":\"refused: sent from another web page\"}");
+    return false;
+}
+
+/* The page's token from /api/auth/login, or a username and password as HTTP
+ * Basic for scripts -- curl -u user:pass. On failure the answer has been sent.
+ * No WWW-Authenticate header on the 401, so a browser shows the page's own
+ * login box rather than its native prompt. */
+static bool logged_in(httpd_req_t *req, const char *why)
+{
+    char tok[AUTH_TOKEN_LEN + 2];
+    if (httpd_req_get_hdr_value_str(req, "X-Auth-Token", tok, sizeof(tok)) == ESP_OK &&
+        auth_token_ok(tok)) {
+        return true;
+    }
+    char hdr[160];
+    if (httpd_req_get_hdr_value_str(req, "Authorization", hdr, sizeof(hdr)) == ESP_OK &&
+        strncmp(hdr, "Basic ", 6) == 0) {
+        unsigned char dec[AUTH_USER_MAX + AUTH_PASS_MAX + 4];
+        size_t dl = 0;
+        if (mbedtls_base64_decode(dec, sizeof(dec) - 1, &dl, (const unsigned char *)hdr + 6,
+                                  strlen(hdr + 6)) == 0) {
+            dec[dl] = '\0';
+            char *colon = strchr((char *)dec, ':');
+            if (colon) {
+                *colon = '\0';
+                auth_result_t r = auth_check((char *)dec, colon + 1);
+                memset(dec, 0, sizeof(dec));
+                if (r == AUTH_OK) return true;
+                if (r == AUTH_LOCKED) {
+                    deny(req, "429 Too Many Requests",
+                         "{\"ok\":false,\"login\":true,\"error\":\"too many wrong passwords; wait a minute\"}");
+                    return false;
+                }
+            }
+        }
+    }
+    char out[120];
+    snprintf(out, sizeof(out), "{\"ok\":false,\"login\":true,\"error\":\"%s\"}", why);
+    deny(req, "401 Unauthorized", out);
+    return false;
+}
+
+/* EVERY ROUTE THAT CHANGES SOMETHING STARTS HERE, and returns at once if this
+ * says no -- it has already answered. tools/test/test_auth.py fails the build
+ * if a POST handler does not.
+ *
+ * THE LOGIN IS REQUIRED. A board with none yet -- fresh, or updated from a
+ * release where it was optional -- refuses every change until one is
+ * created (/api/auth/set), except on its own setup network, where the Wi-Fi
+ * form creates it. Nobody on the LAN can change anything, or cut the power,
+ * on a board whose owner has not chosen a password. */
+static bool may_write(httpd_req_t *req)
+{
+    if (!origin_ok(req)) return false;
+    if (!auth_enabled()) {
+        if (netmgr_state() == NETMGR_AP_PROVISIONING) return true;
+        deny(req, "403 Forbidden",
+             "{\"ok\":false,\"needs_login\":true,\"error\":\"create a login for this board first\"}");
+        return false;
+    }
+    return logged_in(req, "log in to change settings");
+}
+
+/* Every route that SHOWS something, once a login exists: the whole page sits
+ * behind it. Before one exists the page can be read, so it can say so and
+ * offer to create one. NUT reads and /metrics stay open, as with upsd -- a
+ * monitor needs no login to watch. */
+static bool may_read(httpd_req_t *req)
+{
+    if (!auth_enabled()) return true;
+    return logged_in(req, "log in");
+}
+
+/* Read a small JSON body. NULL (and a 400 already sent) if it is not one. */
+static cJSON *read_json(httpd_req_t *req, char *body, size_t cap)
+{
+    int len = req->content_len;
+    if (len <= 0 || len >= (int)cap) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too large");
+        return NULL;
+    }
+    int got = httpd_req_recv(req, body, len);
+    if (got <= 0) return NULL;
+    body[got] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    if (!root) httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "not JSON");
+    return root;
+}
+
+static const char *jstr(const cJSON *root, const char *key)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(root, key);
+    return cJSON_IsString(v) ? v->valuestring : NULL;
+}
+
+/* Log in: {user, pass} -> {ok, token}. The token goes in X-Auth-Token on
+ * every change the page makes. Only the cross-site check applies here -- a
+ * login cannot itself require a login. */
+static esp_err_t post_auth_login(httpd_req_t *req)
+{
+    char origin[128] = "", host[96] = "";
+    esp_err_t oe = httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
+    httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host));
+    if (!auth_origin_ok(oe == ESP_OK || oe == ESP_ERR_HTTPD_RESULT_TRUNC ? origin : NULL, host)) {
+        return deny(req, "403 Forbidden",
+                    "{\"ok\":false,\"error\":\"refused: sent from another web page\"}");
+    }
+    char body[192];
+    cJSON *root = read_json(req, body, sizeof(body));
+    if (!root) return ESP_OK;
+    char tok[AUTH_TOKEN_LEN + 1] = "";
+    auth_result_t r = auth_enabled() ? auth_login(jstr(root, "user"), jstr(root, "pass"), tok)
+                                     : AUTH_BAD;
+    cJSON_Delete(root);
+    memset(body, 0, sizeof(body));
+    if (r == AUTH_LOCKED) {
+        return deny(req, "429 Too Many Requests",
+                    "{\"ok\":false,\"error\":\"too many wrong passwords; wait a minute\"}");
+    }
+    if (r != AUTH_OK) {
+        return deny(req, "401 Unauthorized",
+                    auth_enabled() ? "{\"ok\":false,\"error\":\"wrong username or password\"}"
+                                   : "{\"ok\":false,\"error\":\"no login is set\"}");
+    }
+    char out[80];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"token\":\"%s\"}", tok);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t post_auth_logout(httpd_req_t *req)
+{
+    char tok[AUTH_TOKEN_LEN + 2];
+    if (httpd_req_get_hdr_value_str(req, "X-Auth-Token", tok, sizeof(tok)) == ESP_OK) {
+        auth_logout(tok);
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
+/* Set, change or turn off the optional login: {user, pass}, user "" to turn
+ * it off. While it is off anyone may set it -- the board is open to them
+ * anyway, and it is how the owner opts in. While it is on, only someone
+ * logged in may change it. Setting it logs this browser straight in. */
+static esp_err_t post_auth_set(httpd_req_t *req)
+{
+    /* Creating the first login needs no login; changing it does. */
+    if (auth_enabled() ? !may_write(req) : !origin_ok(req)) return ESP_OK;
+    char body[192];
+    cJSON *root = read_json(req, body, sizeof(body));
+    if (!root) return ESP_OK;
+    const char *user = jstr(root, "user"), *pass = jstr(root, "pass");
+    bool off = !user || !user[0];
+    if (off) {
+        /* It used to be optional; it is not any more. */
+        cJSON_Delete(root);
+        memset(body, 0, sizeof(body));
+        return send_err(req, "a login is required: choose a username and password");
+    }
+    esp_err_t err = auth_set_credentials(off ? NULL : user, pass);
+    char tok[AUTH_TOKEN_LEN + 1] = "";
+    if (err == ESP_OK && !off) auth_login(user, pass, tok);
+    cJSON_Delete(root);
+    memset(body, 0, sizeof(body));
+
+    httpd_resp_set_type(req, "application/json");
+    if (err == ESP_ERR_INVALID_ARG) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"username 1-32 and password "
+                               "8-64 characters, no spaces or quotes\"}", HTTPD_RESP_USE_STRLEN);
+    }
+    if (err != ESP_OK) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"could not save\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    char out[96];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"enabled\":%s,\"token\":\"%s\"}",
+             off ? "false" : "true", tok);
+    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+}
+
 static esp_err_t post_ups_reset(httpd_req_t *req)
 {
+    if (!may_write(req)) return ESP_OK;
     esp_err_t err = ups_hid_recover();
     httpd_resp_set_type(req, "application/json");
     if (err == ESP_ERR_NOT_SUPPORTED) {
@@ -316,9 +541,37 @@ static esp_err_t post_ups_reset(httpd_req_t *req)
  * reboots -- and replies BEFORE that, which is why netmgr_provision defers the
  * restart: a page that says "saved" and then loses the socket is correct, a
  * page that reports a failure for something that worked is not. */
+/* {"static":bool,"ip","mask","gw","dns"} -> a netmgr_ipcfg_t. False with a
+ * reason when a fixed address is asked for and is not usable. */
+static bool ipcfg_from_json(const cJSON *o, netmgr_ipcfg_t *c, char *why, size_t n)
+{
+    memset(c, 0, sizeof(*c));
+    if (!cJSON_IsObject(o)) return true;                  /* absent: DHCP */
+    c->is_static = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "static"));
+    if (!c->is_static) return true;
+    const struct { const char *k; char *dst; } f[] = {
+        {"ip", c->ip}, {"mask", c->mask}, {"gw", c->gw}, {"dns", c->dns},
+    };
+    for (size_t i = 0; i < sizeof(f) / sizeof(f[0]); i++) {
+        const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, f[i].k);
+        if (cJSON_IsString(v)) strlcpy(f[i].dst, v->valuestring, 16);
+    }
+    return netmgr_ipcfg_check(c, why, n);
+}
+
+/* The error body, escaped: why can quote what the person typed. */
+static esp_err_t send_err(httpd_req_t *req, const char *why)
+{
+    static char e[200], out[260];
+    snprintf(out, sizeof(out), "{\"ok\":false,\"error\":\"%s\"}", jesc(why, e, sizeof(e)));
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+}
+
 static esp_err_t post_wifi(httpd_req_t *req)
 {
-    char body[256];
+    if (!may_write(req)) return ESP_OK;
+    char body[448];
     int len = req->content_len;
     if (len <= 0 || len >= (int)sizeof(body)) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too large");
@@ -335,12 +588,40 @@ static esp_err_t post_wifi(httpd_req_t *req)
     }
     const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(root, "ssid");
     const cJSON *pass = cJSON_GetObjectItemCaseSensitive(root, "pass");
+    netmgr_ipcfg_t ip;
+    char why[80];
+    if (!ipcfg_from_json(cJSON_GetObjectItemCaseSensitive(root, "ip"), &ip, why, sizeof(why))) {
+        cJSON_Delete(root);
+        return send_err(req, why);
+    }
+
+    /* The setup form's login: REQUIRED on a board that has none. Saved before
+     * the join, and checked first so a bad one is reported rather than the
+     * board leaving setup unprotected. Ignored if a login already exists:
+     * changing it is /api/auth/set's job, behind that login. */
+    const char *au = jstr(root, "admin_user"), *ap = jstr(root, "admin_pass");
+    if (!auth_enabled() && !(au && au[0])) {
+        cJSON_Delete(root);
+        return send_err(req, "choose a username and password for this board");
+    }
+    if (au && au[0] && !auth_enabled()) {
+        esp_err_t aerr = auth_set_credentials(au, ap);
+        if (aerr != ESP_OK) {
+            cJSON_Delete(root);
+            httpd_resp_set_type(req, "application/json");
+            return httpd_resp_send(req, aerr == ESP_ERR_INVALID_ARG
+                ? "{\"ok\":false,\"error\":\"login: username 1-32 and password 8-64 "
+                  "characters, no spaces or quotes\"}"
+                : "{\"ok\":false,\"error\":\"could not save the login\"}",
+                HTTPD_RESP_USE_STRLEN);
+        }
+    }
 
     bool setup = netmgr_state() == NETMGR_AP_PROVISIONING;
     esp_err_t err = ESP_ERR_INVALID_ARG;
     if (cJSON_IsString(ssid) && ssid->valuestring[0]) {
         err = netmgr_provision(ssid->valuestring,
-                               cJSON_IsString(pass) ? pass->valuestring : "");
+                               cJSON_IsString(pass) ? pass->valuestring : "", &ip);
     }
     cJSON_Delete(root);
 
@@ -365,6 +646,7 @@ static esp_err_t post_wifi(httpd_req_t *req)
 
 static esp_err_t get_scan(httpd_req_t *req)
 {
+    if (!may_read(req)) return ESP_OK;
     netmgr_ap_t aps[16];
     int n = netmgr_scan(aps, sizeof(aps) / sizeof(aps[0]));
 
@@ -432,6 +714,7 @@ static const struct { const char *name; ups_cmd_t cmd; bool takes_arg; } CMDS[] 
 
 static esp_err_t post_cmd(httpd_req_t *req)
 {
+    if (!may_write(req)) return ESP_OK;
     char body[160];
     int len = req->content_len;
     if (len <= 0 || len >= (int)sizeof(body)) {
@@ -485,6 +768,7 @@ static esp_err_t post_cmd(httpd_req_t *req)
  * design, and a descriptor it handles badly is the only useful bug report. */
 static esp_err_t get_descriptor(httpd_req_t *req)
 {
+    if (!may_read(req)) return ESP_OK;
     const uint8_t *desc = NULL;
     size_t len = ups_hid_report_descriptor(&desc);
     if (!len) {
@@ -504,6 +788,7 @@ static esp_err_t get_descriptor(httpd_req_t *req)
  * person's, from a tag message, and may hold anything. */
 static esp_err_t get_ota_notes(httpd_req_t *req)
 {
+    if (!may_read(req)) return ESP_OK;
     static char tag[48], url[160], notes[1024];
     ota_get_notes(tag, sizeof(tag), url, sizeof(url), notes, sizeof(notes));
 
@@ -532,6 +817,10 @@ static esp_err_t get_ota_notes(httpd_req_t *req)
 
 static esp_err_t post_ota_check(httpd_req_t *req)
 {
+    if (!may_write(req)) return ESP_OK;
+    /* Check in too: if the project has moved this board to another tier or
+     * named a release for it, the reply says so and triggers its own check. */
+    fleet_checkin_soon();
     esp_err_t err = ota_check();
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, err == ESP_OK ? "{\"ok\":true}"
@@ -543,6 +832,7 @@ static esp_err_t post_ota_check(httpd_req_t *req)
  * is safe to trigger and only takes effect on the reboot that follows. */
 static esp_err_t post_ota_install(httpd_req_t *req)
 {
+    if (!may_write(req)) return ESP_OK;
     esp_err_t err = ota_install();
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, err == ESP_OK ? "{\"ok\":true}"
@@ -555,6 +845,7 @@ static esp_err_t post_ota_install(httpd_req_t *req)
 /* {"enabled":bool,"stats":bool}: the owner's fleet reporting choices. */
 static esp_err_t post_fleet(httpd_req_t *req)
 {
+    if (!may_write(req)) return ESP_OK;
     char body[96];
     int len = req->content_len;
     if (len <= 0 || len >= (int)sizeof(body)) {
@@ -579,8 +870,107 @@ static esp_err_t post_fleet(httpd_req_t *req)
                            HTTPD_RESP_USE_STRLEN);
 }
 
+/* The address: what is stored, what is in use, and whether a fixed address
+ * failed its gateway check this session. */
+static esp_err_t get_network(httpd_req_t *req)
+{
+    if (!may_read(req)) return ESP_OK;
+    netmgr_ipcfg_t c, cur;
+    bool fell_back;
+    netmgr_ipcfg_get(&c, &fell_back);
+    netmgr_ipcfg_current(&cur);
+    static char out[512];
+    static char a[40], b[40], d[40], e[40], f[40], g[40], h[40], i[40];
+    snprintf(out, sizeof(out),
+             "{\"static\":%s,\"ip\":\"%s\",\"mask\":\"%s\",\"gw\":\"%s\",\"dns\":\"%s\","
+             "\"fell_back\":%s,\"current\":{\"static\":%s,\"ip\":\"%s\",\"mask\":\"%s\","
+             "\"gw\":\"%s\",\"dns\":\"%s\"}}",
+             c.is_static ? "true" : "false", jesc(c.ip, a, sizeof(a)), jesc(c.mask, b, sizeof(b)),
+             jesc(c.gw, d, sizeof(d)), jesc(c.dns, e, sizeof(e)), fell_back ? "true" : "false",
+             cur.is_static ? "true" : "false", jesc(cur.ip, f, sizeof(f)),
+             jesc(cur.mask, g, sizeof(g)), jesc(cur.gw, h, sizeof(h)), jesc(cur.dns, i, sizeof(i)));
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t post_network(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[256];
+    int len = req->content_len;
+    if (len <= 0 || len >= (int)sizeof(body)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too large");
+        return ESP_FAIL;
+    }
+    int got = httpd_req_recv(req, body, len);
+    if (got <= 0) return ESP_FAIL;
+    body[got] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    netmgr_ipcfg_t c;
+    char why[80] = "not JSON";
+    bool ok = root && ipcfg_from_json(root, &c, why, sizeof(why)) &&
+              netmgr_ipcfg_set(&c, why, sizeof(why)) == ESP_OK;
+    cJSON_Delete(root);
+    if (!ok) return send_err(req, why);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, "{\"ok\":true,\"restarting\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
+/* Everything about the board itself, for the page's Debug card: what a test
+ * board sends the fleet (fleet_diag) plus what only makes sense locally. */
+static esp_err_t get_debug(httpd_req_t *req)
+{
+    if (!may_read(req)) return ESP_OK;
+    cJSON *o = fleet_diag();
+    if (!o) o = cJSON_CreateObject();
+    if (!o) { httpd_resp_send_500(req); return ESP_FAIL; }
+    uint8_t mac[6];
+    char s[40];
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(s, sizeof(s), "%02x:%02x:%02x:%02x:%02x:%02x",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    cJSON_AddStringToObject(o, "mac", s);
+    cJSON_AddNumberToObject(o, "cpu_mhz", CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
+    cJSON_AddNumberToObject(o, "tasks", uxTaskGetNumberOfTasks());
+    cJSON_AddNumberToObject(o, "uptime_s", (double)(esp_timer_get_time() / 1000000));
+    cJSON_AddNumberToObject(o, "reset_reason", esp_reset_reason());
+    cJSON_AddStringToObject(o, "last_crash", crashlog_last());
+    nvs_stats_t ns;
+    if (nvs_get_stats(NULL, &ns) == ESP_OK) {
+        snprintf(s, sizeof(s), "%u of %u entries", (unsigned)ns.used_entries,
+                 (unsigned)ns.total_entries);
+        cJSON_AddStringToObject(o, "nvs", s);
+    }
+    netmgr_ipcfg_t c;
+    netmgr_ipcfg_current(&c);
+    cJSON_AddStringToObject(o, "mask", c.mask);
+    cJSON_AddStringToObject(o, "gw", c.gw);
+    cJSON_AddStringToObject(o, "dns", c.dns);
+    cJSON_AddBoolToObject(o, "ip_fixed", c.is_static);
+    cJSON_AddStringToObject(o, "ssid", netmgr_ssid());
+    cJSON_AddNumberToObject(o, "rssi", netmgr_rssi());
+    ota_status_t ot;
+    ota_get(&ot);
+    cJSON_AddStringToObject(o, "tier", ota_channel_name(ot.channel));
+    cJSON_AddStringToObject(o, "tier_target", ot.target);
+    cJSON_AddBoolToObject(o, "auto_install", ot.auto_install);
+    fleet_status_t f;
+    fleet_get(&f);
+    cJSON_AddNumberToObject(o, "checkins", f.sent);
+    cJSON_AddNumberToObject(o, "last_checkin_s_ago",
+                            f.last_ok_s < 0 ? -1 : (double)(esp_timer_get_time() / 1000000 - f.last_ok_s));
+    char *js = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (!js) { httpd_resp_send_500(req); return ESP_FAIL; }
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t err = httpd_resp_send(req, js, HTTPD_RESP_USE_STRLEN);
+    free(js);
+    return err;
+}
+
 static esp_err_t post_ota_auto(httpd_req_t *req)
 {
+    if (!may_write(req)) return ESP_OK;
     char body[64];
     int len = req->content_len;
     if (len <= 0 || len >= (int)sizeof(body)) {
@@ -605,6 +995,7 @@ static esp_err_t post_ota_auto(httpd_req_t *req)
 
 static esp_err_t post_reboot(httpd_req_t *req)
 {
+    if (!may_write(req)) return ESP_OK;
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
     ESP_LOGW(TAG, "reboot requested over HTTP");
@@ -621,14 +1012,14 @@ static esp_err_t post_reboot(httpd_req_t *req)
 
 /* One place that knows how many routes there are, used both to size the
  * server's handler table and to walk it. */
-#define ROUTE_COUNT 15
+#define ROUTE_COUNT 21
 
 esp_err_t webui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
-    /* The default is 8 and this serves 15. Exceeding it used to abort inside
+    /* The default is 8 and this serves 21. Exceeding it used to abort inside
      * ESP_ERROR_CHECK below, which boot-looped the device -- it is set from the
      * table rather than a round number so adding a route cannot reintroduce
      * that. */
@@ -669,7 +1060,13 @@ esp_err_t webui_start(void)
         { .uri = "/api/ota/install", .method = HTTP_POST, .handler = post_ota_install },
         { .uri = "/api/ota/auto",    .method = HTTP_POST, .handler = post_ota_auto },
         { .uri = "/api/fleet",       .method = HTTP_POST, .handler = post_fleet },
+        { .uri = "/api/network",     .method = HTTP_GET,  .handler = get_network },
+        { .uri = "/api/network",     .method = HTTP_POST, .handler = post_network },
+        { .uri = "/api/debug",       .method = HTTP_GET,  .handler = get_debug },
         { .uri = "/api/reboot",      .method = HTTP_POST, .handler = post_reboot },
+        { .uri = "/api/auth/login",  .method = HTTP_POST, .handler = post_auth_login },
+        { .uri = "/api/auth/logout", .method = HTTP_POST, .handler = post_auth_logout },
+        { .uri = "/api/auth/set",    .method = HTTP_POST, .handler = post_auth_set },
         { .uri = "/*",             .method = HTTP_GET,  .handler = get_catchall },
     };
     _Static_assert(sizeof(routes) / sizeof(routes[0]) == ROUTE_COUNT,

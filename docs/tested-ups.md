@@ -32,7 +32,7 @@ Both are read by the same generic code path. Neither needed a vendor quirk.
 | `ups.load` | yes | yes |
 | `ups.realpower.nominal` | yes | yes (510 W) |
 | `ups.realpower` | estimated | **no** instantaneous value in the descriptor |
-| `ups.status` | `OL`, `OB`, `DISCHRG`, `CHRG` observed | `OL` observed |
+| `ups.status` | `OL`, `OB`, `DISCHRG`, `CHRG` observed | `OL`, `OL DISCHRG` (self-test) observed |
 | `ups.beeper.status` | yes | yes |
 | `ups.test.result` | yes | yes |
 | `battery.date` | yes | **no** — `ManufacturerDate` (0x85,0x85) absent |
@@ -41,6 +41,88 @@ Commands offered are discovered from each descriptor, never assumed. The
 EC850LCD offers quick test, deep test, stop test, beeper enable/disable/mute
 and `load.off`; its `caps` word reads 15, i.e. TEST | BEEPER | LOWBATT |
 SHUTDOWN with BATTDATE clear.
+
+### What the commands actually do
+
+Offering a command and honouring it are different things, so each one is
+measured on the real unit rather than read off the descriptor.
+
+| Command | APC RS 1000G | CyberPower EC850LCD |
+|---|---|---|
+| `test.battery.start.quick` | **works** — starts ~10 s after the command, ~8 s on battery, "Done and passed" | **works** — ~4 s on battery, then "Done and passed" |
+| `test.battery.start.deep` | **works, but hides** — ran 40 min, 100 → 22 %, then passed; its USB reports froze at "on mains, 100 %, no test" until the USB was power-cycled | **runs the quick test instead** — ~4 s, "Done and passed", charge 100 → 99 % |
+| `test.battery.stop` | **no visible effect** — sent mid quick test, which still ran its full ~8 s and passed | not yet measured |
+
+The EC850LCD has a single test control (Output → Test, `0x84:0x58`) and no
+runtime-calibration usage anywhere in its descriptor. Writing 2 ("deep") is
+accepted and reported as a pass, but the unit runs its normal short self-test.
+NUT's `cps-hid` writes the same value to the same control, so NUT on a host
+gets the same result. A second EC850LCD, at another site and with 0 % load,
+did the same on 2026-09-27: its deep test was over within about two minutes,
+charge back at 100 % and "passed". Its descriptor is byte-identical to the
+first unit's; it was not re-checked across a USB power cycle.
+
+**The web page now says so.** A table in the page (`DEEP_KNOWN`) records what
+each tested model does: on an EC850LCD the Deep test button is disabled with
+the reason beside it; on the APC RS 1000G the confirm box says it takes about
+40 minutes to ~22 % and that the reports may freeze. For any other UPS the page
+watches the test: finished inside three minutes means "this UPS ran its short
+self-test instead", and no sign of a start after 75 s means "press Power-cycle
+UPS link to see what it is really doing". A newly measured model is one line in
+that table. **There is no deep test on this model over USB.**
+
+While testing, it keeps reporting mains present and raises only discharging:
+`ups.status` reads `OL DISCHRG`, never `OB`, with `ups.test.result` "In
+progress". Evidence: `captures/0764-0501-ec850lcd-selftest-20260927`.
+
+**The APC's deep test is real; the CyberPower's is not.** The CyberPower was
+checked three ways: its own reports, two USB power cycles forcing fresh reads,
+and someone watching it return to mains after four seconds. CyberPower's own
+documents agree: the EC850LCD manual, PowerPanel Personal and `pwrstat` offer
+one self-test; "Runtime Calibration" appears only in PowerPanel Business
+Edition, for the managed lines.
+
+APC doesn't document a deep test on the RS 1000G either (manual and PowerChute
+Personal: self-test only), but writing 2 to Test starts a real run-down, which
+NUT's `apc-hid` and apcupsd both rely on. apcupsd clears the old result first
+(abort, then 0), refuses below 100 % charge or 10 % load, and expects the UPS
+to stop at about 25 %. Ours stopped at 22 % after about 40 minutes at 10 % load.
+
+**The APC's reports froze during it.** For about 15 minutes the board, polling
+fresh feature reports every cycle, was told "on mains, 100 %, No test
+initiated" while the battery was draining. A USB power cycle from the page
+(the VBUS switch) made it re-enumerate and report the truth: `OL DISCHRG`, "In
+progress", 83 %. Nobody has published exactly this; the nearest are an RS 800
+shown `OL` while visibly on battery during a deep test (nut-upsuser, 2009),
+units reporting `OFF` briefly at the start of a test (NUT #2388, #2104), and a
+BX1200MI whose charge stuck until the cable was replugged (NUT #2805). A real
+outage during such a freeze would be reported as mains, so this matters beyond
+testing. A user report, not APC, says the RS then refuses another deep test
+until fully recharged.
+
+**The USB standard does not say what "deep" means.** The HID Power Device
+usage tables define Test's write values (0 none, 1 quick, 2 deep, 3 abort) and
+read values (1 passed … 5 in progress, 6 no test initiated) and nothing more;
+"calibration" appears nowhere in them. Every NUT HID subdriver writes 2 and
+none implements `calibrate.start`. What a deep test does is the vendor's
+choice, which is why the two units here differ.
+
+**Status glitches around tests.** The EC850LCD reported no status bits at all
+for about two minutes after a test and USB cycle, which this firmware's NUT
+server shows as `OFF`. NUT had the same class of problem on APC RS units
+(#2104: `OFF` at test start tripped `upsmon`), fixed by acting on `OFF` only
+if it persists and by treating `OL DISCHRG` as calibration.
+
+Evidence: `captures/051d-0002-selftest-20260927`,
+`captures/0764-0501-ec850lcd-selftest-20260927`. Sources:
+[HID Power Device usage tables](https://www.usb.org/sites/default/files/pdcv10.pdf),
+[nut-upsuser 2009](https://alioth-lists.debian.net/pipermail/nut-upsuser/2009-October/005506.html),
+[NUT #2104](https://github.com/networkupstools/nut/issues/2104),
+[NUT #2388](https://github.com/networkupstools/nut/issues/2388),
+[NUT #2805](https://github.com/networkupstools/nut/issues/2805),
+[NUT #643](https://github.com/networkupstools/nut/issues/643),
+[PowerPanel Personal for Windows](https://dl4jz3rbrsfum.cloudfront.net/documents/CyberPower_UM_PowerPanel-Personal-Windows-v2.4.6.pdf),
+[EC850LCD manual](https://dl4jz3rbrsfum.cloudfront.net/documents/CyberPower_UM_EC850LCD.pdf).
 
 ### Battery replacement date
 
@@ -110,6 +192,8 @@ the firmware saw.
 | `captures/051d-0002-hotplug-20260919` | 16 plug/unplug cycles, heap logged on every one |
 | `captures/051d-0002-m1-values-20260919` | Live values through a transfer to battery and back |
 | `captures/0764-0501-ec850lcd-20260921` | CyberPower descriptor, decoded values and a NUT session |
+| `captures/051d-0002-selftest-20260927` | APC quick, deep and stop: quick ~8 s; deep 40 min to 22 %, with 15 min of frozen reports |
+| `captures/0764-0501-ec850lcd-selftest-20260927` | CyberPower quick and deep both ~4 s, deep re-checked across two USB power cycles |
 
 `tools/test/test_parser.py` runs the parser against these descriptors on the
 host, so a change that breaks either unit fails in CI rather than on a shelf.

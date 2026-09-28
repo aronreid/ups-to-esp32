@@ -332,11 +332,32 @@ network with no internet route.
 | `/api/ota/check` | POST | ask GitHub what the latest release is |
 | `/api/ota/install` | POST | download and write it — only ever from a click |
 | `/api/ota/auto` | POST | `{enabled}` — permit the twelve-hourly check |
-| `/api/factory` | POST | wipe config, reboot to provisioning — **M4** |
+| `/api/reboot` | POST | restart the board |
+| `/api/auth/login` | POST | `{user, pass}` → `{token}` |
+| `/api/auth/logout` | POST | forget this browser's token |
+| `/api/auth/set` | POST | `{user, pass}` creates the login (the first time, no login needed) or changes it |
+
+Every POST is refused if a browser sent it from another page (its `Origin`
+names a different host): otherwise any web page open anywhere on the LAN could
+post `load.off` to the board in the background. Scripts send no `Origin` and
+are unaffected. Every POST except login and logout also needs the page's token
+in `X-Auth-Token`, or the username and password as HTTP Basic, and so does every
+read of the page's data (see The login, below): `curl -u admin:pass -X POST http://ups-esp32-XXXX.local/api/reboot`.
+
+**The page names the failure.** A request that gets no reply at all reads
+"Can't reach the board at <host>. Is this phone or computer on the same network
+as it (not a VPN or guest Wi-Fi)?"; a reply the page cannot parse gives its
+HTTP status and says to reload; a board waiting for a login says "locked" in
+its subtitle rather than "connecting…". All three used to read "the board did
+not answer", which sent an owner on a VPN looking for a password problem.
+
+There is no factory-reset route: clearing the network is what makes a board in
+a closet unreachable, so it takes someone at the board (below).
 
 First boot with no stored credentials brings up SoftAP `ups-esp32-XXXX` with
 a captive-portal redirect, so setup needs only a browser. Pressing BOOT five
-times within four seconds clears credentials and restarts into setup, which is
+times within four seconds clears credentials -- Wi-Fi and the login -- and
+restarts into setup, which is
 the recovery path for a device given the wrong network. Holding BOOT at
 power-on cannot do it -- GPIO0 is the download strap, so the ROM flasher runs
 instead -- and a long hold is ruled out too, because a serial terminal raising
@@ -369,9 +390,62 @@ searching the string `LIST VAR` builds, so the two cannot disagree about which
 variables exist. A variable the UPS does not report is absent rather than
 zero: a NUT client treats a present variable as authoritative.
 
-There is no access control. The device serves read-only readings on a LAN, and
-`USERNAME`/`PASSWORD` are accepted and ignored rather than refused, because
-refusing a credential a client volunteers only breaks the client.
+`USERNAME` and `PASSWORD` always answer `OK`, as `upsd` does, and are checked
+only when a write asks for them -- see The login, below.
+
+## The login
+
+**Required** (v0.10-rc8 on; it was optional before). Setup asks for a username
+and password with the Wi-Fi details. A board updated from a release where the
+login was optional and never set shows only "Create a login for this board"
+until one exists, and until then refuses every change -- on the page and over
+NUT -- except creating it. The login cannot be turned off, only changed, and a
+password is at least 8 characters.
+
+**The whole page is behind it**: `/api/status`, the debug, network, scan,
+descriptor and release-notes endpoints answer 401 without the page's token (or
+HTTP Basic, for scripts: `curl -u admin:pass`). **Monitoring is not**: NUT's
+`LIST`/`GET` and `/metrics` stay open, as `upsd` and a Prometheus exporter are,
+so Home Assistant, a NAS and Prometheus watch the UPS with no setup. NUT's
+writes (`INSTCMD`, `SET VAR`) need the login, refused in `upsd`'s words and
+order: `ERR USERNAME-REQUIRED`, `ERR PASSWORD-REQUIRED`, `ERR ACCESS-DENIED`.
+A monitor that volunteers credentials and only reads -- Synology sends
+`monuser`/`secret` -- is never refused, since the check happens at the write.
+To send a command:
+
+    upscmd -u admin -p yourpassword ups@ups-esp32-XXXX.local load.off
+
+In Home Assistant's NUT integration the username and password fields are only
+needed for its command buttons.
+
+**Stored hashed** (salted, 4096 rounds of SHA-256, in hardware on the S3), so a
+flash dump does not hand over a password someone uses elsewhere. **Five wrong
+passwords in a row** lock checks out for a minute, the web login and NUT
+together. A web login lasts until 12 hours idle, the board restarts, or the
+login changes. **The lockout is board-wide**, not per client: anyone on the
+LAN sending wrong passwords keeps the owner out too, a minute at a time. Known,
+and to be made per-client.
+
+**Setting a password** asks for it twice and shows a rough strength bar (Too
+weak … Strong: length counts most, mixing kinds of character helps). Under 8
+characters, one character repeated, or one of the first passwords scanners try
+(`admin`, `password1`, `12345678` …) is refused on the page before anything is
+sent. The bar is a guide, not zxcvbn: that library alone is several times the
+size of the whole page.
+
+**Forgot it?** Plug a computer into the board's USB-C port, open the serial
+console at 115200 and type `clear-login`. That removes the login and nothing
+else -- Wi-Fi, address and settings stay -- and the page then asks for a new
+one. A whole line must match, so log noise or a terminal's echo cannot trip
+it. It is the same trust as the BOOT button, someone holding the board's cable,
+without opening a case. Pressing BOOT five times still works too, and clears
+Wi-Fi with the login.
+
+**What it is not:** encryption. The page is plain HTTP and NUT is plain text,
+as `upsd` is without TLS, so the password crosses the LAN readable. It keeps
+people and stray scripts from changing things; it does not stop someone who can
+capture your network traffic. `tools/test/test_auth.py` checks the rules and
+fails if a POST route is added without the check.
 
 ## Commands, and why the UI is built from the UPS
 
@@ -414,6 +488,37 @@ mistake this project made and caught on hardware: the idle APC returns 6, which
 under the spec-shaped guess reads as "error". A status page that calls a healthy
 battery FAILED is worse than one that says nothing. The tables were checked
 against the shipped `usbhid-ups` binary.
+
+**What "deep" does is the UPS's choice.** The HID usage tables define the
+values and nothing about what a deep test is; "calibration" appears nowhere in
+them, and no NUT HID subdriver implements `calibrate.start`. Measured on the two
+tested units (`docs/tested-ups.md`): the APC RS 1000G runs a real run-down, 40
+minutes to 22 % at 10 % load; the CyberPower EC850LCD runs its 4-second quick
+test. Both report success either way, so "the UPS accepted it" is all a caller
+learns.
+
+**A UPS's reports can freeze during a test.** For 15 minutes of that APC deep
+test, every fresh GET_REPORT said "on mains, 100 %, No test initiated" while the
+battery drained; power-cycling the UPS's USB (the VBUS switch) made it
+re-enumerate and report the truth. A real outage during such a freeze would be
+reported as mains. Separately, the EC850LCD reported no status bits for about
+two minutes after a test and a USB power cycle, which the NUT server shows as
+`OFF` -- the class of glitch that made `upsmon` shut hosts down on APC RS units
+(NUT #2104).
+
+**The page warns before and after.** `DEEP_KNOWN` in `index.html` lists what
+each measured model does: a model whose deep test is its quick test gets a
+disabled button and the reason; one that runs it but may hide it gets that in
+the confirm box. Any other model is watched: done inside three minutes is
+reported as a short self-test, no sign of starting within 75 s as possibly
+hidden, with Power-cycle UPS link as the check. NUT clients are not told --
+`test.battery.start.deep` stays in `LIST CMD`, as `usbhid-ups` offers it.
+
+**Planned, not yet built:** hold the last status through a brief
+all-zero status while the UPS is attached and live, power-cycling its USB if it
+persists; after a test command, expect "In progress" or a moving charge within
+a minute, and re-enumerate if neither comes; clear the previous result before a
+test (abort, then 0, as apcupsd does) and refuse a deep test below 100 %.
 
 **`load.off` is not like the others.** It cuts power to everything the UPS
 feeds, and on a finished board that includes this adaptor — it goes dark and

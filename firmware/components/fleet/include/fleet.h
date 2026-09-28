@@ -23,6 +23,11 @@ typedef struct {
     bool     configured;     /* built with an endpoint and a key            */
     bool     enabled;        /* owner allows the heartbeat (default on)     */
     bool     stats;          /* owner opted in to the extra stats (off)     */
+    /* A dev or debug board -- one of the project's own test boards, as the
+     * fleet server last said. Stats and device diagnostics are then sent
+     * whatever the stats box says; production boards send them only if the
+     * owner opted in, and never the diagnostics. */
+    bool     stats_auto;
     char     channel[12];    /* production, debug or dev, from the server   */
     uint32_t sent;           /* heartbeats answered this boot               */
     int64_t  last_ok_s;      /* uptime at the last answered one, -1 if none */
@@ -34,5 +39,15 @@ void      fleet_get(fleet_status_t *out);
 /* Persisted. Turning either on sends a heartbeat soon; turning stats off
  * sends one without them, which clears what the server kept. */
 esp_err_t fleet_set(bool enabled, bool stats);
+/* Check in within seconds rather than at the next interval, if allowed. The
+ * page's "check now" does, so a board has its current tier and target -- a
+ * change there triggers another update check by itself. */
+void      fleet_checkin_soon(void);
+
+/* The device diagnostics a test board sends (chip, build, memory, address,
+ * crash count, update state), as a cJSON object the caller must delete. The
+ * page's Debug card shows the same, plus what only makes sense locally. */
+struct cJSON;
+struct cJSON *fleet_diag(void);
 
 #endif /* UPSA_FLEET_H */

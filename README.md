@@ -190,7 +190,11 @@ and the cover snaps on and holds it down. STLs are in
 | `ups-adaptor-cover.stl` | the cover, with light pipes over the LEDs and pinholes for RESET and BOOT |
 | `ups-adaptor-cover-oled.stl` | a taller cover with a window, for a board with the display fitted |
 | `ups-adaptor-lightpipes.stl` | two 3 mm light pipes, printed in clear PETG |
-| `ups-adaptor-cover-labelled.3mf`, `ups-adaptor-cover-oled-labelled.3mf` | the same covers as two-colour Bambu Studio / Orca projects: STATUS and FAULT beside the light pipes, UPS and POWER over the ports, inlaid 0.6 mm into the top and assigned to filament 2. The plain STLs carry the same words engraved, for a one-colour print |
+| `ups-adaptor-cover-labelled.3mf`, `ups-adaptor-cover-oled-labelled.3mf` | the same covers as two-colour Bambu Studio / Orca projects: STATUS and FAULT each centred on its side of the light pipes, RESET and BOOT under their pinholes, and UPS MONITOR centred at the port end, inlaid 0.6 mm into the top and assigned to filament 2. The plain STLs carry the same words engraved, for a one-colour print |
+| `ups-adaptor-cover-noname.stl`, `ups-adaptor-cover-oled-noname.stl`, and their `-labelled.3mf` | the same covers without UPS MONITOR, for a box that shouldn't say what it is: STATUS, FAULT, RESET and BOOT only |
+| `ups-adaptor-cover-blank.stl`, `ups-adaptor-cover-oled-blank.stl` | the same covers with no words at all |
+
+Both trays carry "Contains FCC ID: 2AC7Z-ESPS3WROOM1" and "Contains IC: 21098-ESPS3WROOM1" engraved underneath: the Wi-Fi module's certification requires them on the outside of anything it is enclosed in. They are not a compliance claim for the board itself.
 
 Either tray takes either cover. Print the cover upside down, as the STL is oriented; the labels are then the first three layers, so a two-colour print changes filament only there.
 
@@ -252,8 +256,21 @@ esptool.py --chip esp32s3 write_flash 0x0 ups-adaptor-reva-full.bin
 `http://192.168.4.1/`, pick your network. The board joins it while the setup page
 is still open and shows you the address it was given, plus `http://ups-esp32-XXXX.local/`. To move it
 to another network later, press BOOT five times within four seconds: it forgets the old
-one and brings the setup access point back. Point a NUT client at port 3493, UPS name `ups`, no
+one and brings the setup access point back. Point a NUT client at port 3493, UPS name `ups`; reading needs no
 credentials.
+
+**A login is required.** Setup asks for a username and password with your Wi-Fi details,
+and the page and every change need it -- including UPS commands over NUT (`upscmd -u`).
+Watching the UPS never does: Home Assistant, a NAS and Prometheus read it with no setup.
+Forgot it? Type `clear-login` into the board's USB-C serial console (115200): that removes
+only the login. Or press BOOT five times, which clears Wi-Fi and the login and starts it over
+in setup. It is plain HTTP, so it keeps people out of the settings rather than encrypting
+anything; see [docs/firmware.md](docs/firmware.md#the-login).
+
+A **fixed address**, for a NAS or Home Assistant that points at the board's IP, can be set
+in the setup page's "Fixed address (advanced)" or later on the board's Address card. The board
+checks that your router answers from it; if not, it goes back to an automatic address until it
+restarts and says so on its page, so a typo cannot lose it.
 
 **Build from source** — ESP-IDF v5.4:
 
@@ -279,7 +296,7 @@ other board is only ever *offered* updates, and nothing installs without you
 pressing Install. A board that cannot reach the server always behaves that
 way.
 
-**Anonymous stats are opt-in**, off until you tick the box: the UPS's make,
+**Anonymous stats are opt-in** on your board, off until you tick the box (the project's own development and debug boards send them, and device details, automatically): the UPS's make,
 model and USB id, its charge, runtime, load and input voltage, the battery
 date, Wi-Fi signal strength, how many NUT clients are connected, and the lowest
 free memory. **Never** the UPS serial number, your Wi-Fi name, or any address

@@ -75,6 +75,14 @@ USBC_U, USBC_W, USBC_H = 27.34, 8.94, 3.26  # J1 shell
 SLOP = 0.3                  # per side, board to wall (docs/hardware.md)
 WALL = 2.4                  # sides and antenna end
 END_WALL = 1.4              # connector end, thin so the plugs seat fully
+# USB-C opening. The hole clears the shell by USBC_CLR a side (0.3 looked
+# sloppy). Around it, a recess 1.0 mm deep for the plug's overmould, which the
+# Type-C spec caps at 12.35 x 6.5 mm: the recess is sized just over that, and
+# must NOT get shallower -- the spec needs a short plug's overmould within
+# about 0.3 mm of the receptacle's mouth, and the recess floor is already
+# ~0.55 mm from it.
+USBC_CLR = 0.15
+USBC_RELIEF = (12.6, 6.7)
 FLOOR = 1.6
 ROOF = 1.6
 UNDER = 3.0                 # floor to board underside
@@ -133,12 +141,51 @@ MID_POSTS = [(18.0, 30.0), (28.0, 40.0)]
 # second filament in the first three layers. Each word sits beside what it
 # names, and none reaches a hole in the lid.
 LABEL_DEPTH = 0.6
+LED_LABEL_CAP = 1.8         # STATUS / FAULT; 2.6 crowded the lid's edge on Rev A
+BUTTON_LABEL_CAP = 1.8      # RESET / BOOT, under their pinholes
+BUTTON_LABEL_DV = 3.0       # pinhole centre to the word's centre, toward the ports
 LABELS = [
-    ("STATUS", 13.3, 29.95, 2.6, "r", "plain"),
-    ("FAULT", 22.6, 29.95, 2.6, "l", "plain"),
-    ("UPS", 10.99, 52.0, 2.8, "c", "both"),
-    ("POWER", 27.34, 52.0, 2.8, "c", "both"),
+    # STATUS and FAULT: placed below, centred on each side of the pipes.
+    # One name, centred on the lid, rather than a word over each connector.
+    (NAME_LABEL := "UPS MONITOR", BOARD_W / 2, 52.0, 2.8, "c", "both"),
 ]
+# Every cover is also written without the name (-noname), for a board that
+# goes somewhere it should not advertise what it is, and with no words at all
+# (-blank). The trays always carry the regulatory lines below.
+
+# Regulatory marking, engraved under the tray. The Wi-Fi module is certified
+# as a module (FCC ID 2AC7Z-ESPS3WROOM1, IC 21098-ESPS3WROOM1), and its grant
+# requires the finished product to carry these two lines where they can be
+# seen once the module is enclosed. They say only what is in the box; the
+# product's own Part 15B / ICES-003 statement is not engraved until it has
+# been shown to comply. Two blocks of two lines along the length, either side
+# of the wall-mount screw holes, readable from underneath.
+#
+# Sized for a 0.4 mm nozzle on the bed face. At 1.6 mm caps on one line each,
+# strokes were 0.42 mm and the counters narrower: slots a nozzle cannot draw
+# and first-layer squish closes. At 2.6 mm strokes are ~0.67 mm, and 0.6 mm is
+# three 0.2 mm layers deep. Splitting after "ID:" keeps the grant's exact words.
+REG_BLOCKS = [(("Contains FCC ID:", "2AC7Z-ESPS3WROOM1"), 6.5),
+              (("Contains IC:", "21098-ESPS3WROOM1"), 29.5)]   # (lines, u of the block)
+REG_CAP = 2.6
+REG_LEADING = 1.5           # line pitch, in caps
+REG_DEPTH = 0.6
+
+# STATUS and FAULT on the light pipes' line, vertically centred on it, and
+# each centred across its own side of the lid: STATUS midway between the case's
+# left edge and D3's hole, FAULT midway between D4's hole and the right edge.
+_hole_r = LIGHTPIPE_HOLE / 2 + 0.6               # hole plus its top chamfer
+_edge_u0 = -SLOP - WALL                          # the case's outer sides
+_edge_u1 = BOARD_W + SLOP + WALL
+(_l_u, _l_v), (_r_u, _r_v) = LEDS
+LABELS = LABELS + [
+    ("STATUS", (_edge_u0 + _l_u - _hole_r) / 2, _l_v, LED_LABEL_CAP, "c", "plain"),
+    ("FAULT", (_r_u + _hole_r + _edge_u1) / 2, _r_v, LED_LABEL_CAP, "c", "plain"),
+]
+
+# RESET and BOOT under their pinholes, on every cover: both covers have them.
+LABELS = LABELS + [(word, u, v + BUTTON_LABEL_DV, BUTTON_LABEL_CAP, "c", "both")
+                   for word, (u, v) in zip(("RESET", "BOOT"), BUTTONS)]
 
 # ---- derived ------------------------------------------------------------------
 U0, U1 = -SLOP, BOARD_W + SLOP
@@ -244,7 +291,7 @@ def check_wall_mount():
                 sys.exit(f"wall tray: pad at ({u}, {v}) runs into the post at ({pu}, {pv})")
 
 
-def build(oled=False):
+def build(oled=False, name=True, words=True):
     z_ceil, h = (Z_CEIL_OLED, H_OLED) if oled else (Z_CEIL, H)
     outer = rounded_box(OU0, OV0, OU1, OV1, h, R_OUT, FILLET)
     cavity2d = rrect(U0, V0, U1, V1, R_IN)
@@ -258,9 +305,9 @@ def build(oled=False):
     usba = usba.offset(-1.0, JoinType.Round).offset(1.0, JoinType.Round)  # round the corners
     usba = _along_v(usba, *thru) ^ box(-BIG, -BIG, Z_TOP - 0.4, BIG, BIG, BIG)
     usbc_z = Z_TOP + USBC_H / 2
-    usbc = stadium(USBC_U, usbc_z, USBC_W + 0.6, USBC_H + 0.6, *thru)
+    usbc = stadium(USBC_U, usbc_z, USBC_W + 2 * USBC_CLR, USBC_H + 2 * USBC_CLR, *thru)
     # the moulding around a USB-C plug is bigger than the hole; let it sink in
-    usbc_relief = stadium(USBC_U, usbc_z, 12.8, 7.0, OV1 - 1.0, OV1 + 1)
+    usbc_relief = stadium(USBC_U, usbc_z, *USBC_RELIEF, OV1 - 1.0, OV1 + 1)
     openings = usba + usbc + usbc_relief
 
     # ---- tray ----
@@ -290,6 +337,7 @@ def build(oled=False):
         tray += box(u0, -1.2, FLOOR - 0.01, u1, 0.0 - 0.15, Z_TOP - 0.1)
 
     tray -= openings
+    tray -= reg_marks()
     tray_wall = wall_holes(tray)
 
     # ---- cover ----
@@ -337,13 +385,52 @@ def build(oled=False):
         cover -= cyl(u, v, Z_TOP, h + 1, PINHOLE)
 
     cover -= openings
-    labels = lid_labels(h, "both" if oled else "plain")
+    labels = lid_labels(h, "both" if oled else "plain", name) if words else None
     if labels is not None:
         cover -= labels
     return tray, cover, tray_wall
 
 
-def lid_labels(h, which):
+def text_cs(text, cap, weight="bold"):
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.textpath import TextPath
+    tp = TextPath((0, 0), text, size=cap / 0.73,                    # DejaVu cap = 0.73 em
+                  prop=FontProperties(family="DejaVu Sans", weight=weight))
+    return CrossSection([p[:, :2] for p in tp.to_polygons(closed_only=True)], FillRule.EvenOdd)
+
+
+def reg_marks():
+    """REG_BLOCKS as solids cut into the tray's underside, in the board frame.
+    Each block reads along v when the case is turned over and viewed from below."""
+    out = None
+    for lines, u in REG_BLOCKS:
+        # the block as it reads: lines centred, stacked downward
+        block = None
+        for k, text in enumerate(lines):
+            cs = text_cs(text, REG_CAP)
+            x0, _, x1, _ = cs.bounds()
+            cs = cs.translate((-(x0 + x1) / 2, -k * REG_CAP * REG_LEADING))
+            block = cs if block is None else block + cs
+        x0, y0, x1, y1 = block.bounds()
+        room = (OV1 - OV0) - 2 * (R_OUT + FILLET)
+        if x1 - x0 > room:
+            sys.exit(f"regulatory block {lines[0]!r}: {x1 - x0:.1f} mm, {room:.1f} mm of flat floor")
+        for su, sv in WALL_SCREWS:
+            if abs(su - u) < SCREW_CLEAR / 2 + (y1 - y0) / 2 + 0.5:
+                sys.exit(f"regulatory block at u={u} runs into the screw hole at u={su}")
+        if not (OU0 + FILLET < u - (y1 - y0) / 2 and u + (y1 - y0) / 2 < OU1 - FILLET):
+            sys.exit(f"regulatory block at u={u} runs off the flat of the floor")
+        # turned so reading runs along v; NOT mirrored. The model is this frame
+        # mirrored in y (board_frame_to_model), and a face seen from below is
+        # seen mirrored once more, so the two cancel. lid_labels mirrors
+        # because a lid is seen from above.
+        block = block.translate((-(x0 + x1) / 2, -(y0 + y1) / 2)).rotate(90)
+        vc = (OV0 + OV1) / 2
+        m = block.translate((u, vc)).extrude(REG_DEPTH + 0.01).translate((0, 0, -0.01))
+        out = m if out is None else out + m
+    return out
+
+def lid_labels(h, which, name=True):
     """The label solids for one cover, in the build frame, top at the lid top.
 
     Laid out as the words read from above -- x along u, y = -v -- and then
@@ -354,6 +441,8 @@ def lid_labels(h, which):
     out = None
     for text, u, v, cap, align, covers in LABELS:
         if covers == "plain" and which != "plain":
+            continue
+        if not name and text == NAME_LABEL:
             continue
         tp = TextPath((0, 0), text, size=cap / 0.73, prop=font)   # DejaVu cap = 0.73 em
         cs = CrossSection([p[:, :2] for p in tp.to_polygons(closed_only=True)],
@@ -483,10 +572,14 @@ def main():
     check_wall_mount()
     tray, cover, tray_wall = build()
     cover_oled = build(oled=True)[1]
-    parts = (("tray", tray, None), ("tray-wall", tray_wall, None),
-             ("cover", cover, H), ("cover-oled", cover_oled, H_OLED))
+    parts = [("tray", tray, None, True), ("tray-wall", tray_wall, None, True),
+             ("cover", cover, H, True), ("cover-oled", cover_oled, H_OLED, True),
+             ("cover-noname", build(name=False)[1], H, False),
+             ("cover-oled-noname", build(oled=True, name=False)[1], H_OLED, False),
+             ("cover-blank", build(words=False)[1], H, None),
+             ("cover-oled-blank", build(oled=True, words=False)[1], H_OLED, None)]
     os.makedirs(OUT, exist_ok=True)
-    for name, m, h in parts:
+    for name, m, h, named in parts:
         if m.status().name != "NoError" or m.genus() < 0:
             sys.exit(f"{name}: not a valid solid ({m.status()})")
         m = board_frame_to_model(m)
@@ -496,9 +589,10 @@ def main():
             check_assembly(name, m, design, h)
         p = os.path.join(OUT, f"ups-adaptor-{name}.stl")
         write_stl(m, p)
-        if h is not None:
+        lab = None if h is None or named is None else \
+            lid_labels(h, "both" if name.startswith("cover-oled") else "plain", named)
+        if lab is not None:
             # the same cover with its engraved labels filled by filament 2
-            lab = lid_labels(h, "both" if name == "cover-oled" else "plain")
             lab = print_upside_down(board_frame_to_model(lab), h)
             q = os.path.join(OUT, f"ups-adaptor-{name}-labelled.3mf")
             write_3mf(q, [(name, m, 1), ("labels", lab, 2)])

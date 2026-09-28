@@ -45,6 +45,11 @@ run "firmware: OLED shows every LED state" python3 "$here/test_display_parity.py
 run "firmware: release notes abridging" python3 "$here/test_release_notes.py"
 run "firmware: Tripp Lite legacy protocol" python3 "$here/test_tripplite_legacy.py"
 run "firmware: Prometheus /metrics" python3 "$here/test_metrics.py"
+run "firmware: optional login"     python3 "$here/test_auth.py"
+run "firmware: serial clear-login"  python3 "$here/test_serial_cmd.py"
+run "firmware: deep-test claims match tested-ups" python3 "$here/test_deep_known.py"
+# Needs manifold3d; point CASE_PY at a Python that has it, or it says SKIP.
+run "case: engraved text reads true" "${CASE_PY:-python3}" "$here/test_case_marks.py"
 run "docs: published schematic matches the design" python3 "$here/test_schematic_docs.py"
 
 echo

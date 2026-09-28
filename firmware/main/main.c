@@ -10,10 +10,12 @@
  *   ups_hid -> raises VBUS and starts polling
  *   nut     -> last, so it never serves a snapshot that was never populated
  */
+#include <string.h>
 #include "board.h"
 #include "netmgr.h"
 #include "ups_hid.h"
 #include "nut_server.h"
+#include "auth.h"
 #include "webui.h"
 #include "ota.h"
 #include "display.h"
@@ -24,6 +26,7 @@
 #include "nvs_flash.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "driver/uart.h"
 
 static const char *TAG = "main";
 
@@ -70,7 +73,9 @@ static void status_supervisor(void)
     }
 }
 
-/* Press BOOT five times within four seconds: clear Wi-Fi, restart into setup.
+/* Press BOOT five times within four seconds: clear Wi-Fi and the optional
+ * login (both live in the "upsa" namespace netmgr_factory_reset erases), and
+ * restart into setup. Forgetting the password costs a walk to the board.
  *
  * NOT "HOLD BOOT AT POWER-ON", which is what this used to be and cannot work:
  * BOOT is GPIO0, the S3's download-mode strap, so holding it while power comes
@@ -107,13 +112,47 @@ static void factory_gesture_task(void *arg)
             first = now;
         }
         if (++count >= 2) {
-            ESP_LOGI(TAG, "BOOT pressed %d of %d for a Wi-Fi reset", count, FACTORY_PRESSES);
+            ESP_LOGI(TAG, "BOOT pressed %d of %d for a Wi-Fi and login reset", count, FACTORY_PRESSES);
         }
         if (count >= FACTORY_PRESSES) {
-            ESP_LOGW(TAG, "BOOT pressed %d times: clearing Wi-Fi and restarting into setup",
+            ESP_LOGW(TAG, "BOOT pressed %d times: clearing Wi-Fi and login, restarting into setup",
                      FACTORY_PRESSES);
             netmgr_factory_reset();                   /* restarts */
         }
+    }
+}
+
+/* Type "clear-login" into the USB-C serial console (115200) to remove the
+ * login and nothing else: Wi-Fi, address and settings stay, and the page asks
+ * for a new login. The same trust as the BOOT gesture -- someone with the
+ * board's cable in hand -- without opening a case or losing the network,
+ * which is what a forgotten password on a board in a closet otherwise costs.
+ * A whole line must match, so log noise or a terminal's echo cannot trip it. */
+static void serial_cmd_task(void *arg)
+{
+    const uart_port_t port = CONFIG_ESP_CONSOLE_UART_NUM;
+    if (uart_driver_install(port, 256, 0, 0, NULL, 0) != ESP_OK) vTaskDelete(NULL);
+    char line[32];
+    size_t n = 0;
+    for (;;) {
+        uint8_t c;
+        if (uart_read_bytes(port, &c, 1, portMAX_DELAY) != 1) continue;
+        if (c != '\r' && c != '\n') {
+            if (n < sizeof(line) - 1) line[n++] = (char)c;
+            else n = sizeof(line);                    /* too long: never matches */
+            continue;
+        }
+        if (n < sizeof(line)) {
+            line[n] = 0;
+            if (strcmp(line, "clear-login") == 0) {
+                esp_err_t err = auth_set_credentials(NULL, NULL);
+                ESP_LOGW(TAG, "serial: login %s", err == ESP_OK ? "cleared; set a new one on the web page"
+                                                                 : esp_err_to_name(err));
+            } else if (n) {
+                ESP_LOGI(TAG, "serial: unknown command (try clear-login)");
+            }
+        }
+        n = 0;
     }
 }
 
@@ -166,6 +205,8 @@ void app_main(void)
     ESP_ERROR_CHECK(err);
     /* First, before anything can crash again: what the last crash left. */
     crashlog_init();
+    /* Before the web and NUT servers, which ask it on every write. */
+    ESP_ERROR_CHECK(auth_init());
 
     ESP_ERROR_CHECK(board_init());
     board_status_set(BOARD_STATUS_BOOTING);
@@ -185,6 +226,7 @@ void app_main(void)
     if (fleet_start() != ESP_OK) ESP_LOGE(TAG, "fleet heartbeat did not start");
 
     xTaskCreate(factory_gesture_task, "factory_btn", 2560, NULL, 2, NULL);
+    xTaskCreate(serial_cmd_task, "serial_cmd", 2560, NULL, 1, NULL);
 #if CONFIG_UPSA_CRASH_TEST
     xTaskCreate(crash_test_task, "crashtest", 2048, NULL, 1, NULL);
 #endif

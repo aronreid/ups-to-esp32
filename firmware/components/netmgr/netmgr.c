@@ -21,6 +21,13 @@ static const char *TAG = "netmgr";
 #define NVS_NS        "upsa"
 #define NVS_KEY_SSID  "ssid"
 #define NVS_KEY_PASS  "pass"
+#define NVS_KEY_IPCFG "ipcfg"         /* netmgr_ipcfg_t, as a blob */
+
+/* A fixed address must prove itself: the gateway has to answer a ping from
+ * it. If not -- a typo, a moved router, an address the network does not
+ * route -- the board falls back to DHCP for the rest of that session rather
+ * than sit on the network unreachable, and the page says so. */
+#define GW_PINGS          3
 
 /* Backoff is capped rather than exponential-forever: a UPS bridge that has
  * been offline for an hour must still rejoin within 30s of the AP returning,
@@ -82,6 +89,11 @@ static esp_timer_handle_t s_offline_timer;
 /* When this device last held an IP address, or booted. Compared against
  * OFFLINE_REBOOT_US by offline_watchdog_cb. */
 static int64_t s_last_online_us;
+
+static netmgr_ipcfg_t s_ipcfg;          /* stored; is_static false = DHCP */
+static netmgr_ipcfg_t s_join_ipcfg;     /* for a setup join in progress */
+static bool s_static_failed;            /* this session fell back to DHCP */
+static void gw_check_start(const char *gw, void (*done)(bool ok));
 
 /* Reconnect from the timer's own task, never from the event handler.
  *
@@ -149,6 +161,76 @@ static void restart_in(int64_t us)
     esp_timer_start_once(s_restart_timer, us);
 }
 
+static esp_err_t store_ipcfg(const netmgr_ipcfg_t *c)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    if (c && c->is_static) nvs_set_blob(h, NVS_KEY_IPCFG, c, sizeof(*c));
+    else                   nvs_erase_key(h, NVS_KEY_IPCFG);
+    err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
+static bool parse4(const char *s, esp_ip4_addr_t *out)
+{
+    return s && s[0] && esp_netif_str_to_ip4(s, out) == ESP_OK;
+}
+
+bool netmgr_ipcfg_check(const netmgr_ipcfg_t *c, char *why, size_t n)
+{
+    if (!c->is_static) return true;
+    esp_ip4_addr_t ip, mask, gw, dns;
+    if (!parse4(c->ip, &ip))     { strlcpy(why, "the address is not a valid IPv4 address", n); return false; }
+    if (!parse4(c->mask, &mask)) { strlcpy(why, "the subnet mask is not valid", n); return false; }
+    if (!parse4(c->gw, &gw))     { strlcpy(why, "the gateway is not a valid IPv4 address", n); return false; }
+    if (c->dns[0] && !parse4(c->dns, &dns)) { strlcpy(why, "the DNS server is not a valid IPv4 address", n); return false; }
+    uint32_t m = ntohl(mask.addr), a = ntohl(ip.addr), g = ntohl(gw.addr);
+    /* Contiguous ones, then zeros; /8 to /30 */
+    if (m == 0 || (m | (m - 1)) != 0xFFFFFFFFu || m < 0xFF000000u || m > 0xFFFFFFFCu) {
+        strlcpy(why, "the subnet mask is not valid (e.g. 255.255.255.0)", n); return false;
+    }
+    if ((a & m) != (g & m)) { strlcpy(why, "the gateway is not on the same subnet as the address", n); return false; }
+    if ((a & ~m) == 0 || (a & ~m) == ~m) {
+        strlcpy(why, "that is the subnet's network or broadcast address", n); return false;
+    }
+    if (a == g) { strlcpy(why, "the address and the gateway are the same", n); return false; }
+    uint8_t first = a >> 24;
+    if (first == 0 || first == 127 || first >= 224) { strlcpy(why, "that address cannot be used on a LAN", n); return false; }
+    return true;
+}
+
+/* Put the fixed address on the station interface. Called on association:
+ * esp_netif then posts IP_EVENT_STA_GOT_IP as if DHCP had answered. */
+static void apply_static(const netmgr_ipcfg_t *c)
+{
+    esp_netif_ip_info_t info = {0};
+    parse4(c->ip, &info.ip);
+    parse4(c->mask, &info.netmask);
+    parse4(c->gw, &info.gw);
+    esp_netif_dhcpc_stop(s_sta_netif);
+    if (esp_netif_set_ip_info(s_sta_netif, &info) != ESP_OK) {
+        ESP_LOGE(TAG, "could not set the fixed address; using DHCP");
+        esp_netif_dhcpc_start(s_sta_netif);
+        return;
+    }
+    esp_netif_dns_info_t dns = {0};
+    dns.ip.type = ESP_IPADDR_TYPE_V4;
+    if (!parse4(c->dns[0] ? c->dns : c->gw, &dns.ip.u_addr.ip4)) parse4(c->gw, &dns.ip.u_addr.ip4);
+    esp_netif_set_dns_info(s_sta_netif, ESP_NETIF_DNS_MAIN, &dns);
+    ESP_LOGI(TAG, "fixed address %s/%s via %s", c->ip, c->mask, c->gw);
+}
+
+static void static_checked(bool ok)
+{
+    if (ok) { ESP_LOGI(TAG, "gateway answers from the fixed address"); return; }
+    ESP_LOGE(TAG, "gateway %s did not answer from %s; using DHCP until restart",
+             s_ipcfg.gw, s_ipcfg.ip);
+    s_static_failed = true;
+    esp_netif_dhcpc_start(s_sta_netif);     /* GOT_IP follows from DHCP */
+}
+
 static esp_err_t store_credentials(const char *ssid, const char *pass)
 {
     nvs_handle_t h;
@@ -184,9 +266,36 @@ static void join_timeout_cb(void *arg)
 /* Wi-Fi and IP events while the setup AP is up. Only a join the person asked
  * for is acted on: without one the STA side exists just so the page can scan,
  * and chasing an association with no credentials would fill the log. */
+static void join_checked(bool ok)
+{
+    if (s_join != NETMGR_JOIN_TRYING) return;
+    if (!ok) {
+        char why[96];
+        snprintf(why, sizeof(why), "joined, but the gateway %s did not answer from %s",
+                 s_join_ipcfg.gw, s_join_ipcfg.ip);
+        join_fail(why);
+        return;
+    }
+    if (store_credentials(s_ssid, s_join_pass) != ESP_OK || store_ipcfg(&s_join_ipcfg) != ESP_OK) {
+        join_fail("joined, but could not save the settings");
+        return;
+    }
+    strlcpy(s_join_ip, s_join_ipcfg.ip, sizeof(s_join_ip));
+    s_join = NETMGR_JOIN_OK;
+    mdns_bring_up();
+    restart_in(JOIN_LINGER_US);
+    ESP_LOGI(TAG, "setup join: \"%s\" on fixed %s, restarting as a station in %llds",
+             s_ssid, s_join_ip, (long long)(JOIN_LINGER_US / 1000000));
+}
+
 static void on_setup_event(esp_event_base_t base, int32_t id, void *data)
 {
     if (s_join != NETMGR_JOIN_TRYING) return;
+
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        if (s_join_ipcfg.is_static) apply_static(&s_join_ipcfg);
+        return;
+    }
 
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         uint8_t r = ((wifi_event_sta_disconnected_t *)data)->reason;
@@ -205,12 +314,17 @@ static void on_setup_event(esp_event_base_t base, int32_t id, void *data)
         esp_timer_stop(s_retry_timer);
         esp_timer_start_once(s_retry_timer, RETRY_MIN_MS * 1000);
 
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP && s_join_ipcfg.is_static) {
+        /* A fixed address is not proof of anything: the gateway must answer. */
+        esp_timer_stop(s_join_timer);
+        gw_check_start(s_join_ipcfg.gw, join_checked);
+
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
         esp_timer_stop(s_join_timer);
         /* Stored only now. A typo never reaches flash, so it can never become
          * a board that reboots into a network it cannot join. */
-        if (store_credentials(s_ssid, s_join_pass) != ESP_OK) {
+        if (store_credentials(s_ssid, s_join_pass) != ESP_OK || store_ipcfg(NULL) != ESP_OK) {
             join_fail("joined, but could not save the settings");
             return;
         }
@@ -234,6 +348,9 @@ static void on_wifi_event(void *arg, esp_event_base_t base,
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         s_state = NETMGR_STA_CONNECTING;
         esp_wifi_connect();
+
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        if (s_ipcfg.is_static && !s_static_failed) apply_static(&s_ipcfg);
 
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         /* The bug this component exists to avoid: never give up. */
@@ -267,6 +384,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base,
         s_state = NETMGR_STA_CONNECTED;
         ESP_LOGI(TAG, "connected, ip %s", s_ip);
         mdns_bring_up();   /* idempotent: survives reconnects */
+        if (s_ipcfg.is_static && !s_static_failed) gw_check_start(s_ipcfg.gw, static_checked);
     }
 }
 
@@ -410,6 +528,20 @@ esp_err_t netmgr_start(void)
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi_event, NULL, NULL));
 
+    nvs_handle_t ih;
+    if (nvs_open(NVS_NS, NVS_READONLY, &ih) == ESP_OK) {
+        size_t len = sizeof(s_ipcfg);
+        if (nvs_get_blob(ih, NVS_KEY_IPCFG, &s_ipcfg, &len) != ESP_OK || len != sizeof(s_ipcfg)) {
+            memset(&s_ipcfg, 0, sizeof(s_ipcfg));
+        }
+        nvs_close(ih);
+    }
+    char why[80];
+    if (s_ipcfg.is_static && !netmgr_ipcfg_check(&s_ipcfg, why, sizeof(why))) {
+        ESP_LOGE(TAG, "stored fixed address ignored: %s", why);
+        s_ipcfg.is_static = false;
+    }
+
     char ssid[33] = {0}, pass[65] = {0};
     if (!load_credentials(ssid, sizeof(ssid), pass, sizeof(pass))) {
         ESP_LOGI(TAG, "no credentials stored, starting provisioning AP");
@@ -470,10 +602,14 @@ const char *netmgr_hostname(void) { return s_host; }
  *
  * Associating moves the AP onto the router's channel, so a phone on it may
  * drop for a few seconds and rejoin. The page keeps polling through that. */
-esp_err_t netmgr_provision(const char *ssid, const char *pass)
+esp_err_t netmgr_provision(const char *ssid, const char *pass, const netmgr_ipcfg_t *ip)
 {
     if (!ssid || !ssid[0]) return ESP_ERR_INVALID_ARG;
     if (!pass) pass = "";
+    char why[80];
+    if (ip && !netmgr_ipcfg_check(ip, why, sizeof(why))) return ESP_ERR_INVALID_ARG;
+    netmgr_ipcfg_t cfg = {0};
+    if (ip) cfg = *ip;
 
     if (s_state == NETMGR_AP_PROVISIONING) {
         if (s_join == NETMGR_JOIN_TRYING) return ESP_ERR_INVALID_STATE;
@@ -490,6 +626,8 @@ esp_err_t netmgr_provision(const char *ssid, const char *pass)
 
         strlcpy(s_ssid, ssid, sizeof(s_ssid));
         strlcpy(s_join_pass, pass, sizeof(s_join_pass));
+        s_join_ipcfg = cfg;
+        if (!cfg.is_static) esp_netif_dhcpc_start(s_sta_netif);   /* after a static try */
         s_join_err[0] = '\0';
         s_join_ip[0] = '\0';
         s_join_auth_fails = 0;
@@ -507,6 +645,7 @@ esp_err_t netmgr_provision(const char *ssid, const char *pass)
      * and let the fallback to setup mode catch a mistake. The delay lets the
      * HTTP response leave first. */
     esp_err_t err = store_credentials(ssid, pass);
+    if (err == ESP_OK) err = store_ipcfg(&cfg);
     if (err != ESP_OK) return err;
     ESP_LOGI(TAG, "credentials stored for \"%s\", restarting to connect", ssid);
     restart_in(1200 * 1000);
@@ -546,6 +685,78 @@ int netmgr_scan(netmgr_ap_t *out, int max)
     }
     free(recs);
     return n;
+}
+
+/* ---- fixed address: gateway check and accessors ---------------------------- */
+#include "ping/ping_sock.h"
+
+static void (*s_gw_done)(bool ok);
+
+static void gw_ping_end(esp_ping_handle_t hdl, void *args)
+{
+    uint32_t received = 0;
+    esp_ping_get_profile(hdl, ESP_PING_PROF_REPLY, &received, sizeof(received));
+    esp_ping_delete_session(hdl);
+    void (*done)(bool) = s_gw_done;
+    s_gw_done = NULL;
+    if (done) done(received > 0);
+}
+
+/* Three pings to the gateway, from the ping task; done() runs there. */
+static void gw_check_start(const char *gw, void (*done)(bool ok))
+{
+    esp_ping_config_t cfg = ESP_PING_DEFAULT_CONFIG();
+    ip_addr_t target = {0};
+    esp_ip4_addr_t g;
+    if (!parse4(gw, &g)) { done(false); return; }
+    target.type = IPADDR_TYPE_V4;
+    target.u_addr.ip4.addr = g.addr;
+    cfg.target_addr = target;
+    cfg.count = GW_PINGS;
+    cfg.interval_ms = 700;
+    cfg.timeout_ms = 1500;
+    cfg.task_stack_size = 2560;
+    esp_ping_callbacks_t cbs = { .on_ping_end = gw_ping_end };
+    esp_ping_handle_t h;
+    s_gw_done = done;
+    if (esp_ping_new_session(&cfg, &cbs, &h) != ESP_OK || esp_ping_start(h) != ESP_OK) {
+        s_gw_done = NULL;
+        done(false);
+    }
+}
+
+void netmgr_ipcfg_get(netmgr_ipcfg_t *out, bool *fell_back)
+{
+    *out = s_ipcfg;
+    if (fell_back) *fell_back = s_static_failed;
+}
+
+void netmgr_ipcfg_current(netmgr_ipcfg_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    esp_netif_ip_info_t info;
+    if (s_sta_netif && esp_netif_get_ip_info(s_sta_netif, &info) == ESP_OK) {
+        esp_netif_dhcp_status_t st = ESP_NETIF_DHCP_INIT;
+        esp_netif_dhcpc_get_status(s_sta_netif, &st);
+        out->is_static = st != ESP_NETIF_DHCP_STARTED;
+        snprintf(out->ip, sizeof(out->ip), IPSTR, IP2STR(&info.ip));
+        snprintf(out->mask, sizeof(out->mask), IPSTR, IP2STR(&info.netmask));
+        snprintf(out->gw, sizeof(out->gw), IPSTR, IP2STR(&info.gw));
+        esp_netif_dns_info_t dns;
+        if (esp_netif_get_dns_info(s_sta_netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK) {
+            snprintf(out->dns, sizeof(out->dns), IPSTR, IP2STR(&dns.ip.u_addr.ip4));
+        }
+    }
+}
+
+esp_err_t netmgr_ipcfg_set(const netmgr_ipcfg_t *c, char *why, size_t n)
+{
+    if (!netmgr_ipcfg_check(c, why, n)) return ESP_ERR_INVALID_ARG;
+    esp_err_t err = store_ipcfg(c);
+    if (err != ESP_OK) { strlcpy(why, "could not save the settings", n); return err; }
+    ESP_LOGI(TAG, "address set to %s, restarting onto it", c->is_static ? c->ip : "DHCP");
+    restart_in(1200 * 1000);
+    return ESP_OK;
 }
 
 esp_err_t netmgr_factory_reset(void)

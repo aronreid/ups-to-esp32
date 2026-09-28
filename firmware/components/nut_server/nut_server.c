@@ -2,12 +2,14 @@
 #include "ota.h"
 #include "nut_server.h"
 #include "ups_hid.h"
+#include "auth.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <errno.h>
@@ -200,8 +202,33 @@ static int split(char *line, char *argv[], int max)
     return argc;
 }
 
-static void handle_line(int sock, char *line)
+/* What one client connection has told us about itself. USERNAME and PASSWORD
+ * are remembered as sent and checked only when a write asks for them, as upsd
+ * does: a monitor that sends them and only ever reads is never refused. */
+typedef struct {
+    int sock;
+    bool have_user, have_pass;
+    char user[AUTH_USER_MAX + 1];
+    char pass[AUTH_PASS_MAX + 1];
+} nut_conn_t;
+
+/* INSTCMD and SET VAR go through here. With the optional login off (the
+ * default) everything is allowed, as before; with it on, the connection's
+ * USERNAME and PASSWORD must match it. */
+static bool nut_may_write(nut_conn_t *c)
 {
+    switch (auth_nut_write(c->have_user ? c->user : NULL, c->have_pass ? c->pass : NULL)) {
+    case AUTHC_NUT_ALLOW:             return true;
+    case AUTHC_NUT_USERNAME_REQUIRED: sendall(c->sock, "ERR USERNAME-REQUIRED\n"); break;
+    case AUTHC_NUT_PASSWORD_REQUIRED: sendall(c->sock, "ERR PASSWORD-REQUIRED\n"); break;
+    default:                          sendall(c->sock, "ERR ACCESS-DENIED\n"); break;
+    }
+    return false;
+}
+
+static void handle_line(nut_conn_t *c, char *line)
+{
+    int sock = c->sock;
     /* A NUT client being answered is evidence a fresh image works, for the
      * OTA confirm gate, exactly as a page view is. */
     ota_note_request_served();
@@ -237,9 +264,24 @@ static void handle_line(int sock, char *line)
         sendall(sock, "ERR FEATURE-NOT-SUPPORTED\n");
 
     } else if (!strcmp(a[0], "USERNAME") || !strcmp(a[0], "PASSWORD")) {
-        /* No access control: this device serves read-only data on a LAN, and
-         * refusing a credential a client volunteers only breaks the client. */
-        sendall(sock, "OK\n");
+        /* Always OK, as upsd answers: the check happens at INSTCMD or SET VAR
+         * (nut_may_write), so a client that volunteers credentials and only
+         * reads -- Synology sends monuser/secret -- is never refused. Each may
+         * be given once per connection, also as upsd has it. */
+        bool is_user = a[0][0] == 'U';
+        size_t cap = is_user ? sizeof(c->user) : sizeof(c->pass);
+        char *dst = is_user ? c->user : c->pass;
+        bool *have = is_user ? &c->have_user : &c->have_pass;
+        if (argc < 2) {
+            sendall(sock, "ERR INVALID-ARGUMENT\n");
+        } else if (*have) {
+            sendall(sock, is_user ? "ERR ALREADY-SET-USERNAME\n" : "ERR ALREADY-SET-PASSWORD\n");
+        } else {
+            strncpy(dst, a[1], cap - 1);
+            dst[cap - 1] = '\0';
+            *have = true;
+            sendall(sock, "OK\n");
+        }
 
     } else if (!strcmp(a[0], "LOGIN")) {
         sendall(sock, argc >= 2 && !strcmp(a[1], NUT_UPS_NAME)
@@ -331,12 +373,13 @@ static void handle_line(int sock, char *line)
         sendall(sock, buf);
 
     } else if (!strcmp(a[0], "INSTCMD") && argc >= 3) {
-        const nut_cmd_t *c = NULL;
+        const nut_cmd_t *cmd = NULL;
         for (size_t i = 0; i < sizeof(NUT_CMDS) / sizeof(NUT_CMDS[0]); i++) {
-            if (!strcmp(NUT_CMDS[i].name, a[2])) { c = &NUT_CMDS[i]; break; }
+            if (!strcmp(NUT_CMDS[i].name, a[2])) { cmd = &NUT_CMDS[i]; break; }
         }
         if (strcmp(a[1], NUT_UPS_NAME)) sendall(sock, "ERR UNKNOWN-UPS\n");
-        else if (!c)                    sendall(sock, "ERR CMD-NOT-SUPPORTED\n");
+        else if (!cmd)                  sendall(sock, "ERR CMD-NOT-SUPPORTED\n");
+        else if (!nut_may_write(c))     { /* refusal already sent */ }
         else {
             /* No INSTCMD here takes an argument. load.off carries an optional
              * delay in NUT; this passes 0, meaning immediately, which is what
@@ -344,7 +387,7 @@ static void handle_line(int sock, char *line)
              * read `c->cmd == UPS_CMD_LOAD_OFF ? 0 : 0` -- a ternary with the
              * same value in both branches, which looked like it handled the
              * delay and did nothing at all.) */
-            esp_err_t err = ups_hid_command(c->cmd, 0);
+            esp_err_t err = ups_hid_command(cmd->cmd, 0);
             sendall(sock, err == ESP_OK ? "OK\n"
                         : err == ESP_ERR_NOT_SUPPORTED ? "ERR CMD-NOT-SUPPORTED\n"
                         : "ERR INSTCMD-FAILED\n");
@@ -356,6 +399,7 @@ static void handle_line(int sock, char *line)
             sendall(sock, "ERR VAR-NOT-SUPPORTED\n");
             return;
         }
+        if (!nut_may_write(c)) return;
         esp_err_t err = ups_hid_command(UPS_CMD_LOWBATT_LIMIT, atoi(a[4]));
         sendall(sock, err == ESP_OK              ? "OK\n"
                     : err == ESP_ERR_INVALID_ARG ? "ERR INVALID-ARGUMENT\n"
@@ -370,6 +414,7 @@ static void nut_client_task(void *arg)
 {
     int sock = (int)(intptr_t)arg;
     char line[NUT_LINE_MAX];
+    nut_conn_t conn = { .sock = sock };
 
     for (;;) {
         int n = recv(sock, line, sizeof(line) - 1, 0);
@@ -382,14 +427,15 @@ static void nut_client_task(void *arg)
             char *nl = strpbrk(p, "\r\n");
             if (nl) *nl = '\0';
             if (*p) {
-                ESP_LOGD(TAG, "<- %s", p);
-                handle_line(sock, p);
+                ESP_LOGD(TAG, "<- %s", strncasecmp(p, "PASSWORD", 8) ? p : "PASSWORD (hidden)");
+                handle_line(&conn, p);
             }
             p = nl ? nl + 1 : NULL;
             while (p && (*p == '\r' || *p == '\n')) p++;
         }
     }
 
+    memset(&conn, 0, sizeof(conn));        /* the password was on this stack */
     s_clients--;
     ESP_LOGI(TAG, "client disconnected (%d left)", (int)s_clients);
     close(sock);

@@ -114,6 +114,25 @@ typedef struct {
     char     battery_mfr_date[11];
 
     /* Link health. */
+    /* When battery_runtime last CHANGED (esp_timer_get_time), 0 if never.
+     * Many UPSes only recompute runtime on battery; on mains the figure can
+     * sit unchanged for days, and the page says so rather than present it as
+     * a live estimate. */
+    int64_t  runtime_changed_us;
+    /* esp_timer_get_time() when the status flags first read back all-zero
+     * (UPS_STATUS_UNKNOWN) despite a real status a moment before, 0 when not
+     * currently held. Several UPSes go quiet like this for a minute or two
+     * after a self-test; ups_hid.c holds the last known status through it
+     * rather than report OFF (the glitch behind NUT #2104, which made upsmon
+     * shut hosts down), and only lets it through -- with a VBUS recovery --
+     * once the gap has run on far longer than that. */
+    int64_t  status_hold_since_us;
+    /* The UPS's HID report descriptor: its length, and the first 8 bytes of
+     * its SHA-256 as hex. Two UPSes with the same fingerprint are read the
+     * same way; a new one is a model the parser has not been tested on. */
+    char     desc_hash[17];
+    uint16_t desc_len;
+
     bool     attached;        /* device enumerated and responding */
     int64_t  last_update_us;  /* esp_timer_get_time() of last good poll */
     uint32_t poll_failures;   /* consecutive; drives VBUS recovery */
