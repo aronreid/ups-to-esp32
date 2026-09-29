@@ -2,11 +2,14 @@
  *
  * Board abstraction for the UPS to ESP32 Module.
  *
- * Rev A is the only target: it is the board that is made. Firmware was brought
- * up on a Freenove devkit before Rev A existed; that target has been removed.
+ * Rev A is the only board that is made. Firmware was brought up on a Freenove
+ * devkit before Rev A existed; that target has been removed. Rev A OLED is a
+ * second firmware IDENTITY on the same PCB, for a VCC-first display module;
+ * it is not a second board.
  *
  * Every pin the application touches is named here. Application code must not
- * contain GPIO numbers, so that a Rev B is a new block below and nothing else.
+ * contain GPIO numbers, so that a future board is a new block below and
+ * nothing else.
  *
  * GPIO19/20 (USB D-/D+) are deliberately absent. They are fixed by silicon and
  * are owned by the usb_host peripheral, not by us.
@@ -44,21 +47,50 @@
 #define BOARD_HAS_VBUS_SWITCH   1
 #define BOARD_HAS_VBUS_FAULT    1
 #define BOARD_HAS_STATUS_LEDS   1
-/* A display on Rev A only with a VCC-first module; Kconfig hides every other
- * way, and this catches an edit to it. */
+/* A display on plain Rev A only with a VCC-first module; Kconfig hides every
+ * other way, and this catches an edit to it. */
 #if defined(CONFIG_UPSA_HAVE_OLED) && !defined(CONFIG_UPSA_REVA_OLED_VCC_FIRST)
-#error "No OLED on Rev A except a VCC-first module: J3 powers a standard one backwards (Kconfig UPSA_REVA_OLED_VCC_FIRST)"
+#error "No OLED on plain Rev A except a VCC-first module: J3 powers a standard one backwards (use the reva-oled board target)"
 #endif
+
+#elif defined(CONFIG_UPSA_BOARD_REVA_OLED)
+
+#define BOARD_NAME              "UPS to ESP32 Module Rev A (OLED)"
+/* Same PCB and pin map as plain Rev A -- a second firmware IDENTITY, not a
+ * second board. That is what makes it safe to hand to someone else: the OTA
+ * client's own-board check keeps a plain Rev A board from ever being offered
+ * a build that assumes a VCC-first display is fitted, and keeps a board
+ * already running this build from being offered a plain Rev A release that
+ * would leave its screen dark without saying why. */
+#define BOARD_OTA_TARGET        "reva-oled"
+#define BOARD_IMAGE_NAME        "ups-adaptor-reva-oled"
+#define BOARD_PIN_VBUS_EN       GPIO_NUM_4   /* AP2171W EN, active high        */
+#define BOARD_PIN_VBUS_FAULT    GPIO_NUM_5   /* AP2171W FLG, open drain, active low */
+#define BOARD_PIN_LED_STATUS    GPIO_NUM_48  /* green, plain LED, 1k series    */
+#define BOARD_PIN_LED_FAULT     GPIO_NUM_47  /* red, plain LED, 1k series      */
+#define BOARD_PIN_I2C_SDA       GPIO_NUM_8
+#define BOARD_PIN_I2C_SCL       GPIO_NUM_9
+#define BOARD_PIN_FACTORY_BTN   GPIO_NUM_0   /* BOOT button, doubles as reset  */
+#define BOARD_HAS_VBUS_SWITCH   1
+#define BOARD_HAS_VBUS_FAULT    1
+#define BOARD_HAS_STATUS_LEDS   1
+/* This target exists FOR a VCC-first module: Kconfig ties the two together
+ * (UPSA_BOARD_REVA_OLED selects UPSA_REVA_OLED_VCC_FIRST), so this catches an
+ * edit that lets them drift apart rather than a module that was never fitted. */
+#if !defined(CONFIG_UPSA_REVA_OLED_VCC_FIRST)
+#error "UPSA_BOARD_REVA_OLED without UPSA_REVA_OLED_VCC_FIRST: Kconfig should have set both together"
+#endif
+
+#else
+#error "No target board selected. Run idf.py menuconfig -> UPS to ESP32 Module board."
+#endif
+
 #if defined(CONFIG_UPSA_REVA_OLED_VCC_FIRST)
 /* J3 pin 3 is the board's SDA net (GPIO8) and pin 4 its SCL (GPIO9); a
  * VCC-first module puts SCL on pin 3 and SDA on pin 4. The board's nets are
  * unchanged -- BOARD_PIN_I2C_* still describe them -- only the display swaps. */
 #define BOARD_OLED_SDA          BOARD_PIN_I2C_SCL
 #define BOARD_OLED_SCL          BOARD_PIN_I2C_SDA
-#endif
-
-#else
-#error "No target board selected. Run idf.py menuconfig -> UPS to ESP32 Module board."
 #endif
 
 /* The pins the DISPLAY uses for SDA and SCL. The board's own I2C nets, unless

@@ -18,7 +18,7 @@ Companion to `hardware.md`, which holds the BOM, costing and layout constraints.
 A SOT-23-5 load switch has room for `IN`, `OUT`, `GND`, `EN` and **exactly one**
 of `ILIM` or `FLAG`. That was first worked out as an argument about the
 SY6280AAC; it is confirmed by the AP2171W, whose verified pinout is
-1=`OUT`, 2=`GND`, 3=`FLG`, 4=`EN`, 5=`IN` — FLAG, no ILIM.
+1=`OUT`, 2=`GND`, 3=`FLG`, 4=`EN`, 5=`IN`: FLAG, no ILIM.
 
 Rev A now uses the **AP2171W**, for a blunt reason: it has a KiCad symbol with a
 verified pinout, and the SY6280AAC does not. Inventing a pinout for a part that
@@ -29,7 +29,7 @@ reporting comes back on GPIO5 as a result, and firmware carries
 **Checked against the datasheet.** The AP2171W limits at **1.5 A typical** (the datasheet's
 figure; a distributor listing saying 1.0 A is the *recommended continuous load*,
 not the limit). The polyfuse was raised from 500 mA to **2 A hold** so the switch
-limits first and the bridge survives a shorted UPS — the whole point of having a
+limits first and the bridge survives a shorted UPS: the whole point of having a
 switch. That leaves only 5% margin over the 1.9 A fault case, which is tolerable
 rather than comfortable: into a dead short the AP2171W dissipates ~7 W in a
 SOT-23-5 and thermally duty-cycles within milliseconds, so the *average* fault
@@ -50,10 +50,10 @@ Three ways out:
 |---|---|---|---|
 | **A. Keep SY6280AAC, drop FLAG** | adjustable current limit | fault reporting; GPIO5 freed | no change |
 | **B. Keep SY6280AAC, drop ILIM** | fault reporting | trip point fixed by the part | no change |
-| **C. Move to a SOT-23-6 switch** | both | — | +$0.02, new LCSC part |
+| **C. Move to a SOT-23-6 switch** | both | none | +$0.02, new LCSC part |
 
 **Recommendation: A.** Firmware already detects a wedged UPS by counting failed
-polls and power-cycles VBUS on that basis — `ups_hid.c` does not need `FLAG` to
+polls and power-cycles VBUS on that basis: `ups_hid.c` does not need `FLAG` to
 do its job. An overcurrent event is self-protecting because the switch limits
 current whether or not anything is listening. Losing the fault line costs a
 diagnostic nicety; losing a correct trip point risks nuisance tripping on the
@@ -106,7 +106,7 @@ Closing out `hardware.md`'s open questions:
 | `IO0` | module `IO0`; R_IO0_PU to 3V3; SW_BOOT to GND; Q2 collector |
 | `DTR` | CH340C `DTR#`; R_Q1B to Q1 base; Q2 emitter |
 | `RTS` | CH340C `RTS#`; R_Q2B to Q2 base; Q1 emitter |
-| `VBUS_EN` | module `IO4`; AP2171W `EN`; R11 100k **pull-down** — the switch must be off before firmware runs |
+| `VBUS_EN` | module `IO4`; AP2171W `EN`; R11 100k **pull-down**, the switch must be off before firmware runs |
 | `VBUS_FAULT` | module `IO5`; AP2171W `FLG` (open drain, active low); R12 10k pull-up to `+3V3` |
 | `SDA` | module `IO8`; OLED header `SDA`; R_SDA_PU to 3V3 |
 | `SCL` | module `IO9`; OLED header `SCL`; R_SCL_PU to 3V3 |
@@ -155,13 +155,13 @@ pins), which is the symbol the schematic uses.
 | 12 | `IO8` | `SDA` | 4.7k pull-up |
 | 13 | `USB_D-` (IO19) | `USB_DM` | fixed by silicon |
 | 14 | `USB_D+` (IO20) | `USB_DP` | fixed by silicon |
-| 15 | `IO3` | — | **leave unconnected**, strapping |
-| 16 | `IO46` | — | **leave unconnected**, strapping |
+| 15 | `IO3` | n/a | **leave unconnected**, strapping |
+| 16 | `IO46` | n/a | **leave unconnected**, strapping |
 | 17 | `IO9` | `SCL` | 4.7k pull-up |
 | 24 | `IO47` | `LED_FAULT` | 1k series, red |
 | 25 | `IO48` | `LED_STAT` | 1k series, yellow |
-| 26 | `IO45` | — | **leave unconnected**, strapping |
-| 27 | `IO0` | `IO0` | 10k to 3V3, tact switch to GND — strapping |
+| 26 | `IO45` | n/a | **leave unconnected**, strapping |
+| 27 | `IO0` | `IO0` | 10k to 3V3, tact switch to GND, strapping |
 | 18–21 | `IO10`–`IO13` | `EXP_IO10`–`13` | J5 expansion header |
 | 28–31 | `IO35`–`IO38` | unconnected | free only because the N4 has no PSRAM |
 | 36 | `RXD0` (IO44) | `UART_RX` | from CH340C TXD |
@@ -181,10 +181,10 @@ Verified against KiCad's `Interface_USB:CH340C` symbol.
 | 1 | `GND` | `GND` |
 | 2 | `TXD` | `UART_RX` |
 | 3 | `RXD` | `UART_TX` |
-| 4 | `V3` | **`3V3`** — see note |
+| 4 | `V3` | **`3V3`** (see note) |
 | 5 | `UD+` | `PROG_DP` |
 | 6 | `UD-` | `PROG_DM` |
-| 7, 8 | `NC` | unconnected — confirms the **C** variant's internal crystal |
+| 7, 8 | `NC` | unconnected: confirms the **C** variant's internal crystal |
 | 13 | `~DTR` | `DTR` |
 | 14 | `~RTS` | `RTS` |
 | 16 | `VCC` | `3V3` |
@@ -197,7 +197,7 @@ where it sources 3.3V. At 3.3V operation it is an input and ties to `VCC`.
 tie `V3` to `VCC` when running the part at 3.3V, or decouple it with 100nF to
 GND when running at 5V. This design runs the CH340C at **3.3V**, so `V3` ties to
 `3V3`. That also means `TXD`/`RXD` are 3.3V logic and need no level shifting to
-the S3 — which is why the part is on the 3.3V rail in the first place.
+the S3, which is why the part is on the 3.3V rail in the first place.
 
 Note `TXD`/`RXD` cross: the CH340C's TXD drives the module's RXD0.
 
@@ -224,13 +224,13 @@ Verified against the Diodes AP2114 datasheet pin table: the **H** package is
 is on the *output* rail.
 
 **Order the H, never the HA.** `AP2114HA` is the same SOT-223 with
-**1 = VIN, 2 = GND, 3 = VOUT** — fitting it puts the input rail onto ground. Both
+**1 = VIN, 2 = GND, 3 = VOUT**: fitting it puts the input rail onto ground. Both
 are stocked at LCSC. `tools/test/test_bom.py` pins `C150716`.
 
 **Why not the AMS1117**, which this was until : same package, same
 pinout, but 1200 mV of dropout against the AP2114H's 450 mV. USB may legally
 deliver 4.75 V at the port and a thin metre of cable at half an amp costs another
-200 mV, which left the AMS1117 with **10 mV** of headroom — on a part feeding a
+200 mV, which left the AMS1117 with **10 mV** of headroom, on a part feeding a
 chip that draws 350 mA bursts every time it transmits. That is the most reported
 failure of AMS1117-powered ESP32 boards, and it presents as random resets that
 look like a firmware bug. `tools/test/test_power.py` now checks this headroom.
@@ -244,15 +244,15 @@ look like a firmware bug. `tools/test/test_power.py` now checks this headroom.
 ### AP2171W (SOT-23-5)
 
 Verified against KiCad's `Power_Management:AP2171W` and the Diodes datasheet:
-**1 = OUT, 2 = GND, 3 = FLG, 4 = EN, 5 = IN.** No `ILIM` — the limit is fixed at
+**1 = OUT, 2 = GND, 3 = FLG, 4 = EN, 5 = IN.** No `ILIM`: the limit is fixed at
 1.5 A typical by the part.
 
 | Pin | Signal | Net |
 |---|---|---|
 | 1 | `OUT` | `VBUS_A` |
 | 2 | `GND` | `GND` |
-| 3 | `FLG` | `VBUS_FAULT` — open drain, **active low**, 10k pull-up to `+3V3` |
-| 4 | `EN` | `VBUS_EN` — **active high**, 100k pull-down |
+| 3 | `FLG` | `VBUS_FAULT`, open drain, **active low**, 10k pull-up to `+3V3` |
+| 4 | `EN` | `VBUS_EN`, **active high**, 100k pull-down |
 | 5 | `IN` | `+5V` |
 
 **Order the AP217 1W, never the AP216 1W.** They share the package and the
@@ -271,7 +271,7 @@ series with D-/D+.
 Verified against KiCad's `Power_Protection:USBLC6-2SC6` (parent `USBLC6-2P6`):
 **1 = I/O1, 2 = GND, 3 = I/O2, 4 = I/O2, 5 = VBUS, 6 = I/O1.** Pins 1/6 are the
 same line and 3/4 are the other, which is what lets the part sit in-line with
-the pair without stubs — route in on 1, out on 6.
+the pair without stubs: route in on 1, out on 6.
 
 | Instance | I/O1 (1, 6) | I/O2 (3, 4) | VBUS (5) | GND (2) |
 |---|---|---|---|---|
@@ -318,31 +318,31 @@ are part of the value in the schematic for exactly this reason, and
 
 ## 7. Verify before ordering
 
-**Pinouts — all verified, against primary datasheets as well as the symbols:**
+**Pinouts, all verified, against primary datasheets as well as the symbols:**
 
-- [x] **ESP32-S3-WROOM-1** — Espressif datasheet. Pin 36 is `RXD0`, 37 is `TXD0`; IO19/20 are `USB_D-`/`D+`.
-- [x] **CH340C** — 3.3V operation with `V3` tied to `VCC` is the datasheet's own instruction. Draws 4–12mA.
-- [x] **USBLC6-2SC6** — standoff 5.25V, breakdown 6.1V. 5.25V is exactly USB's maximum, which is the point of the part.
-- [x] **AP2114H-3.3** — Diodes datasheet pin table. H package, tab is `VOUT`. **Not HA.**
-- [x] **AP2171W** — Diodes datasheet. 1=OUT, 2=GND, 3=FLG, 4=EN, 5=IN, enable **active high**. **Not AP2161W.**
-- [x] **MMBT3904** — 1=B, 2=E, 3=C. Cross-coupled emitters give the esptool truth table.
-- [x] **Connector pinouts** — `tools/test/test_connectors.py` checks J1 and J2 against the USB spec on every build, including that CC1 and CC2 stay separate nets.
+- [x] **ESP32-S3-WROOM-1**: Espressif datasheet. Pin 36 is `RXD0`, 37 is `TXD0`; IO19/20 are `USB_D-`/`D+`.
+- [x] **CH340C**: 3.3V operation with `V3` tied to `VCC` is the datasheet's own instruction. Draws 4–12mA.
+- [x] **USBLC6-2SC6**: standoff 5.25V, breakdown 6.1V. 5.25V is exactly USB's maximum, which is the point of the part.
+- [x] **AP2114H-3.3**: Diodes datasheet pin table. H package, tab is `VOUT`. **Not HA.**
+- [x] **AP2171W**: Diodes datasheet. 1=OUT, 2=GND, 3=FLG, 4=EN, 5=IN, enable **active high**. **Not AP2161W.**
+- [x] **MMBT3904**: 1=B, 2=E, 3=C. Cross-coupled emitters give the esptool truth table.
+- [x] **Connector pinouts**: `tools/test/test_connectors.py` checks J1 and J2 against the USB spec on every build, including that CC1 and CC2 stay separate nets.
 
-Electrical suitability was audited separately — pinout is not the same question,
+Electrical suitability was audited separately. Pinout is not the same question,
 and the AMS1117's dropout proved it. See **`docs/datasheet-audit.md`**.
 
 **Still needs a human with a browser:**
 
 - [ ] **CPL rotation** against JLC's assembly preview. `tools/test/check_cpl_rotation.py` lists the placements in package families where KiCad and JLC disagree; the preview is the only authority.
 - [ ] **D1–D4 polarity** against the render. Each carries a pin-1 dot on silk (pin 1 is the cathode); the stock footprint marks are kept as well.
-- [ ] **Basic vs Extended** per BOM line — JLC charges ~$3 per unique extended part per order.
+- [ ] **Basic vs Extended** per BOM line: JLC charges ~$3 per unique extended part per order.
 
 Ordered connectors, stock checked :
 
 | Part | Chosen | LCSC |
 |---|---|---|
 | USB-C 16P sink | HRO TYPE-C-31-M-12 | `C165948` |
-| USB-A right-angle | XKB U231-091N-4BLRA00-S (USB 3.0 9P, used as 2.0 — the smallest SMD A receptacle available) | `C2880618` |
+| USB-A right-angle | XKB U231-091N-4BLRA00-S (USB 3.0 9P, used as 2.0, the smallest SMD A receptacle available) | `C2880618` |
 
 ## 8. ERC and DFM checks
 
@@ -364,5 +364,5 @@ rather than suppressing the rule, so a genuinely forgotten net still shows up.
 Before ordering, confirm against `hardware.md` §layout: antenna keepout with the
 module at a board edge and no copper beneath it, D+/D- routed as tight matched
 pairs over continuous ground, and ≥100mm² of copper on the regulator tab.
-There are **no mounting holes** — the enclosure uses case clips, to keep the
+There are **no mounting holes**: the enclosure uses case clips, to keep the
 board at 36 × 58 mm.

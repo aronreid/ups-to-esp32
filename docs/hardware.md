@@ -41,7 +41,7 @@ through the fuse on top of the board's own 400mA, so a shorted UPS puts 1.4A
 through it.
 
 A fuse that holds below 1.4A trips on a UPS fault and takes down the whole
-bridge — precisely what the load switch was fitted to prevent. 1.5A would give
+bridge. That is precisely what the load switch was fitted to prevent. 1.5A would give
 only 7% margin, and hold derates with temperature in a warm closet. 2A gives 43%,
 and still trips near 4A, well inside what a dead short on the 5V rail draws.
 
@@ -56,7 +56,7 @@ USB-C VBUS enters through a 2A-hold polyfuse onto the 5V rail. That rail feeds t
  output carries **100µF** (C7), which is bracketed on both sides and not a
  round number picked for comfort. Below about 90µF, hot-plugging a UPS whose
  USB interface has the 10µF the spec allows drags VBUS under the 4.4V a host
- must hold, purely by charge sharing — at the 22µF this board used to carry it
+ must hold, purely by charge sharing: at the 22µF this board used to carry it
  collapses to 3.4V. Above about 180µF, charging that cap through the AP2171's
  0.6ms controlled rise exceeds the switch's own 1.5A limit, so it current-limits
  on its own output capacitor and flags a fault at every power-on. C7 is the
@@ -71,13 +71,13 @@ The regulator dissipates about 0.2W average and will run 40 to 50°C. Acceptable
 closet device. Give it a copper pour.
 
 **Why not the AMS1117.** It was the AMS1117-3.3 until. Same package, same
-pinout, but 1200mV of dropout against the AP2114H's 450mV — and that is the difference
+pinout, but 1200mV of dropout against the AP2114H's 450mV; that is the difference
 between working and not. USB may legally deliver 4.75V at the port; a thin metre of cable
 at half an amp costs another 200mV; the polyfuse and trace take their share. That leaves
 about 4.51V at the regulator, against the 4.50V an AMS1117 needs to hold 3.3V. Ten
 millivolts. The ESP32-S3 draws 350mA bursts every time it transmits, and an LDO falling
 out of regulation on those bursts is the most reported failure of AMS1117-powered ESP32
-boards — it presents as random resets that look like a firmware bug. The AP2114H leaves
+boards: it presents as random resets that look like a firmware bug. The AP2114H leaves
 760mV on the same supply, is explicitly stable with ceramic output capacitors, and costs
 $0.06 against $0.22. `tools/test/test_power.py` now checks this headroom.
 
@@ -85,7 +85,7 @@ Its one trade is input range: 6.0V recommended maximum against the AMS1117's 15V
 costs nothing here, because the AP2171W load switch on the same 5V rail is already
 limited to 6.5V.
 
-The AP2171W's current limit is fixed at 1A — there is no ILIM resistor to set. A UPS USB
+The AP2171W's current limit is fixed at 1A: there is no ILIM resistor to set. A UPS USB
 interface draws far less, so this is a fault limit rather than an operating one.
 
 ## Pin assignment
@@ -143,19 +143,28 @@ the most expensive single line item, more than the ESP32 module, so it is not
 ordered by default and firmware does not require it.
 
 What Rev A *does* carry is the $0.03 4-pin header and the footprint, always
-populated -- **but it cannot be used as intended.** J3 reads 3V3, GND, SDA, SCL
-from pin 1, and standard modules read GND, VCC, SCL, SDA, so a module seated in
-it is powered backwards. The first Rev A board did exactly that and killed the
-module. Release firmware therefore drives no display on Rev A. The one safe way
-is a module labelled VCC, GND, SCL, SDA with the bench-only firmware option
-`UPSA_REVA_OLED_VCC_FIRST` -- see the warning in the README. The header order is
-fixed for Rev B, whose target will enable it. Boards shipped without the module cost
-**$4.43 in parts** and lose nothing a user sees, because the web interface shows
-the same values.
+populated -- **but a module seated in it as most people would seat it gets
+destroyed.** J3 reads 3V3, GND, SDA, SCL from pin 1. Read that again: it is
+not GND, VCC, SCL, SDA, which is what most 0.96" SSD1306 modules print on
+their own silkscreen. Plug one straight in, trusting its own labels rather
+than J3's, and its GND lands on the board's 3V3 rail and its VCC lands on
+GND. The first Rev A board did exactly that and killed the module. **See
+"OLED module compatibility" below before you plug anything into J3** -- this
+is not a footnote, it is the difference between a working display and a dead
+one.
+
+Release firmware built for plain Rev A drives no display, on purpose: nothing
+in that build can know which way round the module in hand is wired. The
+`reva-oled` firmware target exists for the one safe case, a module labelled
+VCC, GND, SCL, SDA rather than the standard order -- it swaps SDA and SCL in
+firmware to match and both boards read the same nets, only the display's
+socket differs, so this stays a plain Rev A board wired the ordinary way.
+Boards built as plain Rev A cost **$4.43 in parts** and lose nothing a user
+sees, because the web interface shows the same values.
 
 Note on assembly: the 2.54mm header is through-hole. JLCPCB Economic PCBA does
-assemble through-hole parts, but by hand, at $3.50 labour plus $0.0173 a joint —
-so four joints costs cents on top of a fixed fee you pay once per order. Fit it
+assemble through-hole parts, but by hand, at $3.50 labour plus $0.0173 a joint.
+Four joints costs cents on top of a fixed fee you pay once per order. Fit it
 yourself or let them, but decide before ordering.
 
 The screen's genuinely useful job is **showing the IP address**, which is how you
@@ -230,6 +239,37 @@ suit a 3D printed enclosure.
 
 ## OLED module compatibility
 
+> ### Read this before you plug a module into J3.
+>
+> **J3's four pins, in order from pin 1, are 3V3, GND, SDA, SCL.**
+>
+> Look at your module. Most 0.96" SSD1306 modules on the market print their
+> own pins in a different order, commonly `GND, VCC, SCL, SDA` or
+> `VCC, GND, SCL, SDA`. J3 is a straight 1:1 socket: whatever pin 1 of your
+> module lands on is J3 pin 1, 3V3. **If your module's pin 1 is its own GND,
+> you are about to put 3V3 onto that module's ground and the module's supply
+> pin onto the board's real ground.** That is not a "might not work" case,
+> it is a "will get hot and die" case, and it has already happened to one
+> board here.
+>
+> Read the four labels printed on your module, in the order they are printed,
+> before you seat it. Compare them to the table below. If they do not read
+> `3V3, GND, SDA, SCL`, do not seat the module directly:
+>
+> - **Module reads `GND, VCC, SCL, SDA`:** this is the common case, and it is
+>   the one that kills a module if plugged in directly. Do not use plain Rev A
+>   release firmware with this module seated in J3.
+> - **Module reads `VCC, GND, SCL, SDA`:** this is the one case Rev A
+>   supports, because its power pins then line up with J3's power pins in the
+>   same order (3V3 then GND), only SDA and SCL are swapped. Build and flash
+>   the **`reva-oled`** firmware target (`sdkconfig.defaults.reva-oled`), which
+>   swaps SDA/SCL for the display in software so the module works as fitted.
+>   Do not use plain Rev A firmware with this module either -- it will not
+>   drive the display, though it will not damage anything.
+> - **Anything else:** do not guess. Confirm the module's actual pinout (a
+>   datasheet, or a continuity check against its connector) before wiring it
+>   any other way.
+
 Firmware drives an **SSD1306, 128x64, I2C**, at address **0x3C** and 400 kHz
 (`components/display/display.c`). J3 brings the bus out in this order:
 
@@ -241,11 +281,14 @@ Firmware drives an **SSD1306, 128x64, I2C**, at address **0x3C** and 400 kHz
 | 4 | SCL |
 
 **Check your module's pin order before plugging it in.** Cheap 0.96" modules
-ship in at least two arrangements — `GND, VCC, SCL, SDA` and
-`VCC, GND, SCL, SDA` are both common — and neither matches this header exactly.
+ship in at least two arrangements: `GND, VCC, SCL, SDA` and
+`VCC, GND, SCL, SDA` are both common, and neither matches this header exactly.
 Swapped SDA and SCL simply will not work; **reversed power usually destroys the
-module**. Every J3 pin is now named on the silkscreen so the order is readable
-on the board rather than only in this file.
+module**. Every J3 pin is named on the silkscreen so the order is readable on
+the board itself, not only in this file -- but the silkscreen shows the
+board's own pins, not your module's. Reading the board correctly and reading
+your module correctly are two separate steps, and skipping the second one is
+what destroyed the first module.
 
 Two further traps:
 
@@ -258,7 +301,7 @@ Two further traps:
  nothing answers, so a wrong address looks like an absent display.
 
 If a particular module is chosen, J3's order can be changed to match it so the
-module plugs straight in — the header is a generated part of the schematic and
+module plugs straight in: the header is a generated part of the schematic and
 costs nothing to re-order before fab.
 
 ### J3 is a female socket, and sits low on purpose
@@ -268,7 +311,7 @@ board carries a **socket**: `PinSocket_1x04_P2.54mm_Vertical`. The land pattern
 is identical to a male header, so this cost nothing. J5 stays a male header,
 because jumper wires have female ends.
 
-The module is nearly as large as the board — roughly 27 × 28 mm against 36 × 46 —
+The module is nearly as large as the board (roughly 27 × 28 mm against 36 × 46)
 and extends perpendicular to the socket, centred on it. **With J3 at its original
 y=11.8 the module overhung the top edge by 2.1 mm**, putting a copper-backed PCB
 inside the antenna's exclusion zone. J3 is therefore anchored at y=24, where the
@@ -286,7 +329,7 @@ removed.
 The capability was never lost: **J5 pins 2 and 3 are 5V and GND**, so an
 enclosure can be wired from the expansion header instead. What the extra part
 added was 22 mm² on a board whose size is already set by its connectors, and a
-way to damage a charger — two 5V sources in parallel with no ORing diode means
+way to damage a charger: two 5V sources in parallel with no ORing diode means
 powering the header while USB-C is plugged in pushes one supply into the other.
 
 ## Mechanical
@@ -390,7 +433,7 @@ which is a genuine design conflict and needs a decision:
 The SY6280AAC this project started with had no KiCad symbol and an unverified
 pinout, which is not something to invent for a part that switches power. The
 AP2171W has a verified symbol, a fixed 1 A limit instead of an adjustable one,
-and an open-drain `FLG`. So `ILIM` is what was lost, not `FLAG` — an earlier
+and an open-drain `FLG`. So `ILIM` is what was lost, not `FLAG`. An earlier
 version of this note said the opposite and was wrong.
 
 GPIO5 therefore carries `VBUS_FAULT`, not an expansion pad, and firmware builds
@@ -402,7 +445,7 @@ over-temperature, with a 7 ms deglitch, and R12 pulls it up to 3V3.
 Both are the same package with the same pinout; the only difference is enable
 polarity. AP2161 is active LOW. With R11 pulling `EN` to ground, an AP2161 would
 sit switched ON from power-up, and `board_vbus_set(true)` driving the pin high
-to turn VBUS on would turn it OFF — the UPS would never enumerate, and the
+to turn VBUS on would turn it OFF: the UPS would never enumerate, and the
 power-cycle recovery feature would invert. AP2171 is active HIGH, which is what
 R11's pull-down and the firmware both already assume. `tools/test/test_power.py`
 now asserts this rather than leaving it to a BOM line.
@@ -418,7 +461,7 @@ Resolved:
 | USB-C / USB-A LCSC codes | Candidates listed; must be confirmed against live JLC stock at order time |
 | ~~SY6280 ILIM value~~ | Moot: the AP2171W's limit is fixed at 1A |
 
-## Deferred to a possible Rev B
+## Deferred, possibly to a future board
 
 - Onboard LiPo, charger and boost, so the bridge does not consume a UPS outlet.
 - A second USB-A host port behind a CH334 hub IC, for two UPSes on one bridge.

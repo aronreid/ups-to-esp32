@@ -1,7 +1,7 @@
 # Tested UPSes
 
 Every unit here was read by the firmware on real hardware, and the evidence is
-in `captures/`. Nothing is listed on the strength of "it should work" — the
+in `captures/`. Nothing is listed on the strength of "it should work": the
 HID parsing is generic, so most USB HID Power Device units *should*, and that
 is exactly the claim this page refuses to make on their behalf.
 
@@ -13,8 +13,8 @@ supported.
 
 | UPS | USB ID | Descriptor | Fields | Status |
 |---|---|---|---|---|
-| APC Back-UPS RS 1000G | `051d:0002` | 1133 B | 86 | **Working** — full read, 16 plug cycles, a real transfer to battery and back |
-| CyberPower EC850LCD | `0764:0501` | 496 B | 36 | **Working** — full read, all four control groups, the project's primary target |
+| APC Back-UPS RS 1000G | `051d:0002` | 1133 B | 86 | **Working**: full read, 16 plug cycles, a real transfer to battery and back |
+| CyberPower EC850LCD | `0764:0501` | 496 B | 36 | **Working**: full read, all four control groups, the project's primary target |
 
 Both are read by the same generic code path. Neither needed a vendor quirk.
 
@@ -25,17 +25,17 @@ Both are read by the same generic code path. Neither needed a vendor quirk.
 | `battery.charge` | yes | yes |
 | `battery.runtime` | yes | yes |
 | `battery.charge.low` | yes | yes (writable) |
-| `battery.voltage` | yes | **no** — `Voltage` is not in its Battery collection |
+| `battery.voltage` | yes | **no**: `Voltage` is not in its Battery collection |
 | `input.voltage` | yes | yes |
-| `output.voltage` | — | yes |
-| `input.frequency` | — | **no** — `Frequency` absent from the descriptor |
+| `output.voltage` | - | yes |
+| `input.frequency` | - | **no**: `Frequency` absent from the descriptor |
 | `ups.load` | yes | yes |
 | `ups.realpower.nominal` | yes | yes (510 W) |
 | `ups.realpower` | estimated | **no** instantaneous value in the descriptor |
 | `ups.status` | `OL`, `OB`, `DISCHRG`, `CHRG` observed | `OL`, `OL DISCHRG` (self-test) observed |
 | `ups.beeper.status` | yes | yes |
 | `ups.test.result` | yes | yes |
-| `battery.date` | yes | **no** — `ManufacturerDate` (0x85,0x85) absent |
+| `battery.date` | yes | **no**: `ManufacturerDate` (0x85,0x85) absent |
 
 Commands offered are discovered from each descriptor, never assumed. The
 EC850LCD offers quick test, deep test, stop test, beeper enable/disable/mute
@@ -49,9 +49,9 @@ measured on the real unit rather than read off the descriptor.
 
 | Command | APC RS 1000G | CyberPower EC850LCD |
 |---|---|---|
-| `test.battery.start.quick` | **works** — starts ~10 s after the command, ~8 s on battery, "Done and passed" | **works** — ~4 s on battery, then "Done and passed" |
-| `test.battery.start.deep` | **works, but hides** — ran 40 min, 100 → 22 %, then passed; its USB reports froze at "on mains, 100 %, no test" until the USB was power-cycled | **runs the quick test instead** — ~4 s, "Done and passed", charge 100 → 99 % |
-| `test.battery.stop` | **no visible effect** — sent mid quick test, which still ran its full ~8 s and passed | not yet measured |
+| `test.battery.start.quick` | **works**: starts ~10 s after the command, ~8 s on battery, "Done and passed" | **works**: ~4 s on battery, then "Done and passed" |
+| `test.battery.start.deep` | **works, but hides**: ran 40 min, 100 → 22 %, then passed; its USB reports froze at "on mains, 100 %, no test" until the USB was power-cycled | **runs the quick test instead**: ~4 s, "Done and passed", charge 100 → 99 % |
+| `test.battery.stop` | **no visible effect**: sent mid quick test, which still ran its full ~8 s and passed | not yet measured |
 
 The EC850LCD has a single test control (Output → Test, `0x84:0x58`) and no
 runtime-calibration usage anywhere in its descriptor. Writing 2 ("deep") is
@@ -168,13 +168,13 @@ settle, not a guess.
 **CyberPower voltage scaling.** Several CPS models report `output.voltage` with
 a bad exponent in the report descriptor, which NUT patches at runtime; the
 symptom is `1230` or `12.3` where `123` is meant. The EC850LCD tested here did
-**not** need it — it reported 120.0 V against a 120 V supply. The quirk hook
+**not** need it. It reported 120.0 V against a 120 V supply. The quirk hook
 exists (`hid_apply_quirks`) and stays, because the next CPS model may need it.
 
 ## Untested, and what that means
 
-Any other USB HID Power Device unit — Eaton, Tripp Lite, Liebert, PowerCOM, and
-every other APC or CyberPower model — is **untested**, not unsupported. The
+Any other USB HID Power Device unit (Eaton, Tripp Lite, Liebert, PowerCOM, and
+every other APC or CyberPower model) is **untested**, not unsupported. The
 parser reads the descriptor rather than matching a model, so the likely outcome
 is that it works and reports whatever that unit exposes.
 
@@ -188,7 +188,7 @@ the firmware saw.
 | Capture | What it shows |
 |---|---|
 | `captures/051d-0002-20260917-125739` | APC descriptor read on a Mac, decoded, with the NUT mapping |
-| `captures/051d-0002-esp32-m0b` | The same descriptor read by the ESP32 — byte-for-byte identical |
+| `captures/051d-0002-esp32-m0b` | The same descriptor read by the ESP32: byte-for-byte identical |
 | `captures/051d-0002-hotplug-20260919` | 16 plug/unplug cycles, heap logged on every one |
 | `captures/051d-0002-m1-values-20260919` | Live values through a transfer to battery and back |
 | `captures/0764-0501-ec850lcd-20260921` | CyberPower descriptor, decoded values and a NUT session |

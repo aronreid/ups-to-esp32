@@ -6,9 +6,11 @@ choice UPSA_BOARD
     help
         Selects the pin map and peripheral set.
 
-        Rev A is the board that exists and ships. The Freenove devkit target
-        that firmware was brought up on before Rev A was made has been
-        removed; a future revision is added here as a second option.
+        Rev A is the board that exists and ships. Rev A OLED is the same PCB,
+        built as a separate identity for a module labelled VCC, GND, SCL, SDA
+        seated in J3; see docs/hardware.md, "OLED module compatibility". The
+        Freenove devkit target that firmware was brought up on before Rev A
+        was made has been removed.
 
         Application code must never reference a GPIO number directly. Use
         the BOARD_* macros from board.h.
@@ -16,45 +18,59 @@ choice UPSA_BOARD
 config UPSA_BOARD_REV_A
     bool "UPS to ESP32 Module, Rev A PCB"
 
+config UPSA_BOARD_REVA_OLED
+    bool "UPS to ESP32 Module, Rev A PCB, with a VCC-first OLED module fitted"
+    select UPSA_REVA_OLED_VCC_FIRST
+    help
+        Same PCB as the plain Rev A choice above. A separate board IDENTITY,
+        not a separate board: that is what makes it safe to give this build
+        to someone who is not sitting at a bench. A plain Rev A board can
+        never be offered this image, and a board already running it can
+        never be silently offered a plain Rev A release that would leave its
+        screen dark, because the two carry different BOARD_OTA_TARGET /
+        BOARD_IMAGE_NAME identities and the OTA client refuses a mismatch.
+
+        ONLY for a display module whose pins are labelled VCC, GND, SCL,
+        SDA, in that order. Rev A's J3 reads 3V3, GND, SDA, SCL from pin 1:
+        a standard GND-first module seated in it is powered backwards and
+        dies, and no firmware setting can prevent that -- read the labels on
+        the module in hand before plugging it in, with VCC into J3's square
+        pad. Selecting this pulls in UPSA_REVA_OLED_VCC_FIRST and the display
+        automatically; neither needs setting separately.
+
 endchoice
 
 # Which boards can carry a display at all. Not user-visible: it is a fact about
-# the board, and UPSA_HAVE_OLED is hidden entirely where it is false. The
-# display component stays in the tree for Rev B.
+# the board, and UPSA_HAVE_OLED is hidden entirely where it is false.
 #
-# NOT REV A. Its OLED header reads 3V3, GND, SDA, SCL from pin 1; the modules
-# people buy read GND, VCC, SCL, SDA, so one seated in it is powered backwards.
-# That happened to the first Rev A board on 2026-09-25: the board got hot and
-# the module died. Offering a display build for Rev A invites a repeat. A later
-# revision whose header matches the modules adds itself here.
+# NOT plain Rev A. Its OLED header reads 3V3, GND, SDA, SCL from pin 1; the
+# modules people buy read GND, VCC, SCL, SDA, so one seated in it is powered
+# backwards. That happened to the first Rev A board on 2026-09-25: the board
+# got hot and the module died. Offering a display build for plain Rev A
+# invites a repeat -- UPSA_BOARD_REVA_OLED above is the one board choice that
+# carries it, because that choice means the VCC-first module is fitted.
 config UPSA_BOARD_OLED_OK
     bool
-    # Rev B adds: default y if UPSA_BOARD_REV_B
-    default y if UPSA_REVA_OLED_VCC_FIRST
+    default y if UPSA_BOARD_REVA_OLED
 
-# The one way a display works on Rev A, and never in a release: a module whose
-# pins read VCC, GND, SCL, SDA. Its power pins then match J3 exactly, and the
-# swapped SDA/SCL pair is undone in firmware -- the S3 routes I2C to any pin.
-# release.yml fails a build with this set, because a customer with a standard
-# GND-first module would plug it in and kill it.
+# Internal, and not independently settable: pulled in by UPSA_BOARD_REVA_OLED
+# above, never set on its own. It used to be a standalone "bench only" toggle
+# that could sit on top of plain Rev A, which meant a build could carry the
+# VCC-first pin swap without any OTA identity saying so -- exactly the gap
+# that made the swap unsafe to hand to anyone off the bench. Tying it to the
+# board choice instead means the pin swap and the identity that advertises it
+# can never drift apart.
 config UPSA_REVA_OLED_VCC_FIRST
-    bool "Rev A, bench only: display on a VCC-first module"
-    depends on UPSA_BOARD_REV_A
-    default n
+    bool
     help
-        ONLY for a module whose pins are labelled VCC, GND, SCL, SDA, in that
-        order. Rev A's J3 reads 3V3, GND, SDA, SCL from pin 1: a standard
-        GND-first module seated in it is powered backwards and dies, and no
-        firmware setting can prevent that. Read the labels on the module in
-        hand before plugging it in, with VCC into J3's square pad.
-
-        Swaps SDA and SCL (GPIO9/GPIO8) for the display, and enables it.
-        Never set in a release build; CI refuses one that has it.
+        Swaps SDA and SCL (GPIO9/GPIO8) for the display module, to match a
+        module whose own pins read VCC, GND, SCL, SDA rather than the
+        standard GND-first order. Set only by UPSA_BOARD_REVA_OLED.
 
 config UPSA_HAVE_OLED
     bool "Enable optional I2C OLED status display"
     depends on UPSA_BOARD_OLED_OK
-    default y if UPSA_REVA_OLED_VCC_FIRST
+    default y if UPSA_BOARD_REVA_OLED
     default n
     help
         The web interface is the primary UI. The OLED is a debug convenience
@@ -62,7 +78,7 @@ config UPSA_HAVE_OLED
         default, and firmware does not require it.
 
         Only offered on boards whose header takes a standard module as
-        seated. Rev A's does not; see UPSA_BOARD_OLED_OK.
+        seated. Plain Rev A's does not; see UPSA_BOARD_OLED_OK.
 
 config UPSA_MEM_DIAG
     bool "Log heap and task stack use every 10 s (diagnostics)"

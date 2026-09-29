@@ -1,7 +1,7 @@
 # Toolchain
 
 Everything needed to build the firmware and regenerate the board on a fresh
-machine. **None of this lives in the repo** — which is exactly why it is written
+machine. **None of this lives in the repo**, which is exactly why it is written
 down, because rediscovering it costs an afternoon.
 
 ---
@@ -31,7 +31,7 @@ export PATH=/tmp/pybin:$PATH
 
 Check `ls ~/.espressif/python_env/` to see which version yours wants.
 
-Build and flash — **the board target is a build-time choice**, so each target
+Build and flash: **the board target is a build-time choice**, so each target
 gets its own build directory rather than reconfiguring one:
 
 ```sh
@@ -46,7 +46,7 @@ The `build-*/` directories are generated and are not committed.
 
 **Reading the log without `idf.py monitor`.** The monitor is interactive, which
 is awkward from a script. A plain serial read works, but note that opening the
-port does not reliably reset the board on this adapter — pulse RTS to get output
+port does not reliably reset the board on this adapter: pulse RTS to get output
 from boot:
 
 ```python
@@ -126,7 +126,7 @@ argument changes it. The steps, in order:
 | | Step | Why it is separate |
 |---|---|---|
 | 1 | `gen-pcb.py` | outline, footprints, nets, zones, design rules |
-| 2 | `place-pcb.py` | placement — pcbnew, for correct flipping and rotation |
+| 2 | `place-pcb.py` | placement: pcbnew, for correct flipping and rotation |
 | 3 | `preseed-gnd.py` | ground escape vias **before** the router takes the space |
 | 4 | `route-pcb.py` × N | Freerouting, `-mt 1` (its own multithreading is broken) |
 | 5 | `join-pads.py` | duplicate pads within a footprint, with a via-assisted fallback |
@@ -144,7 +144,7 @@ rather than passing quietly.
 
 **`pcbnew.SaveBoard` rewrites the `.kicad_pro`.** A standalone script that
 loads a board, changes one thing and saves it will also overwrite the project
-file from the board's in-memory settings — which are KiCad's defaults. That
+file from the board's in-memory settings, which are KiCad's defaults. That
 silently reverted every design rule and deleted the Power net class in a script
 that only meant to edit component values. It was caught because KiCad's default
 edge clearance is *stricter* than this project's, so DRC started failing; a
@@ -160,4 +160,4 @@ shipping. If you write a new pcbnew script, run the harness afterwards.
  Python instead.
 - **The board is generated, not hand-edited.** `tools/build-pcb.sh` overwrites
  `ups-adaptor.kicad_pcb`. Edit it in the GUI and your changes are gone on the
- next run — fold them back into the scripts, or stop running the pipeline.
+ next run: fold them back into the scripts, or stop running the pipeline.

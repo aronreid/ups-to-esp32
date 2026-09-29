@@ -75,7 +75,7 @@ in. What differs is which output a value can reach.
 | MQTT | Every usage, named where possible |
 
 NUT gets standard names rather than raw usages because NUT variable names are a
-namespace that Home Assistant, Synology and `upsmon` parse — a variable they do
+namespace that Home Assistant, Synology and `upsmon` parse: a variable they do
 not recognise is ignored, so inventing names achieves nothing there. NUT's own
 `usbhid-ups` works the same way. `/api/raw` exists precisely so nothing is lost:
 no namespace applies over HTTP, so the raw usage list goes out verbatim.
@@ -86,8 +86,8 @@ entries covering the standard namespace.
 ### Collections disambiguate values
 
 A usage's meaning depends on its enclosing collection. `Voltage` (0x84:0x30)
-appears three times on the captured APC — under `Input`, `Battery` and
-`PowerSummary` — so a bare usage lookup cannot tell input voltage from battery
+appears three times on the captured APC (under `Input`, `Battery` and
+`PowerSummary`), so a bare usage lookup cannot tell input voltage from battery
 voltage. The parser tracks a collection stack and records the nearest
 *significant* enclosing collection with each field; `UPS` and `PresentStatus`
 wrap everything and are skipped. `hid_find_in` is the disambiguating lookup.
@@ -102,7 +102,7 @@ Running `tools/decode-hid.py` on `captures/051d-0002-*` gives, from 86 fields:
  `battery.capacity.full`, `battery.charge.low`, `battery.type`, `ups.load`,
  `ups.realpower.nominal`, `ups.delay.shutdown`, `ups.beeper.status`,
  `ups.test.result`, `ups.mfr`, `ups.model`, `ups.serial`.
-- **11 status bits** feeding `ups.status` — `ACPresent`, `Charging`,
+- **11 status bits** feeding `ups.status`: `ACPresent`, `Charging`,
  `Discharging`, `BelowRemainingCapacityLimit`, `NeedReplacement`, `Overload`,
  `ShutdownImminent`, `CommunicationLost`, `BatteryPresent`,
  `RemainingTimeLimitExpired`, `VoltageNotRegulated`. These are flags, not
@@ -110,7 +110,7 @@ Running `tools/decode-hid.py` on `captures/051d-0002-*` gives, from 86 fields:
 - **~10 vendor or internal usages** with no NUT equivalent, published raw.
 
 Note this unit reports no `Output` collection at all, so there is no
-`output.voltage` — normal for a line-interactive Back-UPS. Absent stays absent
+`output.voltage`: normal for a line-interactive Back-UPS. Absent stays absent
 rather than being filled with the input reading.
 
 ## Supporting more UPS models
@@ -119,7 +119,7 @@ rather than being filled with the input reading.
 
 USB HID Power Device is a real standard and most units follow it, so a UPS with
 no profile at all is expected to work. `components/ups_hid/ups_profiles.c` holds
-a table keyed on VID and PID whose only job is to patch models that *deviate* —
+a table keyed on VID and PID whose only job is to patch models that *deviate*:
 a wrong unit exponent, a usage in the wrong page, a value needing inversion.
 
 The rule: **never add a profile to make a UPS work.** Add one only when a unit is
@@ -136,13 +136,13 @@ To add a model:
 1. Capture it with `tools/capture-ups.sh`, which dumps the report descriptor and
  NUT's own decode to `captures/`.
 2. Compare `usages.txt` against the mapping table below. If everything lines up,
- **you are done** — no profile needed.
+ **you are done**: no profile needed.
 3. Only if a value is wrong, add a table entry with a `fixup` that corrects that
  one field, and say in `note` what you measured and how.
 
 Note that one board serves one UPS. Several UPSes means several boards, which is
 the cheap answer at roughly $10 each. Monitoring multiple units from a single
-board needs a USB hub IC and is deferred to Rev B; `ups_data_t` being a single
+board needs a USB hub IC and is deferred; `ups_data_t` being a single
 struct rather than an array is a deliberate part of keeping Rev A simple.
 
 ### Known quirk: CyberPower voltage scaling
@@ -153,7 +153,7 @@ this at runtime and so does `hid_apply_quirks`, keyed on VID and usage rather
 than on model string.
 
 **Still unverified against a CyberPower**, because no CyberPower has been
-captured — `ups_profiles.c` carries the entry as an empty placeholder and says
+captured: `ups_profiles.c` carries the entry as an empty placeholder and says
 so. What *has* been shown, on a real APC, is that the generic path needs no
 quirk at all: report 49 required shift 0 and report 38 required shift −2, and
 `hid_unit_decimal_offset` produced both correctly, giving 120.0 V and 27.14 V.
@@ -178,7 +178,7 @@ Usage IDs below are confirmed against a real capture (APC Back-UPS RS 1000G,
 | 0x84 Power | 0x44 ConfigActivePower | `ups_realpower_nom` | `ups.realpower.nominal` | W |
 
 Note that `Voltage` (0x84:0x30) appears several times under different parent
-collections — input, output and battery — so a bare usage lookup is ambiguous.
+collections (input, output and battery), so a bare usage lookup is ambiguous.
 The capture shows report IDs 9, 38 and 49 all carrying `Voltage`. Resolving which
 is which requires tracking the enclosing collection, which the parser does not
 yet do. **This is the main open problem for M1.**
@@ -209,23 +209,23 @@ bitfield in report 22:
 | 0x85 | 0x44 Charging | `UPS_STATUS_CHARGING` | `CHRG` |
 | 0x85 | 0x4B NeedReplacement | `UPS_STATUS_REPLACEBATT` | `RB` |
 | 0x84 | 0x65 Overload | `UPS_STATUS_OVERLOAD` | `OVER` |
-| 0x84 | 0x69 ShutdownImminent | — | drives `LB` as a fallback |
-| 0x84 | 0x73 CommunicationLost | — | marks the snapshot stale |
-| 0x85 | 0xD1 BatteryPresent | — | absent battery is a fault |
-| 0x85 | 0xDB VoltageNotRegulated | — | informational |
+| 0x84 | 0x69 ShutdownImminent | - | drives `LB` as a fallback |
+| 0x84 | 0x73 CommunicationLost | - | marks the snapshot stale |
+| 0x85 | 0xD1 BatteryPresent | - | absent battery is a fault |
+| 0x85 | 0xDB VoltageNotRegulated | - | informational |
 
 Where `ACPresent` is absent, derive `OL` as "not Discharging" rather than
 reporting `OFF`. A UPS reporting neither yields `OFF`, not a guess.
 
 **Confirmed against live reports.** These IDs were taken from the
 HID Power Device spec assignment and, until M1, only produced a coherent
-bitfield on paper — macOS would not release the device to userspace, so only the
+bitfield on paper. macOS would not release the device to userspace, so only the
 descriptor had been captured.
 
 A real APC Back-UPS RS 1000G has now been read through a full transfer to
 battery and back: `OL` on mains, `OB,DISCHRG` with the plug pulled, `OL,CHRG` on
 restore, with `battery.charge` falling 100→97% and `battery.voltage`
-26.74→25.40 V in between. **`ACPresent`'s polarity is the one that matters** —
+26.74→25.40 V in between. **`ACPresent`'s polarity is the one that matters**:
 it decides `OL` against `OB`, and inverted it reports "on battery" to Home
 Assistant while the mains is fine. It is the right way round. See
 `captures/051d-0002-m1-values-20260919/`.
@@ -267,7 +267,7 @@ Limits of the derived figure, which matter when planning against it:
 derived value is exposed through `/api/status` and MQTT, clearly marked
 estimated, and never presented as a measured NUT variable. Publishing a computed
 figure as `ups.realpower` would be exactly the fabrication that "absent is not
-zero" exists to prevent — a Home Assistant user cannot tell a metered watt from
+zero" exists to prevent: a Home Assistant user cannot tell a metered watt from
 an inferred one, and will make capacity decisions on it.
 
 Home Assistant users who want a watts sensor anyway can build one from
@@ -312,7 +312,7 @@ Read-only. No `INSTCMD`, no `SET`, no shutdown control in Rev A firmware.
 
 Home Assistant issues `LIST UPS` then `LIST VAR` and little else. `upsmon`
 additionally expects `LOGIN` and `GET NUMLOGINS` to answer coherently, so they
-are implemented even though authentication is not enforced — the device is
+are implemented even though authentication is not enforced: the device is
 read-only and lives on a trusted LAN. **If shutdown commands are ever added,
 authentication stops being optional.**
 
@@ -328,10 +328,10 @@ network with no internet route.
 | `/api/scan` | GET | visible APs for the setup form |
 | `/api/wifi` | POST | store credentials, reconnect |
 | `/api/ups/reset` | POST | power-cycle the UPS USB interface |
-| `/api/cmd` | POST | `{cmd, arg}` — run a UPS command, see below |
+| `/api/cmd` | POST | `{cmd, arg}`: run a UPS command, see below |
 | `/api/ota/check` | POST | ask GitHub what the latest release is |
-| `/api/ota/install` | POST | download and write it — only ever from a click |
-| `/api/ota/auto` | POST | `{enabled}` — permit the twelve-hourly check |
+| `/api/ota/install` | POST | download and write it: only ever from a click |
+| `/api/ota/auto` | POST | `{enabled}`: permit the twelve-hourly check |
 | `/api/reboot` | POST | restart the board |
 | `/api/auth/login` | POST | `{user, pass}` → `{token}` |
 | `/api/auth/logout` | POST | forget this browser's token |
@@ -366,7 +366,7 @@ DTR alone holds GPIO0 low through the auto-reset transistor.
 ## Being a NUT server without NUT
 
 NUT's wire protocol is public and line-based, so a client cannot tell the
-difference between this and `upsd` — which matters, because NUT itself could
+difference between this and `upsd`, which matters, because NUT itself could
 not run here. Its driver calls `fork`, `chroot`, `setuid` and `opendir`, links
 libusb, and publishes to `upsd` through a Unix socket under a state directory.
 ESP-IDF has tasks rather than processes, lwIP has no `AF_UNIX`, and the USB
@@ -470,8 +470,8 @@ looks each usage up in the parsed descriptor and sets a bit in
 and the web UI never draws its button. The bench APC reports all four. A UPS
 with none gets a page that says so, and that is the same code path.
 
-**Writes are read-modify-write.** A report can carry several fields — on this
-APC report 21 holds `DelayBeforeShutdown` next to its neighbours — so writing a
+**Writes are read-modify-write.** A report can carry several fields (on this
+APC report 21 holds `DelayBeforeShutdown` next to its neighbours), so writing a
 freshly zeroed buffer would clobber them. Reading first costs one control
 transfer and means a beeper command cannot set a shutdown timer by accident.
 
@@ -521,7 +521,7 @@ a minute, and re-enumerate if neither comes; clear the previous result before a
 test (abort, then 0, as apcupsd does) and refuse a deep test below 100 %.
 
 **`load.off` is not like the others.** It cuts power to everything the UPS
-feeds, and on a finished board that includes this adaptor — it goes dark and
+feeds, and on a finished board that includes this adaptor, it goes dark and
 cannot report what happened. This APC has `DelayBeforeShutdown` and no
 `DelayBeforeStartup`, so there is no matching "on": the outlets stay dead until
 mains returns. The web UI keeps the button disabled until someone types `OFF`.
@@ -538,13 +538,13 @@ APSTA-to-STA switch has to tear down the access point the browser is talking to
 from inside the request that browser is waiting on, then bring up a station and
 get a lease. The reboot does the same work in a known order with no
 half-states. `netmgr_provision` defers it by 1.2 s so the HTTP reply leaves
-first — otherwise the page reports a failure for something that worked.
+first; otherwise the page reports a failure for something that worked.
 
 **The captive-portal DNS answers every question with 192.168.4.1.** That is
 what makes a phone show the setup page by itself: it fetches a known URL after
 joining and displays whatever comes back. Without a resolver on an isolated AP
-the lookup fails and no sheet appears. The reply is assembled by hand — echo
-the question, append one answer record — because that is a dozen lines against
+the lookup fails and no sheet appears. The reply is assembled by hand (echo
+the question, append one answer record) because that is a dozen lines against
 a DNS library for one probe.
 
 The same wildcard route is an ordinary 404 once the device is on a real
@@ -626,14 +626,19 @@ the patterns are verified on Rev A.
 ## Optional OLED
 
 Gated on `CONFIG_UPSA_HAVE_OLED`, default off, and offered only on boards whose
-header takes a standard module as seated (`UPSA_BOARD_OLED_OK`). Rev A's does
-not -- it is wired in reverse -- so on Rev A the display exists only as a bench
-build, `UPSA_REVA_OLED_VCC_FIRST`, for a module labelled VCC, GND, SCL, SDA: its
-power pins match J3 and the display's SDA/SCL are swapped to suit
-(`BOARD_OLED_SDA`/`_SCL` in `board.h`). `release.yml` refuses a release with it
-set. Rev B is to take a standard module and enable the display normally. When disabled the whole component
-is `#if`'d out to no-op stubs, so `main.c` calls it unconditionally with no
-`#ifdef` at the call site and a board without the module pays nothing.
+header takes a standard module as seated (`UPSA_BOARD_OLED_OK`). Plain Rev A's
+does not -- it is wired in reverse -- so plain Rev A firmware never drives a
+display. The `reva-oled` board target is the real, released path for a module
+labelled VCC, GND, SCL, SDA: its power pins match J3, and selecting that board
+in Kconfig pulls in `UPSA_REVA_OLED_VCC_FIRST`, which swaps the display's
+SDA/SCL to suit (`BOARD_OLED_SDA`/`_SCL` in `board.h`) and turns the display on,
+both automatically -- neither is set independently, so the pin swap and the
+board identity that advertises it cannot drift apart. `release.yml` refuses a
+plain Rev A image with the swap set, but builds and ships `reva-oled` as its
+own target, with its own `BOARD_OTA_TARGET` so a plain Rev A board can never
+be offered it. When disabled the whole component is `#if`'d out to no-op
+stubs, so `main.c` calls it unconditionally with no `#ifdef` at the call site
+and a board without the module pays nothing.
 
 When enabled it probes the bus first; an absent or unresponsive panel logs a
 warning and the device carries on serving NUT. The font is a 43-glyph 5x7 subset
@@ -674,14 +679,14 @@ to the other page. Five presses within four seconds also clear Wi-Fi settings.
 
 ## Wi-Fi reliability
 
-`netmgr` reconnects indefinitely with backoff capped at 30s — never
+`netmgr` reconnects indefinitely with backoff capped at 30s, never
 exponential-forever, because a bridge offline for an hour must still rejoin
 within 30s of the AP returning. Radio power save is disabled: a NUT client may
 connect at any moment and the saving is irrelevant on a mains-powered device.
 
 The backoff waits on an `esp_timer` one-shot, not inside the disconnect handler.
 Wi-Fi and IP events are delivered one at a time by a single default event loop
-task, so sleeping in a handler stalls every other event behind it — including
+task, so sleeping in a handler stalls every other event behind it, including
 `GOT_IP` and the mDNS bring-up that hangs off it. The handler arms the timer and
 returns; the timer's own task calls `esp_wifi_connect`. Re-arming an already
 armed timer is harmless, which collapses a burst of disconnect events into one
@@ -728,8 +733,8 @@ E (53492) ota: REFUSED: image is "ups-adaptor-reva", this board runs "ups-adapto
 That is not hypothetical. `v0.02c` shipped a Rev A build under the devkit's
 filename, and a devkit installed it and came up believing it had a load switch
 on GPIO4. A name is a label anyone can get wrong; a descriptor is what the
-image says about itself. It is also what makes a future Rev B safe — an older
-unit cannot take its firmware however the file is named.
+image says about itself. It is also what makes a future board revision safe:
+an older unit cannot take its firmware however the file is named.
 
 A refused tag is **remembered for the rest of the boot** (`OTA_INCOMPATIBLE`,
 `ota_status_t.refused`), so the periodic check stops putting an Install button
@@ -740,7 +745,7 @@ now* clears it, so nobody is ever stuck.
 
 **Rollback is earned, not assumed.** A freshly installed image boots on trial
 and reverts unless it confirms itself. Confirming on Wi-Fi association is
-worthless against the bugs that actually shipped here — a handler table too
+worthless against the bugs that actually shipped here: a handler table too
 small to register and a web server stack too small to answer both let the
 device boot, associate and confirm itself seconds before the first request
 killed it. It now takes five minutes of uptime *and* three served HTTP requests.

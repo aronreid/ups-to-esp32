@@ -20,6 +20,7 @@ publishing is minutes. The cost of skipping one is measured in journeys.
 | `v0.02*` | `ups-adaptor-freenove.bin` was a **Rev A build**: the release job reused the first target's `sdkconfig` | Both assets differed by timestamp, so a byte comparison passed. Only reading the image's own identity catches it. |
 | `v0.02b` | Boots and serves, but **cannot fetch its own updates**: a 512-byte header buffer could not hold GitHub's redirect | The failure is in the update path itself, so the fix cannot be delivered the usual way. |
 | `v0.06` (first tag) | Both images said **`v0.06-rc2`**: tagged on the commit the candidate was already on, and `git describe` picked the rc tag. Pulled back to a prerelease within minutes, before any download | The version gate had never worked: it grepped esptool for the wrong label in a file that no longer existed, read nothing, and treated nothing as a match. |
+| `v0.10` | Shipped notes describing only its last `-rc`'s fix. The login system, the fixed address, a USB crash fix and everything else that had landed since `v0.09` were real and in the build, just not in what anyone read | Nothing checked that a production tag's notes covered the whole range since the last production tag, only that they existed and scanned clean. Caught after publishing; the release was edited in place to add what was missing. |
 
 The third is the worst class: a **one-way door**. It works well enough to look
 fine and quietly removes the ability to repair it remotely.
@@ -28,7 +29,7 @@ fine and quietly removes the ability to repair it remotely.
 
 **1. No production tag without a release candidate that ran on hardware.**
 Tag `vX.Y-rcN` first. The workflow publishes it as a *prerelease*, and
-GitHub's `/releases/latest` — the endpoint every device asks — excludes
+GitHub's `/releases/latest` (the endpoint every device asks) excludes
 prereleases. A candidate is therefore invisible to the fleet by construction.
 Flash it to a bench board, work through the smoke list below, and only then
 tag the production version.
@@ -80,9 +81,8 @@ believe it needs it.
 
 **7. Every target image must exist, and differ from its siblings.** Identical
 binaries mean the board configuration did not apply, so one target has the wrong
-pin map — silent until hardware. Rev A is the only target since the Freenove
-devkit was dropped on 2026-09-25, so this has nothing to compare today; it
-comes back with Rev B.
+pin map: silent until hardware. Rev A is the only target since the Freenove
+devkit was dropped on 2026-09-25, so this has nothing to compare today.
 
 **8. An image must BE the board it is named for.** Every image declares its
 board in its app descriptor's project name -- `ups-adaptor-reva`,
@@ -99,7 +99,8 @@ one's board.
 a `BOARD_OTA_TARGET` and `BOARD_IMAGE_NAME` in `board.h`, a build step in the
 release workflow with its own `-DUPSA_IMAGE_NAME`, and an entry in the identity
 gate. A device only ever accepts firmware naming its own board, so an older
-unit cannot take a Rev B image no matter what is published or how it is named.
+unit cannot take an image built for a different board no matter what is
+published or how it is named.
 
 **9. An image may not exceed 80% of its slot.** It installs to the *other*
 slot, so a near-full image still works today; the gate is about leaving room
@@ -114,13 +115,34 @@ every twelve hours. A protection nobody can see is indistinguishable from a bug,
 and the person who cannot tell the difference is the one who decides whether to
 trust the next update.
 
+**11. A production tag's notes cover everything since the last production
+tag, not just the last candidate.** `tools/release.sh` requires
+[`docs/CHANGELOG.md`](CHANGELOG.md)'s "Unreleased" section to be non-empty,
+prints it alongside the raw commit range since the last production tag as a
+cross check, and asks before it accepts the notes file. `v0.10`'s notes
+described only its final `-rc`'s fix; the login system, the fixed address and
+a USB crash fix had all shipped since `v0.09` too and were simply left out,
+because whoever wrote the notes was looking at the last candidate's diff, not
+the whole interval. A `-rc`'s own notes stay scoped to its own delta: nobody
+reads a prerelease changelog as the full story the way they read a
+production one.
+
+**12. The changelog is written as each change lands, not reconstructed at
+release time.** Rule 11 exists because notes got reconstructed from memory at
+tag time and missed real shipped changes. `docs/CHANGELOG.md`'s "Unreleased"
+section is the fix: a user-facing change adds its own bullet there in the
+same commit that makes the change, so a production release's notes already
+exist by the time anyone tags one, instead of getting rebuilt from a commit
+log under time pressure. When a production tag ships, "Unreleased" is renamed
+to that version and a fresh empty one goes above it.
+
 ## Smoke list for a release candidate
 
 On a board, with a UPS attached, before promoting:
 
 - [ ] Boots once. `tools/serial-check.py` reports one boot and no panics.
 - [ ] Stays up. Ten minutes, no resets, and the status page agrees.
-- [ ] Serves. The page loads and `/api/status` answers repeatedly — the
+- [ ] Serves. The page loads and `/api/status` answers repeatedly: the
       stack-overflow bug needed only one request to show.
 - [ ] Reads the UPS. Values match what the front panel says.
 - [ ] Speaks NUT. `LIST VAR ups` returns readings.
@@ -148,38 +170,6 @@ Internally that is `tools/publish.sh` (the scanned orphan commit) plus
 tag and `main` to `origin`. Running the pieces by hand skips the gates in
 `## Rules` above and the scan in `tools/publish.sh` -- both exist because a
 release has shipped broken before (the table near the top of this file).
-
-**A fix on a private branch never releases from that branch.** `main` carries
-no Rev B content (or anything else not yet public); `rev-b` and every other
-work branch do, and the GitHub push hook (`tools/git-hooks/pre-push`) refuses
-a push to GitHub that is not `main`'s scanned tree regardless. So a fix made on
-`rev-b` that also belongs on shipped (Rev A) boards is moved to `main` first,
-in a *separate worktree* that already has `main` checked out -- `git checkout
-main` fails inside the same worktree as `rev-b` while another worktree has
-`main` out, which is normal, not a problem to work around:
-
-```sh
-# On the branch the fix was made on, e.g. rev-b: commit ONLY the fix, nothing
-# that names the private branch's own work (docs/rev-b.md, board profiles
-# that do not exist on main yet, ...).
-git commit -m "..." -- path/to/the/fix/files
-
-# In the OTHER worktree that already has main checked out:
-git branch -f a-temp-name main
-git checkout a-temp-name
-git cherry-pick <the fix commit>
-git checkout main && git merge --ff-only a-temp-name && git branch -d a-temp-name
-
-# Then the ordinary release, from there:
-. ~/esp/esp-idf/export.sh   # tools/release.sh refuses without it (rule 5 gate)
-tools/release.sh vX.Y-rcN notes.txt --push
-```
-
-`tools/release.sh`'s own step 7 (`public build`) is the check that actually
-matters here: it scans the tree it is about to publish and refuses if
-anything on the forbidden list is in it, so a mistake in the steps above --
-picking up a file that names Rev B, say -- is caught before anything leaves
-this machine, not after.
 
 ## OTA channels
 

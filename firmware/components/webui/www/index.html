@@ -384,7 +384,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;
 <div class="card" id="mkauth" hidden>
   <div class="k">Create a login for this board</div>
   <p class="note">This firmware requires one. Until it exists nobody can change anything or
-    send the UPS commands — from this page or over NUT. Watching the UPS over NUT keeps
+    send the UPS commands, from this page or over NUT. Watching the UPS over NUT keeps
     working without it. Password at least 8 characters.</p>
   <label for="mk-user">Username</label>
   <input id="mk-user" autocomplete="username">
@@ -434,13 +434,13 @@ function explain(u) {
     'Check the USB cable to the UPS. The board keeps looking.'];
   if (s & OVER) return ['bad','warn','Overloaded',
     'The UPS is being asked for more than it can supply. Unplug something.'];
-  if (s & LB) return ['bad','warn','Battery low — shut down now',
+  if (s & LB) return ['bad','warn','Battery low, shut down now',
     'The UPS is about to run out. Anything it powers should be shut down.'];
   if (s & RB) return ['warn','warn','Battery needs replacing',
     'The UPS reports its battery has failed a test. Do not trust the runtime figure.'];
   if (s & OB) {
     const m = u.battery_runtime === null ? null : Math.round(u.battery_runtime / 60);
-    return ['warn','batt','On battery — mains power has failed',
+    return ['warn','batt','On battery: mains power has failed',
       m === null ? 'Running from the battery.' : `About ${m} minute${m===1?'':'s'} of runtime left.`];
   }
   if (s & DISCHRG) {
@@ -707,7 +707,7 @@ function ota(s){
   } else if(o.state===OTA.DOWNLOADING){
     html=loud('#1f4e6b','#173b52',ICO.down,'Downloading update',
       `<p class="note" style="margin:2px 0 0">${o.progress}% of <b>${o.latest}</b>. Leave the
-       board powered — it keeps running the current firmware until this finishes.</p>
+       board powered: it keeps running the current firmware until this finishes.</p>
        <div class="bar"><i style="width:${o.progress}%"></i></div>`);
   } else if(o.state===OTA.INSTALLED){
     html=loud('#1f7a3d','#165c2e',ICO.tick,'Update installed',
@@ -716,19 +716,19 @@ function ota(s){
       `<button class="act" id="fw-reboot">Restart now</button>`);
   } else if(o.state===OTA.INCOMPATIBLE){
     // No install button on purpose. This is not something the owner can retry
-    // their way out of -- the file on GitHub is wrong, and the board has
+    // their way out of: the file on GitHub is wrong, and the board has
     // already checked it byte for byte and declined it.
     html=loud('#8a5a00','#6b4600',ICO.warn,'Update not for this board',
       `<p class="note" style="margin:2px 0 0"><b>${o.latest||'The latest release'}</b> was
        published, but its firmware is not built for this board, so it was refused and
        nothing was written. You are still running <b>${running}</b>${
-       o.error?` — <span style="opacity:.85">${o.error}</span>`:''}.
+       o.error?`: <span style="opacity:.85">${o.error}</span>`:''}.
        A corrected release will be offered here.</p>`,
       `<button class="ghost2" id="fw-check">Check again</button>`);
   } else if(o.pending){
     html=loud('#8a5a00','#6b4600',ICO.warn,'New firmware on trial',
       `<p class="note" style="margin:2px 0 0">Running <b>${running}</b>. It reverts to the
-       previous version unless it stays up long enough to prove itself — no action needed.</p>`);
+       previous version unless it stays up long enough to prove itself, no action needed.</p>`);
   } else {
     const st = o.state===OTA.CHECKING ? 'checking…'
              : o.state===OTA.FAILED   ? (o.error||'last check failed')
@@ -883,7 +883,7 @@ function controls(u){
        <button class="btn" id="lb-set">Set</button></div>`);
     $('lb-set').onclick=()=>cmd('battery.charge.low',parseInt($('lb').value,10));
   }
-  $('caps-note').textContent = u.caps ? '' : 'This UPS exposes no controls over USB — readings only.';
+  $('caps-note').textContent = u.caps ? '' : 'This UPS exposes no controls over USB, readings only.';
 
   if(u.caps & CAP_SHUTDOWN){
     $('danger-card').hidden=false;
@@ -959,7 +959,7 @@ async function poll(){
     $('ico').style.setProperty('--st',colour);
     $('headline').textContent=head;
     $('headline').style.setProperty('--st',colour);
-    $('detail').textContent = u.attached && u.model ? `${u.mfr} ${u.model} — ${detail}` : detail;
+    $('detail').textContent = u.attached && u.model ? `${u.mfr} ${u.model} · ${detail}` : detail;
     $('codes').innerHTML = u.attached
       ? CODES.filter(([b])=>u.status&b).map(([,n])=>`<span class="flag">${n}</span>`).join('')+
         '<span class="flag" style="background:none">NUT status</span>' : '';
@@ -1020,7 +1020,7 @@ async function poll(){
       catch(e){
         const r=document.createRange(); r.selectNodeContents(el.querySelector('.sv'));
         const sel=getSelection(); sel.removeAllRanges(); sel.addRange(r);
-        toast('Selected — press copy');
+        toast('Selected, press copy');
       }
     });
     const cl=nut.clients||0;
@@ -1075,7 +1075,7 @@ async function scan(){
     const r=await (await get('/api/scan')).json();
     $('nets').innerHTML='<option value="">choose a network…</option>'+
       r.nets.map(n=>`<option value="${n.ssid.replace(/"/g,'&quot;')}">${n.ssid} ${n.secure?'🔒':''} ${n.rssi} dBm</option>`).join('');
-  }catch(e){ $('nets').innerHTML='<option value="">scan failed — type it below</option>'; }
+  }catch(e){ $('nets').innerHTML='<option value="">scan failed, type it below</option>'; }
 }
 $('rescan').onclick=scan;
 
@@ -1097,7 +1097,7 @@ function join(w){
   $('wifi-form').hidden = w.join===JOIN.TRYING || w.join===JOIN.OK;
   if(w.join===JOIN.TRYING){
     el.innerHTML=`<b>Joining ${esc(w.ssid)}…</b><p class="note">Up to 25 seconds. Your phone
-      may drop off this setup network for a moment and rejoin — that is expected.</p>`;
+      may drop off this setup network for a moment and rejoin, that is expected.</p>`;
   } else if(w.join===JOIN.OK){
     const url=`http://${w.join_ip}/`;
     el.innerHTML=`<b>Connected to ${esc(w.ssid)}.</b> This board's address is
@@ -1107,11 +1107,11 @@ function join(w){
         and open it. This setup network closes by itself in three minutes.</p>
       <p class="note">Home Assistant usually finds the board on its own: look under
         Settings → Devices &amp; services for a discovered NUT integration.</p>
-      <button class="btn pri" id="join-done">I've saved it — finish setup</button>`;
+      <button class="btn pri" id="join-done">I've saved it, finish setup</button>`;
     $('join-done').onclick=async()=>{
       try{ await api('/api/reboot'); }catch(e){}
       $('join-done').disabled=true;
-      $('join-done').textContent='Finishing — switch back to '+w.ssid;
+      $('join-done').textContent='Finishing, switch back to '+w.ssid;
     };
   } else if(w.join===JOIN.FAILED){
     el.innerHTML=`<b>Could not join ${esc(w.ssid)}:</b> ${esc(w.join_err)}.
@@ -1135,7 +1135,7 @@ async function loadNet(){
   $('addr-sum').textContent=` ${n.current.ip||''} · ${n.static&&!n.fell_back?'fixed':'automatic'}`;
   $('addr-warn').hidden=!n.fell_back;
   if(n.fell_back) $('addr-warn').innerHTML=`<b style="color:var(--bad)">The fixed address ${esc(n.ip)}
-    did not work</b> — the router at ${esc(n.gw)} did not answer from it — so this board is on
+    did not work</b>: the router at ${esc(n.gw)} did not answer from it, so this board is on
     <b>${esc(n.current.ip)}</b> from DHCP until it restarts. Check the numbers below.`;
   if(netLoaded) return;
   netLoaded=true;
@@ -1152,7 +1152,7 @@ $('a-save').onclick=async()=>{
   if(!confirm(`Restart this board onto ${to}?\n\nThis page is on its current address, so you will need to open the new one${cfg.static?` (http://${cfg.ip}/)`:''}.`)) return;
   let r; try{ r=await api('/api/network',cfg); }catch(e){ r={ok:false,error:NOREACH()}; }
   if(!r.ok){ toast(r.error||'failed'); return; }
-  $('sub').textContent=cfg.static?`saved — restarting on http://${cfg.ip}/`:'saved — restarting with an address from your router';
+  $('sub').textContent=cfg.static?`saved, restarting on http://${cfg.ip}/`:'saved, restarting with an address from your router';
   toast('Restarting');
 };
 
@@ -1212,7 +1212,7 @@ $('save').onclick=async()=>{
   if(r.joining){ joinBuilt=''; poll(); return; }
   // Moving an already-connected board: it restarts, and this page is reached
   // over the network it is leaving.
-  $('sub').textContent=`saved — restarting to join "${ssid}"`;
+  $('sub').textContent=`saved, restarting to join "${ssid}"`;
   toast(`Restarting to join ${ssid}`);
 };
 $('reset').onclick=async()=>{
@@ -1233,8 +1233,8 @@ function authUI(a,setup){
   if(key===authBuilt) return;
   authBuilt=key;
   $('auth-sum').textContent = ' change or log out';
-  $('auth-explain').innerHTML = `This page and every change — UPS commands, Wi-Fi, updates,
-       restarts — need this username and password, and so do UPS commands over NUT
+  $('auth-explain').innerHTML = `This page and every change (UPS commands, Wi-Fi, updates,
+       restarts) need this username and password, and so do UPS commands over NUT
        (<code>upscmd -u</code>). Watching the UPS over NUT, and <code>/metrics</code>,
        need none. Forgot it? Type <code>clear-login</code> into its USB-C serial console (115200), or press BOOT five times, which clears Wi-Fi too.`;
   $('au-save').textContent = 'Change login';

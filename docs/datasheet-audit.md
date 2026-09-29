@@ -16,12 +16,12 @@ voltage was not, and no amount of pinout checking would ever have found it.
 | **U4** AP2171W | EN threshold, current limit, FLG | OK |
 | **D1, D2** USBLC6-2SC6 | standoff voltage on a 5 V rail | OK |
 | **Q1, Q2** MMBT3904 | base drive, ratings | OK |
-| **F1** polyfuse | rating, hold vs fault current | OK, 5% margin — see `BOM.md` |
+| **F1** polyfuse | rating, hold vs fault current | OK, 5% margin (see `BOM.md`) |
 | capacitors | voltage rating, DC-bias derating | **Defect.** No ratings specified at all. Fixed |
 
 Two defects, both invisible to DRC, to the netlist, to ERC and to every check
 that existed before. Both would have produced hardware that looked correct and
-behaved badly — random resets blamed on firmware, and an indicator that lit on
+behaved badly: random resets blamed on firmware, and an indicator that lit on
 some boards and not others.
 
 ## The detail
@@ -39,11 +39,11 @@ chosen for other reasons covers this too.
 
 **U2, CH340C at 3.3 V.** The datasheet is explicit: at 3.3 V, `V3` is tied to
 `VCC`, which is what pins 4 and 16 do. Draws 4–12 mA against the 20 mA budgeted.
-At 5 V it would instead need a 100 nF on `V3` — wiring it as we have at 5 V
+At 5 V it would instead need a 100 nF on `V3`; wiring it as we have at 5 V
 would be the mistake, and it is not what we have.
 
 **U4, AP2171W.** `EN` needs 2.0 V to read high and gets 3.3 V. `FLG` is open
-drain, active low, with a 10 kΩ pull-up — matching `board_vbus_fault`. Input
+drain, active low, with a 10 kΩ pull-up: matching `board_vbus_fault`. Input
 range 2.7–5.5 V.
 
 **D1/D2, USBLC6-2SC6.** Reverse standoff 5.25 V, breakdown 6.1 V. 5.25 V is
@@ -68,7 +68,7 @@ checklist asks for 22/33 Ω footprints, unpopulated, close to the chip. That
 guidance is aimed at high-speed USB; this board is full speed only, 12 Mbps,
 where the edges are slow enough not to need tuning. Adding four unpopulated
 0402s to a board at 74% utilisation costs placement and routing for a problem
-that is unlikely to appear. Worth reconsidering if a Rev B has room.
+that is unlikely to appear. Worth reconsidering if a future board has room.
 
 ## What a datasheet cannot tell you
 

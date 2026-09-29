@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Builds both board targets on a version tag and attaches them to the release.
+# Builds every board target on a version tag and attaches them to the release.
 #
 # The asset NAMES are load-bearing: firmware/components/ota/ota.c asks GitHub
 # for the latest release and installs the asset called
-# ups-adaptor-<target>.bin, where target comes from BOARD_OTA_TARGET. The two
-# boards have different pin maps -- a Rev A image on a devkit drives a VBUS
-# enable that is not there, and a devkit image on Rev A never raises VBUS, so
-# the UPS never enumerates. Renaming these silently breaks updates, or worse,
-# installs the wrong one.
+# ups-adaptor-<target>.bin, where target comes from BOARD_OTA_TARGET. Rev A
+# OLED shares Rev A's PCB and pin map but is a separate identity on purpose,
+# so a plain Rev A board is never offered a build that assumes a display is
+# fitted and a board running that build is never silently offered a plain
+# release that leaves its screen dark. Renaming any of these silently breaks
+# updates, or worse, installs the wrong one.
 #
 # Devices follow releases, not branches: publishing one is the only thing that
 # moves them, so a push that was never meant for hardware cannot reach any.
@@ -79,32 +80,64 @@ jobs:
             0xf000  firmware/build/ota_data_initial.bin \
             0x20000 firmware/build/ups-adaptor-reva.bin
 
+      # Rev A OLED: the same PCB and pin map as plain Rev A, built as its own
+      # board identity for a VCC-first display module fitted in J3. Its own
+      # build directory and sdkconfig, for the reason above. This is what
+      # makes it safe to give this build to someone else instead of hand-
+      # flashing every board at a bench: a plain Rev A board can never be
+      # offered it, and it can never be silently downgraded to a plain Rev A
+      # release that would leave its screen dark, because the OTA client
+      # only ever compares an image against its own board identity.
+      - name: build Rev A OLED
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          idf.py -C firmware -B firmware/build-reva-oled \
+                 -DSDKCONFIG="$PWD/firmware/build-reva-oled/sdkconfig" \
+                 -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.reva-oled" \
+                 -DUPSA_IMAGE_NAME=ups-adaptor-reva-oled \
+                 -DPROJECT_VER="${GITHUB_REF_NAME}" build
+          cp firmware/build-reva-oled/ups-adaptor-reva-oled.bin ups-adaptor-reva-oled.bin
+          cp firmware/build-reva-oled/ups-adaptor-reva-oled.elf ups-adaptor-reva-oled.elf
+          python -m esptool --chip esp32s3 merge_bin \
+            -o ups-adaptor-reva-oled-full.bin \
+            --flash_mode dio --flash_size 4MB --flash_freq 80m \
+            0x0     firmware/build-reva-oled/bootloader/bootloader.bin \
+            0x8000  firmware/build-reva-oled/partition_table/partition-table.bin \
+            0xf000  firmware/build-reva-oled/ota_data_initial.bin \
+            0x20000 firmware/build-reva-oled/ups-adaptor-reva-oled.bin
+
       # Gates. Each one exists because its absence shipped something that would
       # have needed a person and a cable to recover. They FAIL the release
       # rather than warn: a warning in a log nobody reads is not a gate.
       - name: gate -- rollback must be compiled in
         shell: bash
         run: |
-          if ! grep -q "^CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y" firmware/sdkconfig; then
-            echo "::error::rollback is NOT enabled in the generated sdkconfig."
-            echo "::error::Without it a bad image cannot revert, and this project"
-            echo "::error::has already shipped two images that boot-looped."
-            exit 1
-          fi
+          for c in firmware/sdkconfig firmware/build-reva-oled/sdkconfig; do
+            if ! grep -q "^CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y" "$c"; then
+              echo "::error::rollback is NOT enabled in $c."
+              echo "::error::Without it a bad image cannot revert, and this project"
+              echo "::error::has already shipped two images that boot-looped."
+              exit 1
+            fi
+          done
           echo "rollback: enabled"
 
       - name: gate -- no bench-only options in a release
         shell: bash
         run: |
-          # UPSA_REVA_OLED_VCC_FIRST drives a display on Rev A, which is safe
-          # only with a VCC-first module. Shipped, it would invite a customer
-          # to plug in a standard module -- which Rev A powers backwards.
-          if grep -q "^CONFIG_UPSA_CRASH_TEST=y" firmware/sdkconfig; then
+          if grep -q "^CONFIG_UPSA_CRASH_TEST=y" firmware/sdkconfig firmware/build-reva-oled/sdkconfig; then
             echo "::error::a release image has the crash-test switch on: it would crash every board"
             exit 1
           fi
+          # UPSA_REVA_OLED_VCC_FIRST drives a display on plain Rev A, which is
+          # safe only with a VCC-first module. Shipped there it would invite a
+          # customer to plug in a standard module -- which Rev A powers
+          # backwards. Deliberately NOT checked against build-reva-oled: that
+          # target exists precisely to carry this set, under its own board
+          # identity, which is what makes it safe.
           if grep -q "^CONFIG_UPSA_REVA_OLED_VCC_FIRST=y" firmware/sdkconfig; then
-            echo "::error::a release image has the bench-only Rev A display option set"
+            echo "::error::a release image has the Rev A OLED display option set outside the reva-oled target"
             exit 1
           fi
           echo "no bench-only options"
@@ -113,7 +146,7 @@ jobs:
         shell: bash
         run: |
           slot=$((0x1F0000))
-          for f in ups-adaptor-reva.bin; do
+          for f in ups-adaptor-reva.bin ups-adaptor-reva-oled.bin; do
             sz=$(stat -c%s "$f")
             pct=$((sz * 100 / slot))
             echo "$f: $sz bytes, ${pct}% of the $slot-byte slot"
@@ -128,18 +161,30 @@ jobs:
       - name: gate -- each image must BE the board it is named for
         shell: bash
         run: |
-          # One board is built today, and this still earns its place: a Rev B
-          # target will be the second, and v0.02c shipped one board's build
-          # under the other's name when there were two. Identity is checked from two independent places -- the
-          # app descriptor's project name, which the OTA client also enforces
-          # on-device, and the BOARD_NAME string the firmware prints.
+          # v0.02c shipped one board's build under the other's name when there
+          # were two, and now there are two again. A plain Rev A board must
+          # never install the OLED image, and a board running the OLED image
+          # must never be silently downgraded to a plain Rev A build that
+          # leaves its screen dark. Identity is checked from two independent
+          # places -- the app descriptor's project name, which the OTA client
+          # also enforces on-device, and the BOARD_NAME string the firmware
+          # prints.
           fail=0
-          for pair in "ups-adaptor-reva.bin:ups-adaptor-reva:UPS to ESP32 Module Rev A"; do
+          for pair in "ups-adaptor-reva.bin:ups-adaptor-reva:UPS to ESP32 Module Rev A" \
+                      "ups-adaptor-reva-oled.bin:ups-adaptor-reva-oled:UPS to ESP32 Module Rev A (OLED)"; do
             f="${pair%%:*}"; rest="${pair#*:}"; want="${rest%%:*}"; board="${rest#*:}"
             name=$(python3 -c "import sys;d=open(sys.argv[1],'rb').read();print(d[0x50:0x70].split(b'\0')[0].decode())" "$f")
             echo "  $f: project_name=$name"
             [ "$name" = "$want" ] || { echo "::error::$f declares '$name', expected '$want'"; fail=1; }
             grep -qa "$board" "$f" || { echo "::error::$f does not contain '$board'"; fail=1; }
+            for other in "UPS to ESP32 Module Rev A" "UPS to ESP32 Module Rev A (OLED)"; do
+              # "Rev A" is a substring of "Rev A (OLED)"'s own correct name, so
+              # skip whenever $other is contained IN $board, not just equal to
+              # it -- otherwise the OLED image would always fail against its
+              # own name.
+              [[ "$board" == *"$other"* ]] && continue
+              ! grep -qa "$other" "$f" || { echo "::error::$f also contains '$other'"; fail=1; }
+            done
           done
           [ "$fail" -eq 0 ] || exit 1
           echo "each image is the board it claims to be"
@@ -163,7 +208,7 @@ jobs:
       - name: check each image's version matches the tag
         shell: bash
         run: |
-          python3 - "${GITHUB_REF_NAME}" ups-adaptor-reva.bin <<'PY'
+          python3 - "${GITHUB_REF_NAME}" ups-adaptor-reva.bin ups-adaptor-reva-oled.bin <<'PY'
           import struct, sys
           tag, bad = sys.argv[1], 0
           for f in sys.argv[2:]:
@@ -233,13 +278,17 @@ jobs:
           restart. If the new image does not come back, the bootloader reverts
           to the previous one by itself.
 
-          **First flash, over USB — use the `-full` image.** It contains the
+          **First flash, over USB: use the `-full` image.** It contains the
           bootloader, partition table, OTA selector and the application, and
           goes to offset 0 with nothing to get wrong:
 
           ```
           esptool.py --chip esp32s3 write_flash 0x0 ups-adaptor-reva-full.bin
           ```
+
+          (`ups-adaptor-reva-oled-full.bin` on a Rev A board with the OLED
+          display fitted; read "OLED module compatibility" in the hardware
+          docs before wiring one.)
 
           A board fresh from the fab has none of those things, so the plain
           application binary is not enough on its own.
@@ -249,9 +298,10 @@ jobs:
           if you are replacing the application on a board that is already
           running.
 
-          `ups-adaptor-reva*` is for the Rev A board. Every image declares its
-          board in its app descriptor, and a device refuses anything that is
-          not its own.
+          `ups-adaptor-reva*` is for the Rev A board, `ups-adaptor-reva-oled*`
+          for a Rev A board with the OLED display fitted. Every image
+          declares its board in its app descriptor, and a device refuses
+          anything that is not its own.
 
           `SHA256SUMS.txt` covers every binary here.
           STATIC
@@ -274,6 +324,9 @@ jobs:
           files: |
             ups-adaptor-reva.bin
             ups-adaptor-reva-full.bin
+            ups-adaptor-reva-oled.bin
+            ups-adaptor-reva-oled-full.bin
             ups-adaptor-reva.elf
+            ups-adaptor-reva-oled.elf
             SHA256SUMS.txt
           body_path: release-notes.md

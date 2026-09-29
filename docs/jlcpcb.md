@@ -45,7 +45,7 @@ footprint with larger shield pads, not a process change.
 **Every part is on the top side, and has to be.** JLC's capability table gives
 Economic PCBA as *"Single sided placement (SMT/Thru-hole)"*; double-sided
 placement exists only under Standard PCBA, whose minimum single board is
-**70 x 70 mm** — this one is 36 x 58 — and whose setup fees are several times
+**70 x 70 mm** (this one is 36 x 58) and whose setup fees are several times
 higher. Rev A's first complete layout had 25 parts on the bottom. It passed DRC,
 the ground check and every JLC *fabrication* limit, and could not have been
 ordered on the service the whole project is costed around. The reasoning at the
@@ -66,7 +66,7 @@ the bottom.
 | Placement sides | **one** | one (top) |
 
 The 0402 passives sit exactly on Economic PCBA's limit. That is supported, not
-marginal — but it does mean there is no room to go smaller without moving to the
+marginal. It does mean there is no room to go smaller without moving to the
 Standard service.
 
 **Through-hole parts are assembled**, contrary to what this project's notes used
@@ -91,7 +91,7 @@ Produces the three uploads and nothing else:
 **All three are committed**, so an order can be placed from any machine, or
 straight from the repository, without KiCad installed. The usual objection to committing
 generated artifacts is that a stale one passes every gate that never looks at
-it — so `pack-fab.sh` records the SHA-256 of the board it plotted from in
+it. So `pack-fab.sh` records the SHA-256 of the board it plotted from in
 `hardware/fab/SOURCE.sha256`, and `tools/test/test_fab.py` fails the harness if
 the board no longer hashes to it. Timestamps would not survive a clone; a hash
 does. The same test checks the zip carries every manufacturing layer and no
@@ -99,10 +99,10 @@ documentation layer.
 
 **Do not upload `hardware/fab/ups-adaptor-cpl.csv`.** That is KiCad's raw
 position export, an intermediate `gen-bom.py` reads, and it carries raw KiCad
-angles — it would fit eight parts the wrong way round. It is gitignored for
+angles: it would fit eight parts the wrong way round. It is gitignored for
 that reason. The file to upload is `hardware/bom/cpl.csv`.
 
-The zip carries **only** manufacturing layers — copper, mask, silkscreen, paste
+The zip carries **only** manufacturing layers: copper, mask, silkscreen, paste
 and edge cuts, plus the two drill files. `kicad-cli pcb export gerbers` with no
 `--layers` also emits Courtyard, Fab, Adhesive, Margin and four `User_*` layers,
 which are documentation; a fab importer either ignores them or offers to treat
@@ -117,7 +117,7 @@ thing a human can see. It is the authority, and it is worth one upload cycle
 before paying for anything.
 
 **Positions must be centroids, not anchors.** `kicad-cli pcb export pos` writes
-each footprint's *anchor* — the origin its library author chose. A machine puts
+each footprint's *anchor* (the origin its library author chose). A machine puts
 the part's *centroid* at the coordinate it is given. Where the two differ, the
 part lands off its own pads by that much:
 
@@ -135,7 +135,7 @@ file came from `kicad-cli` instead.
 [JLCKicadTools](https://github.com/matthewlai/JLCKicadTools) reel-angle table to
 eight parts. The preview showed that table putting **Q2 ninety degrees out**:
 the board's SOT-23 pads sit two-down and one-up, and the model's leads came out
-left and right. The table is community-maintained and undated — it is vendored
+left and right. The table is community-maintained and undated: it is vendored
 here, and it matches upstream byte for byte, so this is not a transcription
 error. It is simply not verifiable by us, and a correction nobody can check is
 not safer than no correction; it is the same gamble with more moving parts.
@@ -156,11 +156,11 @@ The eight that ended up overridden, and the one that did not:
 | D1, D2 SOT-23-6 | **270** | CPL 270 drew 3 leads W and 3 E; CPL 0 drew them N/S |
 | Q1 SOT-23 | **180** | KiCad's 0 is 180 out, as Q2 was at 90 |
 | Q2 SOT-23 | **270** | at KiCad's 90 the model was flipped; the board is 2 S, 1 N |
-| **J1 USB-C** | **0 — no override** | the table's rule is for this *exact* HRO part, not a family, and it still drew the connector upside down at 180 |
+| **J1 USB-C** | **0, no override** | the table's rule is for this *exact* HRO part, not a family, and it still drew the connector upside down at 180 |
 
 J1 is the point of the whole section. That was the best-evidenced entry in the
-vendored table — a rule for one specific part number rather than a package
-family — and it was wrong too. The three-lead SOT-23 is wrong the same way,
+vendored table (a rule for one specific part number rather than a package
+family), and it was wrong too. The three-lead SOT-23 is wrong the same way,
 while SOIC-16, SOT-223 and SOT-23-5/-6 are right, and one `^SOT-23` pattern
 covers all four families with a single number.
 
@@ -183,7 +183,7 @@ Leaving a passive's LCSC code blank is not safe. JLC's cart resolved them like t
 | C1, C3/C6/C9, C8 | nothing | 3 lines "not selected" |
 
 KiCad names the footprint `R_0402_1005Metric`, meaning **imperial 0402 = metric
-1005**. JLC read the 0402 as metric, which is imperial **01005** — 0.4 × 0.2 mm,
+1005**. JLC read the 0402 as metric, which is imperial **01005**: 0.4 × 0.2 mm,
 a quarter the length of the pads, and below Economic PCBA's own 0402 floor. Every
 one came back out of stock and Extended.
 
@@ -195,7 +195,7 @@ size disagrees with its footprint.
 
 ## What this check does NOT cover
 
-- **Rotation** — now corrected automatically, but verify the eight corrected
+- **Rotation**: now corrected automatically, but verify the eight corrected
  parts in the assembly preview. See above.
 - **Basic vs Extended parts.** JLC charges **$3.07 per unique extended part per
  order**. Their site renders this only in a browser.
@@ -206,11 +206,11 @@ size disagrees with its footprint.
 These are KiCad quality warnings, not JLC rule violations, and the board ships
 with them:
 
-- **`silk_overlap`** — silkscreen text crossing another part's outline. Readable,
+- **`silk_overlap`**: silkscreen text crossing another part's outline. Readable,
  just untidy. Shuffling it further on a board this dense makes it worse.
-- **`silk_over_copper`** — silk crossing a solder-mask opening. Fabs clip this
+- **`silk_over_copper`**: silk crossing a solder-mask opening. Fabs clip this
  automatically; it is what the warning is telling you will happen.
-- **`isolated_copper`** — dead pour islands. Island removal is enabled on both
+- **`isolated_copper`**: dead pour islands. Island removal is enabled on both
  zones, so they are dropped at fill time.
-- **`track_dangling`** — a short stub the autorouter sometimes leaves. The net
+- **`track_dangling`**: a short stub the autorouter sometimes leaves. The net
  is fully connected; it is a redundant tail. Not present on the current board.

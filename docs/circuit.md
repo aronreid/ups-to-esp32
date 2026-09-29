@@ -70,13 +70,13 @@ CC1,CC2│ │ │ D+/D-
 
 | Block | Why it is there |
 |---|---|
-| **USB-C + polyfuse** | One connector for power, flashing and console. CC1/CC2 pull-downs are what make a charger supply 5V — not optional. |
-| **AP2114H-3.3** | 3.3V for the module, CH340C, OLED and LEDs. Tab is the output rail; give it ≥100mm² of copper. 450mV dropout, not the AMS1117's 1200mV — on a 5V rail that can legally sag to 4.75V, that is the difference between working and random resets. Order the **H**, not the HA, whose pinout puts VIN on ground. |
-| **CH340C at 3.3V** | USB-to-serial. Running it at 3.3V means its TXD/RXD need no level shifting to the S3. `V3` ties to `VCC` at this voltage — at 5V it would need a cap instead, and getting that backwards kills the part. |
+| **USB-C + polyfuse** | One connector for power, flashing and console. CC1/CC2 pull-downs are what make a charger supply 5V; they are not optional. |
+| **AP2114H-3.3** | 3.3V for the module, CH340C, OLED and LEDs. Tab is the output rail; give it ≥100mm² of copper. 450mV dropout, not the AMS1117's 1200mV; on a 5V rail that can legally sag to 4.75V, that is the difference between working and random resets. Order the **H**, not the HA, whose pinout puts VIN on ground. |
+| **CH340C at 3.3V** | USB-to-serial. Running it at 3.3V means its TXD/RXD need no level shifting to the S3. `V3` ties to `VCC` at this voltage: at 5V it would need a cap instead, and getting that backwards kills the part. |
 | **Q1/Q2 auto-reset** | Lets `esptool` reset and enter bootloader without touching buttons. The cross-coupled emitters mean both transistors stay off when DTR and RTS match, so opening a serial monitor does *not* reset the board. |
-| **AP2171W** | Switched 5V to the UPS. `EN` on IO4 is the reliability feature: firmware power-cycles a wedged UPS instead of someone walking to the closet. Current limit is fixed at 1A — a fault limit, not an operating one. The **7**1 matters: AP2161 is active-low enable and would invert the whole feature. |
+| **AP2171W** | Switched 5V to the UPS. `EN` on IO4 is the reliability feature: firmware power-cycles a wedged UPS instead of someone walking to the closet. Current limit is fixed at 1A: a fault limit, not an operating one. The **7**1 matters: AP2161 is active-low enable and would invert the whole feature. |
 | **Two USBLC6** | ESD on both USB ports, placed on the connector side of each pair. |
-| **USB-A host** | The board supplies VBUS here. **The UPS port sources no power** — this is the single most common reason a build like this never enumerates. |
+| **USB-A host** | The board supplies VBUS here. **The UPS port sources no power**: this is the single most common reason a build like this never enumerates. |
 | **OLED header** | Optional, unpopulated by default. Header and footprint always fitted so a $2 module can be plugged in for debug. |
 | **Two LEDs** | Green status, red fault. Plain LEDs rather than a WS2812, which would be an extended part costing $3.07 per order. |
 
