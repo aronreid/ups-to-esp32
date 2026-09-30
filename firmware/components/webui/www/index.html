@@ -225,6 +225,10 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;
  * these tiles get their own smaller type and are allowed to wrap. */
 #nut-fields .sv{font-size:14.5px;line-height:1.35;overflow-wrap:anywhere}
 #nut-fields{grid-template-columns:repeat(auto-fit,minmax(124px,1fr))}
+#vars-list{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+#vars-list .sk{text-transform:none;letter-spacing:0;font-size:11px}
+#vars-list .sv{font-size:14.5px;line-height:1.35;overflow-wrap:anywhere}
+#vars-sum{font-size:13.5px}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(14px);
   background:var(--fg);color:var(--bg);padding:9px 16px;border-radius:99px;font-size:13px;
   font-weight:600;opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;z-index:9}
@@ -274,6 +278,14 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;
   </div>
 
   <div class="card" id="stats"></div>
+
+  <details class="card" id="vars-card" hidden>
+    <summary><span class="k">More from this UPS</span><span id="vars-sum"> </span></summary>
+    <p class="note" style="margin-top:10px">Everything else this UPS reports, read with the
+      same tables NUT itself uses for this make. Home Assistant and other NUT clients see
+      all of these too.</p>
+    <div class="items" id="vars-list"></div>
+  </details>
 
   <div class="card" id="report-card" hidden></div>
 
@@ -780,6 +792,21 @@ function ota(s){
 // extra stats are off unless the owner turns them on; both say, right here,
 // exactly what leaves the board. Rebuilt only when something changes, so a
 // click is never undone by the next poll.
+// "More from this UPS": /api/vars, fetched when the card is shown and then
+// every 30 s while it is open. The values change slowly; the list, never.
+let varsAt=0;
+async function vars(force){
+  const card=$('vars-card');
+  if(!force && (card.hidden ? Date.now()-varsAt<60000 : (!card.open || Date.now()-varsAt<30000))) return;
+  varsAt=Date.now();
+  let j; try{ j=await (await get('/api/vars')).json(); }catch(e){ return; }
+  const v=j.vars||[];
+  card.hidden=!v.length;
+  $('vars-sum').textContent=v.length?` ${v.length} more values`:'';
+  $('vars-list').innerHTML=v.map(([k,x])=>`<div class="stat"><span class="sk">${esc(k)}</span><span class="sv">${esc(x)}</span></div>`).join('');
+}
+$('vars-card').addEventListener('toggle',()=>{ if($('vars-card').open) vars(true); });
+
 // "Send my UPS info to the developer". Shown whenever a UPS has enumerated,
 // working or not: a UPS that reads but reads wrong needs the same thing.
 function report(f,known){
@@ -1062,6 +1089,7 @@ async function poll(){
     // address does not.
     ota(s);
     fleet(s);
+    vars(false);
     lastS=s;
     const dbgOn=wantDebug||!!(s.fleet&&s.fleet.stats_auto);
     $('dbg-card').hidden=!dbgOn;

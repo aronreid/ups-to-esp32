@@ -221,7 +221,16 @@ typedef struct {
     bool have_user, have_pass;
     char user[AUTH_USER_MAX + 1];
     char pass[AUTH_PASS_MAX + 1];
+    /* Reply buffers, on the heap, one pair per connection. They were on
+     * nut_cli's 5 KB stack (1400 + 1400 bytes in handle_line's frame), and
+     * the NUT-table variables' few extra locals took LIST VAR over the edge:
+     * a stack-end watchpoint build caught "Stack canary watchpoint triggered
+     * (nut_cli)" on the first LIST VAR; a normal build instead corrupted the
+     * heap below the stack and asserted in malloc a moment later. */
+    char *buf;
+    char *all;
 } nut_conn_t;
+#define NUT_BUF 1400
 
 /* INSTCMD and SET VAR go through here. With the optional login off (the
  * default) everything is allowed, as before; with it on, the connection's
@@ -251,7 +260,7 @@ static void handle_line(nut_conn_t *c, char *line)
 
     ups_data_t d;
     ups_hid_get(&d);
-    char buf[1400];
+    char *buf = c->buf;
 
     /* Anything addressed to a UPS name we do not have gets NUT's own error,
      * which clients understand, rather than a silent nothing. */
@@ -259,7 +268,7 @@ static void handle_line(nut_conn_t *c, char *line)
 
     if (!strcmp(a[0], "VER")) {
         const esp_app_desc_t *app = esp_app_get_description();
-        snprintf(buf, sizeof(buf),
+        snprintf(buf, NUT_BUF,
                  "UPS to ESP32 Module %s - NUT compatible - http://networkupstools.org/\n",
                  app->version);
         sendall(sock, buf);
@@ -302,7 +311,7 @@ static void handle_line(nut_conn_t *c, char *line)
         sendall(sock, "OK Goodbye\n");
 
     } else if (!strcmp(a[0], "LIST") && argc >= 2 && !strcmp(a[1], "UPS")) {
-        snprintf(buf, sizeof(buf),
+        snprintf(buf, NUT_BUF,
                  "BEGIN LIST UPS\nUPS %s \"%s %s\"\nEND LIST UPS\n",
                  NUT_UPS_NAME,
                  d.mfr[0] ? d.mfr : "USB", d.model[0] ? d.model : "UPS");
@@ -311,39 +320,52 @@ static void handle_line(nut_conn_t *c, char *line)
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "VAR")) {
         if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return; }
         if (stale(&d)) { sendall(sock, "ERR DATA-STALE\n"); return; }
-        snprintf(buf, sizeof(buf), "BEGIN LIST VAR %s\n", NUT_UPS_NAME);
+        snprintf(buf, NUT_BUF, "BEGIN LIST VAR %s\n", NUT_UPS_NAME);
         sendall(sock, buf);
-        build_vars(&d, buf, sizeof(buf));
+        build_vars(&d, buf, NUT_BUF);
         sendall(sock, buf);
-        snprintf(buf, sizeof(buf), "END LIST VAR %s\n", NUT_UPS_NAME);
+        /* Then everything NUT's own table for this UPS found (ups_vartab.h),
+         * a line at a time so the list costs no stack however long it is.
+         * The fixed set above wins where both have a name. */
+        size_t nv = ups_hid_var_count();
+        for (size_t i = 0; i < nv; i++) {
+            const char *vn;
+            char vv[40], line[128], key[80];
+            if (!ups_hid_var_get(i, &vn, vv, sizeof(vv))) continue;
+            snprintf(key, sizeof(key), "VAR %s %s ", NUT_UPS_NAME, vn);
+            if (strstr(buf, key)) continue;
+            snprintf(line, sizeof(line), "VAR %s %s \"%s\"\n", NUT_UPS_NAME, vn, vv);
+            sendall(sock, line);
+        }
+        snprintf(buf, NUT_BUF, "END LIST VAR %s\n", NUT_UPS_NAME);
         sendall(sock, buf);
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "CMD")) {
         if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return; }
-        snprintf(buf, sizeof(buf), "BEGIN LIST CMD %s\n", NUT_UPS_NAME);
+        snprintf(buf, NUT_BUF, "BEGIN LIST CMD %s\n", NUT_UPS_NAME);
         sendall(sock, buf);
         for (size_t i = 0; i < sizeof(NUT_CMDS) / sizeof(NUT_CMDS[0]); i++) {
             if (!(d.caps & NUT_CMDS[i].cap)) continue;   /* only what it can do */
-            snprintf(buf, sizeof(buf), "CMD %s %s\n", NUT_UPS_NAME, NUT_CMDS[i].name);
+            snprintf(buf, NUT_BUF, "CMD %s %s\n", NUT_UPS_NAME, NUT_CMDS[i].name);
             sendall(sock, buf);
         }
-        snprintf(buf, sizeof(buf), "END LIST CMD %s\n", NUT_UPS_NAME);
+        snprintf(buf, NUT_BUF, "END LIST CMD %s\n", NUT_UPS_NAME);
         sendall(sock, buf);
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "RW")) {
         if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return; }
-        snprintf(buf, sizeof(buf), "BEGIN LIST RW %s\n", NUT_UPS_NAME);
+        snprintf(buf, NUT_BUF, "BEGIN LIST RW %s\n", NUT_UPS_NAME);
         sendall(sock, buf);
         if ((d.caps & UPS_CAP_LOWBATT) && ups_valid(d.lowbatt_limit)) {
-            snprintf(buf, sizeof(buf), "RW %s battery.charge.low \"%.0f\"\n",
+            snprintf(buf, NUT_BUF, "RW %s battery.charge.low \"%.0f\"\n",
                      NUT_UPS_NAME, d.lowbatt_limit);
             sendall(sock, buf);
         }
-        snprintf(buf, sizeof(buf), "END LIST RW %s\n", NUT_UPS_NAME);
+        snprintf(buf, NUT_BUF, "END LIST RW %s\n", NUT_UPS_NAME);
         sendall(sock, buf);
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "CLIENT")) {
-        snprintf(buf, sizeof(buf), "BEGIN LIST CLIENT %s\nEND LIST CLIENT %s\n",
+        snprintf(buf, NUT_BUF, "BEGIN LIST CLIENT %s\nEND LIST CLIENT %s\n",
                  NUT_UPS_NAME, NUT_UPS_NAME);
         sendall(sock, buf);
 
@@ -352,12 +374,21 @@ static void handle_line(nut_conn_t *c, char *line)
         if (stale(&d)) { sendall(sock, "ERR DATA-STALE\n"); return; }
         /* Built from the same function as LIST VAR, so a variable can never
          * appear in one and not the other. */
-        char all[1400];
-        build_vars(&d, all, sizeof(all));
+        char *all = c->all;
+        build_vars(&d, all, NUT_BUF);
         char want[80];
         int wn = snprintf(want, sizeof(want), "VAR %s %s ", NUT_UPS_NAME, a[3]);
         char *hit = strstr(all, want);
-        if (!hit) { sendall(sock, "ERR VAR-NOT-SUPPORTED\n"); return; }
+        if (!hit) {
+            char vv[40];
+            if (ups_hid_var_find(a[3], vv, sizeof(vv))) {
+                snprintf(buf, NUT_BUF, "VAR %s %s \"%s\"\n", NUT_UPS_NAME, a[3], vv);
+                sendall(sock, buf);
+            } else {
+                sendall(sock, "ERR VAR-NOT-SUPPORTED\n");
+            }
+            return;
+        }
         char *end = strchr(hit, '\n');
         size_t len = end ? (size_t)(end - hit + 1) : strlen(hit);
         (void)wn;
@@ -368,20 +399,20 @@ static void handle_line(nut_conn_t *c, char *line)
         for (size_t i = 0; i < sizeof(NUT_DESCS) / sizeof(NUT_DESCS[0]); i++) {
             if (!strcmp(NUT_DESCS[i].name, a[3])) { desc = NUT_DESCS[i].desc; break; }
         }
-        snprintf(buf, sizeof(buf), "DESC %s %s \"%s\"\n", NUT_UPS_NAME, a[3], desc);
+        snprintf(buf, NUT_BUF, "DESC %s %s \"%s\"\n", NUT_UPS_NAME, a[3], desc);
         sendall(sock, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 3 && !strcmp(a[1], "UPSDESC")) {
-        snprintf(buf, sizeof(buf), "UPSDESC %s \"%s %s\"\n", NUT_UPS_NAME,
+        snprintf(buf, NUT_BUF, "UPSDESC %s \"%s %s\"\n", NUT_UPS_NAME,
                  d.mfr[0] ? d.mfr : "USB", d.model[0] ? d.model : "UPS");
         sendall(sock, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 3 && !strcmp(a[1], "NUMLOGINS")) {
-        snprintf(buf, sizeof(buf), "NUMLOGINS %s 1\n", NUT_UPS_NAME);
+        snprintf(buf, NUT_BUF, "NUMLOGINS %s 1\n", NUT_UPS_NAME);
         sendall(sock, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "CMDDESC")) {
-        snprintf(buf, sizeof(buf), "CMDDESC %s %s \"%s\"\n",
+        snprintf(buf, NUT_BUF, "CMDDESC %s %s \"%s\"\n",
                  NUT_UPS_NAME, a[3], a[3]);
         sendall(sock, buf);
 
@@ -428,6 +459,17 @@ static void nut_client_task(void *arg)
     int sock = (int)(intptr_t)arg;
     char line[NUT_LINE_MAX];
     nut_conn_t conn = { .sock = sock };
+    conn.buf = malloc(NUT_BUF);
+    conn.all = malloc(NUT_BUF);
+    if (!conn.buf || !conn.all) {
+        ESP_LOGE(TAG, "no memory for a client; closing it");
+        free(conn.buf);
+        free(conn.all);
+        s_clients--;
+        close(sock);
+        vTaskDelete(NULL);
+        return;
+    }
 
     for (;;) {
         int n = recv(sock, line, sizeof(line) - 1, 0);
@@ -448,9 +490,14 @@ static void nut_client_task(void *arg)
         }
     }
 
+    free(conn.buf);
+    free(conn.all);
     memset(&conn, 0, sizeof(conn));        /* the password was on this stack */
     s_clients--;
-    ESP_LOGI(TAG, "client disconnected (%d left)", (int)s_clients);
+    /* Headroom left on this task's stack at its deepest, in bytes: a real
+     * number to size it by, after it overflowed once. */
+    ESP_LOGI(TAG, "client disconnected (%d left, stack headroom %u)", (int)s_clients,
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
     close(sock);
     vTaskDelete(NULL);
 }

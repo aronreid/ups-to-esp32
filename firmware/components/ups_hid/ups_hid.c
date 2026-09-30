@@ -5,6 +5,8 @@
 #include "status_hold.h"
 #include "report_io.h"
 #include "usb_guard.h"
+#include "ups_vartab.h"
+#include "ups_vars.h"
 #include "board.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -139,6 +141,7 @@ static QueueHandle_t s_cmd_q;
 static QueueHandle_t s_cmd_done;
 static esp_err_t execute_cmd(const cmd_req_t *r);
 static esp_err_t do_recover(void);
+static void bind_vars(uint16_t vid, uint16_t pid);   /* NUT's tables, below */
 
 static void ctrl_cb(usb_transfer_t *xfer)
 {
@@ -725,6 +728,7 @@ static bool enumerate(void)
      * page shows a beeper state of zero for a UPS that answers perfectly. */
     local.caps = discover_caps();
     build_poll_plan();
+    bind_vars(local.vid, local.pid);
 
     local.attached = true;
     local.last_update_us = esp_timer_get_time();
@@ -879,6 +883,161 @@ static int get_feature(uint8_t report_id, uint8_t *out, uint8_t want)
     return report_payload(buf, n, report_id, out, want);
 }
 
+/* ---- NUT's variable tables (ups_vartab.h) ------------------------------
+ *
+ * Everything beyond the handful of values above: a UPS gets the rows of the
+ * NUT subdriver that claims its USB ID, each matched against its own
+ * descriptor by exact path, and every one it actually has is published. They
+ * are read a few reports per poll, round-robin, not all every two seconds:
+ * an APC spreads its values over 40-odd report IDs. Static ones (ratings,
+ * dates, names) are read once. */
+
+#define MAX_VARS            64
+#define MAX_VAR_REPORTS     48
+#define VAR_READS_PER_POLL  4
+
+typedef struct {
+    const ups_vartab_row_t *row;
+    const hid_field_t      *f;
+    bool                    valid;
+    char                    value[32];
+} var_slot_t;
+
+static var_slot_t  s_vars[MAX_VARS];
+static size_t      s_var_count;             /* readers take s_lock */
+static uint8_t     s_var_rid[MAX_VAR_REPORTS];
+static uint8_t     s_var_bytes[MAX_VAR_REPORTS];
+static bool        s_var_static_done[MAX_VAR_REPORTS];
+static size_t      s_var_rcount, s_var_next;
+static const char *s_var_table = "none";
+
+static void vars_clear(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_var_count = 0;
+    xSemaphoreGive(s_lock);
+    s_var_rcount = s_var_next = 0;
+    memset(s_var_static_done, 0, sizeof(s_var_static_done));
+    s_var_table = "none";
+}
+
+static void bind_vars(uint16_t vid, uint16_t pid)
+{
+    vars_clear();
+    int sub = ups_vars_sub_for(vid, pid);
+    size_t n;
+    const uint16_t *list = ups_vartab_list(sub, &n);
+    size_t count = 0;
+    for (size_t i = 0; i < n && count < MAX_VARS; i++) {
+        const ups_vartab_row_t *r = &ups_vartab_rows[list[i]];
+        bool have = false;                  /* the first row a UPS has wins */
+        for (size_t k = 0; k < count && !have; k++) have = !strcmp(s_vars[k].row->name, r->name);
+        if (have) continue;
+        const hid_field_t *f = NULL;
+        for (size_t k = 0; k < s_map.count && !f; k++) {
+            const hid_field_t *c = &s_map.fields[k];
+            if (c->item_type == HID_ITEM_FEATURE && ups_vars_row_matches(&s_map, c, r)) f = c;
+        }
+        if (!f) continue;
+        uint32_t need = ((uint32_t)f->bit_offset + f->bit_size + 7) / 8;
+        if (need > REPORT_BYTES_MAX) continue;
+        size_t j;
+        for (j = 0; j < s_var_rcount && s_var_rid[j] != f->report_id; j++) { }
+        if (j == s_var_rcount) {
+            if (s_var_rcount >= MAX_VAR_REPORTS) continue;
+            s_var_rid[j] = f->report_id;
+            s_var_bytes[j] = 0;
+            s_var_rcount++;
+        }
+        if (need > s_var_bytes[j]) s_var_bytes[j] = (uint8_t)need;
+        s_vars[count].row = r;
+        s_vars[count].f = f;
+        s_vars[count].valid = false;
+        s_vars[count].value[0] = '\0';
+        count++;
+    }
+    s_var_table = sub >= 0 ? ups_vartab_subs[sub].name : "common";
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_var_count = count;
+    xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "%u NUT variables from NUT's %s table, over %u reports",
+             (unsigned)count, s_var_table, (unsigned)s_var_rcount);
+}
+
+/* A few more reports each poll, round-robin. Runs only in ups_task. */
+static void poll_vars(void)
+{
+    int reads = 0;
+    for (size_t tries = 0; reads < VAR_READS_PER_POLL && tries < s_var_rcount; tries++) {
+        size_t i = s_var_next;
+        s_var_next = (s_var_next + 1) % s_var_rcount;
+        if (s_var_static_done[i]) continue;
+        static uint8_t pl[REPORT_BYTES_MAX];
+        int got = get_feature(s_var_rid[i], pl, s_var_bytes[i]);
+        reads++;
+        bool all_static = true;
+        for (size_t k = 0; k < s_var_count; k++) {
+            var_slot_t *sl = &s_vars[k];
+            if (sl->f->report_id != s_var_rid[i]) continue;
+            if (sl->row->poll != VPOLL_STATIC) all_static = false;
+            char buf[sizeof(sl->value)];
+            bool ok = false;
+            if (got > 0 && sl->row->conv == VCONV_STRINGID) {
+                /* A string descriptor index: fetched here, where USB is. */
+                long ix = (long)hid_extract_raw(sl->f, pl, (size_t)got);
+                if (ix > 0 && ix <= 255) { read_string((uint8_t)ix, buf, sizeof(buf)); ok = buf[0]; }
+            } else if (got > 0) {
+                ok = ups_vars_format(sl->row, sl->f, pl, got, buf, sizeof(buf));
+            }
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            sl->valid = ok;
+            if (ok) strlcpy(sl->value, buf, sizeof(sl->value));
+            xSemaphoreGive(s_lock);
+        }
+        if (got > 0 && all_static) s_var_static_done[i] = true;
+    }
+}
+
+size_t ups_hid_var_count(void)
+{
+    if (!s_lock) return 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    size_t n = s_var_count;
+    xSemaphoreGive(s_lock);
+    return n;
+}
+
+bool ups_hid_var_get(size_t i, const char **name, char *value, size_t cap)
+{
+    if (!s_lock) return false;
+    bool ok = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (i < s_var_count && s_vars[i].valid) {
+        *name = s_vars[i].row->name;        /* flash: valid for ever */
+        strlcpy(value, s_vars[i].value, cap);
+        ok = true;
+    }
+    xSemaphoreGive(s_lock);
+    return ok;
+}
+
+bool ups_hid_var_find(const char *name, char *value, size_t cap)
+{
+    if (!s_lock) return false;
+    bool ok = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (size_t i = 0; i < s_var_count && !ok; i++) {
+        if (s_vars[i].valid && !strcmp(s_vars[i].row->name, name)) {
+            strlcpy(value, s_vars[i].value, cap);
+            ok = true;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return ok;
+}
+
+const char *ups_hid_var_table(void) { return s_var_table; }
+
 /* The writable side of the descriptor.
  *
  * Everything here is discovered, never assumed. A UPS with no Test usage gets
@@ -921,7 +1080,14 @@ static void decode_mfr_date(uint32_t raw, char *out, size_t cap)
 static uint32_t discover_caps(void)
 {
     uint32_t caps = 0;
-    s_date_field = pick(HID_PAGE_BATTERY_SYSTEM, 0x85, HID_COLL_NONE);
+    /* The BATTERY's date: ManufacturerDate inside the Battery collection,
+     * which is where NUT's apc-hid.c reads battery.mfr.date. Taking the first
+     * one anywhere picked an APC's PowerSummary date, the UPS's own: the
+     * bench RS 1000G reported its 2013 build date as the battery's (2014),
+     * and "set battery date" wrote over the UPS's date. A UPS with no Battery
+     * collection keeps the one it has, as NUT does for CyberPower. */
+    s_date_field = pick(HID_PAGE_BATTERY_SYSTEM, 0x85, HID_COLL_BATTERY);
+    if (!s_date_field) s_date_field = pick(HID_PAGE_BATTERY_SYSTEM, 0x85, HID_COLL_NONE);
     if (s_date_field) caps |= UPS_CAP_BATTDATE;
     char list[128];
     int o = 0;
@@ -1189,6 +1355,7 @@ static void ups_task(void *arg)
             memset(&s_map, 0, sizeof(s_map));
             s_poll_count = 0;
             s_date_field = NULL;
+            vars_clear();                   /* slots point into s_map */
         }
 
         if (s_dev_pending && !s_dev) {
@@ -1206,6 +1373,7 @@ static void ups_task(void *arg)
         next_poll_us = now + (int64_t)POLL_INTERVAL_MS * 1000;
 
         bool ok = false;
+        bool do_vars = false;       /* a good poll: read some table variables too */
         /* An EMPTY PORT is not a failing UPS, and the difference decides
          * whether the recovery machinery below runs at all.
          *
@@ -1259,6 +1427,7 @@ static void ups_task(void *arg)
             }
             s_data = fresh;
             log_readings(&fresh);
+            do_vars = true;
         } else {
             s_data.poll_failures++;
             if (s_data.poll_failures >= FAILURES_BEFORE_RESET) {
@@ -1273,6 +1442,7 @@ static void ups_task(void *arg)
         }
         uint32_t failures = s_data.poll_failures;
         xSemaphoreGive(s_lock);
+        if (do_vars) poll_vars();           /* takes s_lock itself */
 
         if (ok || !pollable) {
             /* A good poll, or nothing to poll: either way the next UPS to
@@ -1323,6 +1493,9 @@ esp_err_t ups_hid_start(void)
     s_lock = xSemaphoreCreateMutex();
     if (!s_lock) return ESP_ERR_NO_MEM;
     memset(&s_map, 0, sizeof(s_map));
+    /* Vendor-page usages NUT's tables read: kept by the parser, the rest of
+     * a vendor page dropped. */
+    hid_parser_keep_vendor(ups_vartab_vendor_usages, ups_vartab_vendor_usage_count);
 
     s_ctrl_done = xSemaphoreCreateBinary();
     if (!s_ctrl_done) return ESP_ERR_NO_MEM;
@@ -1593,6 +1766,7 @@ static esp_err_t do_recover(void)
     memset(&s_map, 0, sizeof(s_map));
     s_poll_count = 0;
     s_date_field = NULL;
+    vars_clear();                           /* slots point into s_map */
 
     return err;
 }

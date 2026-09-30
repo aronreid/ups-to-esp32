@@ -937,6 +937,38 @@ static esp_err_t post_network(httpd_req_t *req)
 
 /* Everything about the board itself, for the page's Debug card: what a test
  * board sends the fleet (fleet_diag) plus what only makes sense locally. */
+/* Every NUT variable NUT's own table found on this UPS (ups_vartab.h), with
+ * its current value: what a NUT client sees beyond the page's own cards.
+ * {"table":"apc","vars":[["battery.type","PbAc"],...]}. */
+static esp_err_t get_vars(httpd_req_t *req)
+{
+    if (!may_read(req)) return ESP_OK;
+    cJSON *root = cJSON_CreateObject();
+    cJSON *arr = root ? cJSON_AddArrayToObject(root, "vars") : NULL;
+    char *out = NULL;
+    if (arr) {
+        cJSON_AddStringToObject(root, "table", ups_hid_var_table());
+        size_t n = ups_hid_var_count();
+        for (size_t i = 0; i < n; i++) {
+            const char *name;
+            char v[40];
+            if (!ups_hid_var_get(i, &name, v, sizeof(v))) continue;
+            cJSON *pair = cJSON_CreateArray();
+            if (!pair) break;
+            cJSON_AddItemToArray(pair, cJSON_CreateString(name));
+            cJSON_AddItemToArray(pair, cJSON_CreateString(v));
+            cJSON_AddItemToArray(arr, pair);
+        }
+        out = cJSON_PrintUnformatted(root);
+    }
+    cJSON_Delete(root);
+    httpd_resp_set_type(req, "application/json");
+    if (!out) return httpd_resp_send(req, "{\"table\":\"\",\"vars\":[]}", HTTPD_RESP_USE_STRLEN);
+    esp_err_t err = httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+    cJSON_free(out);
+    return err;
+}
+
 static esp_err_t get_debug(httpd_req_t *req)
 {
     if (!may_read(req)) return ESP_OK;
@@ -1031,7 +1063,7 @@ static esp_err_t post_reboot(httpd_req_t *req)
 
 /* One place that knows how many routes there are, used both to size the
  * server's handler table and to walk it. */
-#define ROUTE_COUNT 22
+#define ROUTE_COUNT 23
 
 esp_err_t webui_start(void)
 {
@@ -1083,6 +1115,7 @@ esp_err_t webui_start(void)
         { .uri = "/api/network",     .method = HTTP_GET,  .handler = get_network },
         { .uri = "/api/network",     .method = HTTP_POST, .handler = post_network },
         { .uri = "/api/debug",       .method = HTTP_GET,  .handler = get_debug },
+        { .uri = "/api/vars",        .method = HTTP_GET,  .handler = get_vars },
         { .uri = "/api/reboot",      .method = HTTP_POST, .handler = post_reboot },
         { .uri = "/api/auth/login",  .method = HTTP_POST, .handler = post_auth_login },
         { .uri = "/api/auth/logout", .method = HTTP_POST, .handler = post_auth_logout },

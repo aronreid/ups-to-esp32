@@ -18,6 +18,26 @@ already treats prereleases.
 
 ## Unreleased
 
+- Many more readings from your UPS, over NUT and on the page ("More from
+  this UPS"). The board now uses the same per-make tables NUT itself uses, and
+  publishes everything your UPS actually reports: nominal voltages and power,
+  battery type and dates, low-battery and runtime warnings, transfer
+  thresholds, timers, and on Eaton units efficiency, energy saving and outlet
+  status. An APC Back-UPS now gives 27 variables to a NUT client, up from 21.
+  Checked against 2,952 values NUT itself decoded from 48 real UPSes: every one
+  matches.
+- Fixed: on APC UPSes, battery.mfr.date showed the UPS's own manufacture date,
+  not the battery's, and "set battery date" wrote over the UPS's date.
+- Fixed: 32-bit timers that mean "no countdown" (-1) showed as 4294967295 on
+  some Eaton, APC Smart-UPS and PowerWalker units.
+- Values no working UPS reports (a 41216 V output, a 120% charge) are dropped
+  rather than published.
+- The Liebert GXT5 now reports runtime and on-mains/on-battery status. Its
+  USB description switches usage tables mid-way, and the board read a status
+  flag as the UPS's power rating. The board now follows the same rule as NUT.
+
+## v0.14.1 -- 2026-09-30
+
 - Fixed: on CyberPower UPSes, "turn the load off" with a delay waited 60 times
   too long. The page's default of 60 seconds meant an hour. These UPSes count
   the delay in minutes, and the board now converts it, rounding up so the

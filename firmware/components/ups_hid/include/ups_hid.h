@@ -61,6 +61,14 @@ size_t ups_hid_report_descriptor(const uint8_t **out);
  * (usb_guard.h): 0 normal, 1 enumerated but not polled, 2 USB off. */
 int ups_hid_guard_level(void);
 
+/* NUT variables from NUT's per-vendor tables (ups_vartab.h), beyond the fixed
+ * set in ups_data_t. Count includes ones not read yet; _get() returns false
+ * for those. `name` points at flash and stays valid. */
+size_t      ups_hid_var_count(void);
+bool        ups_hid_var_get(size_t i, const char **name, char *value, size_t cap);
+bool        ups_hid_var_find(const char *name, char *value, size_t cap);
+const char *ups_hid_var_table(void);   /* which NUT subdriver's table, or "common" */
+
 /* UPS_CMD_BATTERY_DATE takes the HID packed form: bits 0-4 day, 5-8 month,
  * 9-15 year since 1980. ESP_OK means the UPS ACKed the transfer, NOT that it
  * kept the value -- read battery_mfr_date back to find out. */

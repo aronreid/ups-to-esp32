@@ -7,6 +7,26 @@
 
 static const char *TAG = "hid_parse";
 
+static const uint32_t *s_vendor_keep;
+static size_t          s_vendor_keep_n;
+
+void hid_parser_keep_vendor(const uint32_t *sorted, size_t count)
+{
+    s_vendor_keep = sorted;
+    s_vendor_keep_n = count;
+}
+
+static bool vendor_kept(uint32_t u)
+{
+    size_t lo = 0, hi = s_vendor_keep_n;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (s_vendor_keep[mid] == u) return true;
+        if (s_vendor_keep[mid] < u) lo = mid + 1; else hi = mid;
+    }
+    return false;
+}
+
 /* ---- Unit decoding ---------------------------------------------------- */
 
 int hid_unit_decimal_offset(uint32_t unit)
@@ -62,16 +82,20 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
     int32_t  phys_min = 0, phys_max = 0;
     bool     have_phys_min = false, have_phys_max = false;
 
-    uint16_t usages[32];
+    /* page << 16 | usage. A 2-byte Usage takes the Usage Page in force when
+     * it is declared; a 4-byte one carries its own page. As NUT. */
+    uint32_t usages[32];
     size_t   usage_count = 0;
     int32_t  usage_min = -1, usage_max = -1;
 
-    /* Collection stack. A Collection main item takes its identity from the
-     * usage declared immediately before it. Depth 16 is far beyond anything a
-     * UPS descriptor uses; deeper nesting is clamped rather than overflowing. */
-    uint16_t coll_stack[16];
-    uint16_t coll_page[16];
+    /* Collection stack, as path nodes. A Collection takes its identity from
+     * the FIRST usage declared before it (NUT's UsageTab[0]); an indexed one
+     * pushes a second node, HID_PATH_INDEX | n. Deeper than
+     * HID_PATH_MAX_DEPTH is clamped rather than overflowing. */
+    uint32_t coll_node[HID_PATH_MAX_DEPTH];
+    bool     coll_indexed[HID_PATH_MAX_DEPTH];  /* the node above is an index */
     size_t   coll_depth = 0;
+    size_t   dropped_paths = 0;
 
     size_t truncated = 0;
 
@@ -117,23 +141,34 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
             }
         } else if (type == 2) {                 /* Local */
             switch (tag) {
-            case 0x0: if (usage_count < 32) usages[usage_count++] = (uint16_t)data; break;
+            case 0x0:
+                if (usage_count < 32) {
+                    usages[usage_count++] = (size == 4) ? data
+                                          : ((uint32_t)usage_page << 16) | (data & 0xFFFF);
+                }
+                break;
             case 0x1: usage_min = (int32_t)data; break;
             case 0x2: usage_max = (int32_t)data; break;
             default: break;
             }
         } else if (type == 0) {                 /* Main */
             if (tag == 0x0A) {                  /* Collection */
-                if (coll_depth < 16) {
-                    coll_stack[coll_depth] = usage_count ? usages[usage_count - 1] : 0;
-                    coll_page[coll_depth] = usage_page;
+                if (coll_depth < HID_PATH_MAX_DEPTH) {
+                    coll_node[coll_depth] = usage_count ? usages[0] : 0;
+                    coll_indexed[coll_depth] = false;
                     coll_depth++;
+                    if (data >= 0x80 && coll_depth < HID_PATH_MAX_DEPTH) {
+                        coll_node[coll_depth] = HID_PATH_INDEX | (data & 0x7F);
+                        coll_indexed[coll_depth] = true;
+                        coll_depth++;
+                    }
                 }
                 usage_count = 0;
                 usage_min = usage_max = -1;
                 continue;
             }
             if (tag == 0x0C) {                  /* End Collection */
+                if (coll_depth && coll_indexed[coll_depth - 1]) coll_depth--;
                 if (coll_depth) coll_depth--;
                 usage_count = 0;
                 usage_min = usage_max = -1;
@@ -149,8 +184,8 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                  * so they are skipped. */
                 uint16_t enclosing = HID_COLL_NONE;
                 for (size_t d = coll_depth; d-- > 0; ) {
-                    if (coll_page[d] != HID_PAGE_POWER_DEVICE) continue;
-                    uint16_t c = coll_stack[d];
+                    if ((coll_node[d] >> 16) != HID_PAGE_POWER_DEVICE) continue;
+                    uint16_t c = (uint16_t)coll_node[d];
                     if (c == HID_COLL_BATTERY_SYSTEM || c == HID_COLL_BATTERY ||
                         c == HID_COLL_CHARGER || c == HID_COLL_POWER_CONVERTER ||
                         c == HID_COLL_OUTLET_SYSTEM || c == HID_COLL_INPUT ||
@@ -167,8 +202,27 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                  * 500-2000 descriptor bytes and no status at all. NUT's parser
                  * keeps them too. Padding is a Constant item with NO usage,
                  * and the u >= 0 test below already skips that. */
-                bool relevant = (usage_page == HID_PAGE_POWER_DEVICE ||
-                                 usage_page == HID_PAGE_BATTERY_SYSTEM);
+                /* This item's path: an existing entry, or a new one. */
+                uint8_t path_ix = 0;
+                {
+                    size_t p;
+                    for (p = 0; p < out->path_count; p++) {
+                        const hid_path_t *hp = &out->paths[p];
+                        if (hp->depth == coll_depth &&
+                            !memcmp(hp->node, coll_node, coll_depth * sizeof(uint32_t))) break;
+                    }
+                    if (p == out->path_count) {
+                        if (out->path_count < HID_MAX_PATHS) {
+                            out->paths[p].depth = (uint8_t)coll_depth;
+                            memcpy(out->paths[p].node, coll_node, coll_depth * sizeof(uint32_t));
+                            out->path_count++;
+                        } else {
+                            p = 0;          /* counted and reported below */
+                            dropped_paths++;
+                        }
+                    }
+                    path_ix = (uint8_t)p;
+                }
                 int shift = unit_exponent - hid_unit_decimal_offset(unit);
                 /* As NUT's libhid.c logical_to_physical(): a physical range
                  * applies only if both ends are declared, not both zero, and
@@ -185,21 +239,26 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                 for (uint16_t n = 0; n < report_count; n++) {
                     /* Usage for this instance: explicit list first, then a
                      * Usage Minimum/Maximum range, else repeat the last one. */
-                    int32_t u = -1;
+                    int64_t u = -1;           /* page << 16 | usage */
                     if (n < usage_count) {
                         u = usages[n];
                     } else if (usage_min >= 0 && usage_max >= usage_min) {
                         int32_t ranged = usage_min + (int32_t)n - (int32_t)usage_count;
-                        if (ranged <= usage_max) u = ranged;
+                        if (ranged <= usage_max) u = ((uint32_t)usage_page << 16) | (uint32_t)ranged;
                     } else if (usage_count) {
                         u = usages[usage_count - 1];
                     }
+                    uint16_t upage = (uint16_t)((uint64_t)u >> 16);
+                    bool relevant = (upage == HID_PAGE_POWER_DEVICE ||
+                                     upage == HID_PAGE_BATTERY_SYSTEM ||
+                                     (upage >= 0xFF00 && u >= 0 && vendor_kept((uint32_t)u)));
 
                     if (relevant && u >= 0) {
                         if (out->count < HID_MAX_FIELDS) {
                             hid_field_t *f = &out->fields[out->count++];
-                            f->usage_page    = usage_page;
+                            f->usage_page    = upage;
                             f->usage         = (uint16_t)u;
+                            f->path          = path_ix;
                             f->collection    = enclosing;
                             f->report_id     = report_id;
                             f->item_type     = itype;
@@ -226,6 +285,10 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
         }
     }
 
+    if (dropped_paths) {
+        ESP_LOGE(TAG, "more than %d distinct collection paths; %u fields share "
+                      "path 0 -- raise HID_MAX_PATHS", HID_MAX_PATHS, (unsigned)dropped_paths);
+    }
     if (truncated) {
         ESP_LOGE(TAG, "descriptor has more fields than HID_MAX_FIELDS (%d); "
                       "dropped %u -- raise the limit",
@@ -296,6 +359,11 @@ float hid_extract(const hid_field_t *f, const uint8_t *report, size_t len)
     float v;
     if (f->is_signed && f->bit_size < 32 && (raw & (1u << (f->bit_size - 1)))) {
         v = (float)(int32_t)(raw | (0xFFFFFFFFu << f->bit_size));
+    } else if (f->is_signed && f->bit_size == 32) {
+        /* A 32-bit signed field needs no extension, just the cast. Missing
+         * it turned Eaton's, APC Smart-UPS's and PowerWalker's delay of -1
+         * ("no countdown") into 4294967295 s (NUT's logs: -1). */
+        v = (float)(int32_t)raw;
     } else {
         v = (float)raw;
     }
@@ -319,6 +387,18 @@ bool hid_to_raw(const hid_field_t *f, double physical, bool round_up, uint32_t *
     if (x > hi) return false;
     *raw = (uint32_t)x;
     return true;
+}
+
+uint32_t hid_extract_raw(const hid_field_t *f, const uint8_t *report, size_t len)
+{
+    if (!f || !f->found || f->bit_size == 0 || f->bit_size > 32) return 0;
+    uint32_t raw = 0;
+    for (uint16_t b = 0; b < f->bit_size; b++) {
+        uint16_t bit = f->bit_offset + b;
+        if (bit / 8 >= len) break;
+        if (report[bit / 8] & (1u << (bit % 8))) raw |= 1u << b;
+    }
+    return raw;
 }
 
 /* ---- Profiles --------------------------------------------------------- */

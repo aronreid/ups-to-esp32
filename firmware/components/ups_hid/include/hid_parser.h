@@ -66,7 +66,24 @@ typedef struct {
     float           phys_offset;
     bool            is_signed;
     bool            found;
+    /* The full collection path above this field, as NUT writes it:
+     * map->paths[path]. NUT's variable tables name fields by path
+     * ("UPS.PowerConverter.Input.Voltage"), and `collection` alone cannot
+     * tell Input from PowerConverter.Input, or an Eaton's Input.[1] (the
+     * utility) from Input.[2] (the bypass). */
+    uint8_t         path;
 } hid_field_t;
+
+/* A collection path: page << 16 | usage per level, outermost first. An
+ * indexed collection (data byte >= 0x80, as Eaton uses) adds a node
+ * HID_PATH_INDEX | n after its own, exactly as NUT's hidparser.c does. */
+#define HID_PATH_MAX_DEPTH 10
+#define HID_PATH_INDEX     0x00FF0000u
+typedef struct {
+    uint8_t  depth;
+    uint32_t node[HID_PATH_MAX_DEPTH];
+} hid_path_t;
+#define HID_MAX_PATHS 64
 
 /* A real APC Back-UPS RS 1000G yields 86 power/battery fields across 44 report
  * IDs, so 48 silently truncated. A PowerCOM (0d9f:0004) yields 189 once
@@ -77,6 +94,8 @@ typedef struct {
 typedef struct {
     hid_field_t fields[HID_MAX_FIELDS];
     size_t      count;
+    hid_path_t  paths[HID_MAX_PATHS];   /* distinct paths, shared by fields */
+    size_t      path_count;
 } hid_report_map_t;
 
 /* Walk a raw report descriptor and record every Power Device / Battery System
@@ -91,7 +110,19 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
  * a CyberPower counts its shutdown delay in whole minutes, and rounding 20 s
  * DOWN would be 0, which is "now". Never sooner than asked. Returns false if
  * the result is negative or does not fit the field. */
+/* The field's bits as an unsigned integer: no sign, range or exponent. For
+ * things that are not quantities, a string descriptor index above all: an
+ * APC's iManufacturer (3) inherits a stale unit exponent and would scale to
+ * 0.03, which NUT then also truncates to index 0 and loses. */
+uint32_t hid_extract_raw(const hid_field_t *f, const uint8_t *report, size_t len);
+
 bool hid_to_raw(const hid_field_t *f, double physical, bool round_up, uint32_t *raw);
+
+/* Vendor-page usages (page << 16 | usage, sorted) worth keeping. Fields on
+ * pages 0x84/0x85 are always kept; a field on a vendor page (>= 0xFF00) only
+ * if its usage is in this list. NULL (the default): no vendor fields. An
+ * Eaton carries 350+ vendor fields, and a table reads a few dozen. */
+void hid_parser_keep_vendor(const uint32_t *sorted, size_t count);
 
 const hid_field_t *hid_find(const hid_report_map_t *map,
                             uint16_t usage_page, uint16_t usage);
