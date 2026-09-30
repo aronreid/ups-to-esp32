@@ -439,6 +439,11 @@ function icon(name, colour) {
 // Worst news first: a low battery matters more than which source feeds the load.
 function explain(u) {
   const s = u.status;
+  // usb_guard.h: this UPS crashed the board repeatedly, so it is left alone.
+  if (u.guard===2) return ['bad','warn','USB turned off: the UPS kept crashing this board',
+    'After five restarts in a row caused by the UPS, the board stopped using USB so it stays online and can be updated. Nothing is being monitored. Press Try again, or restart the board, to retry.'];
+  if (u.guard===1) return ['bad','warn','Not reading this UPS: it kept crashing the board',
+    'After three restarts in a row caused by the UPS, the board still identifies it but no longer reads it, so it stays online and can be updated. Please send its info to the developer below. Press Try again, or restart the board, to retry.'];
   if (!u.attached) return ['bad','off','No UPS detected',
     'Check the USB cable to the UPS. The board keeps looking.'];
   if (s & OVER) return ['bad','warn','Overloaded',
@@ -1011,9 +1016,16 @@ async function poll(){
     $('headline').textContent=head;
     $('headline').style.setProperty('--st',colour);
     $('detail').textContent = u.attached && u.model ? `${u.mfr} ${u.model} · ${detail}` : detail;
-    $('codes').innerHTML = u.attached
+    $('codes').innerHTML = u.guard
+      ? '<button class="btn" id="guard-retry">Try again</button>'
+      : u.attached
       ? CODES.filter(([b])=>u.status&b).map(([,n])=>`<span class="flag">${n}</span>`).join('')+
         '<span class="flag" style="background:none">NUT status</span>' : '';
+    if(u.guard) $('guard-retry').onclick=async()=>{
+      // A clean restart clears the guard (usb_guard.h) and tries the UPS again.
+      const r=await api('/api/reboot',{});
+      toast(r.ok?'Restarting, trying the UPS again':(r.error||'failed'));
+    };
 
     // Hero: runtime is the number that matters during an outage; charge otherwise.
     const onbatt = u.attached && (u.status & (OB|DISCHRG));

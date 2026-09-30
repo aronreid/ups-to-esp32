@@ -18,6 +18,22 @@ already treats prereleases.
 
 ## Unreleased
 
+- A UPS that keeps crashing the board can no longer knock it off the network.
+  After three restarts in a row caused by the UPS, the board still identifies
+  it but stops reading it; after five, it turns USB off. Either way it stays
+  online, can be updated, and says so on its page, with a Try again button.
+- When the board has no UPS readings (none attached, not read yet, or one it
+  cannot read), NUT now answers "data stale", as a real NUT driver does,
+  instead of reporting the UPS as OFF. Some NUT clients treat a UPS that stays
+  OFF as critical and could shut a computer down.
+- UPSes whose USB descriptor uses no report IDs can now be read. Before, the
+  board rejected almost every reply from them and waited for a status forever.
+- Values that sit past the 32nd byte of a report are now read, up to 63.
+- A UPS the board has nothing to read from is no longer power-cycled over and
+  over as if it had stopped answering.
+
+## v0.12 -- 2026-09-30
+
 - Fixed: some UPSes, including the APC Back-UPS BE600M1, made the board
   restart every couple of seconds and drop off the network as soon as they
   were plugged in. They answer a request with more data than was asked for,

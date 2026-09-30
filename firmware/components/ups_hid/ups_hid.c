@@ -3,6 +3,8 @@
 #include "hid_parser.h"
 #include "tripplite_legacy.h"
 #include "status_hold.h"
+#include "report_io.h"
+#include "usb_guard.h"
 #include "board.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -10,6 +12,8 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
+#include "esp_attr.h"
+#include "esp_system.h"
 #include "usb/usb_host.h"
 #include "usb/usb_helpers.h"
 #include "mbedtls/sha256.h"
@@ -17,6 +21,11 @@
 #include <string.h>
 
 static const char *TAG = "ups_hid";
+
+/* See usb_guard.h. RTC_NOINIT: survives the panic restart it exists to count. */
+static RTC_NOINIT_ATTR usb_guard_state_t s_guard;
+static usb_guard_level_t s_guard_level;
+static int64_t s_live_until_us;
 
 #define POLL_INTERVAL_MS      2000
 #define FAILURES_BEFORE_RESET 5     /* ~10s of silence before a VBUS cycle */
@@ -305,6 +314,9 @@ static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
     case USB_HOST_CLIENT_EVENT_NEW_DEV:
         s_dev_addr = msg->new_dev.address;
         s_dev_pending = true;
+        /* A crash from here until USB_GUARD_LIVE_US passes is charged to it. */
+        s_guard.live = 1;
+        s_live_until_us = esp_timer_get_time() + USB_GUARD_LIVE_US;
         ESP_LOGI(TAG, "USB device attached at address %u", s_dev_addr);
         break;
     case USB_HOST_CLIENT_EVENT_DEV_GONE:
@@ -781,14 +793,23 @@ static const status_bind_t s_flags[] = {
 /* Nine reports carry the readings on the bench APC, and the four controls
  * add up to four more. */
 #define MAX_POLL_REPORTS 16
+/* Payload bytes one feature read carries: a 64-byte packet less the ID. */
+#define REPORT_BYTES_MAX 63
 static uint8_t s_poll_rid[MAX_POLL_REPORTS];
-static uint8_t s_poll_bytes[MAX_POLL_REPORTS];
+static uint8_t s_poll_bytes[MAX_POLL_REPORTS];      /* <= REPORT_BYTES_MAX */
 static size_t  s_poll_count;
 
 static void note_report(const hid_field_t *f)
 {
     if (!f || f->item_type != HID_ITEM_FEATURE) return;
-    uint16_t need = (uint16_t)((f->bit_offset + f->bit_size + 7) / 8);
+    uint32_t need = ((uint32_t)f->bit_offset + f->bit_size + 7) / 8;
+    /* A field past the end of what one read carries is not read at all,
+     * rather than wrapping this byte count and reading the wrong bytes. */
+    if (need > REPORT_BYTES_MAX) {
+        ESP_LOGW(TAG, "report %u: a field ends at byte %u, past the %d read; skipped",
+                 f->report_id, (unsigned)need, REPORT_BYTES_MAX);
+        return;
+    }
     for (size_t i = 0; i < s_poll_count; i++) {
         if (s_poll_rid[i] == f->report_id) {
             if (need > s_poll_bytes[i]) s_poll_bytes[i] = (uint8_t)need;
@@ -845,23 +866,17 @@ static void build_poll_plan(void)
  * which is the form hid_extract expects. */
 static int get_feature(uint8_t report_id, uint8_t *out, uint8_t want)
 {
-    uint8_t buf[64];
-    uint16_t len = (uint16_t)want + 1;          /* +1 for the leading report ID */
-    if (len > sizeof(buf)) len = sizeof(buf);
+    uint8_t buf[REPORT_BYTES_MAX + 1];
+    int len = report_wire_len(report_id, want);
+    if (len > (int)sizeof(buf)) len = sizeof(buf);
 
     int n = ctrl_in(0xA1, REQ_GET_REPORT,
                     (uint16_t)((REPORT_TYPE_FEATURE << 8) | report_id),
-                    s_hid_iface, len, buf);
-    if (n <= 1) return -1;
-
-    /* The device echoes the report ID as byte 0 when report IDs are in use.
-     * Everything the descriptor said about bit offsets is relative to what
-     * follows it. */
-    if (buf[0] != report_id) return -1;
-    int payload = n - 1;
-    if (payload > want) payload = want;
-    memcpy(out, buf + 1, payload);
-    return payload;
+                    s_hid_iface, (uint16_t)len, buf);
+    if (n <= 0) return -1;
+    /* With Report IDs the device echoes the ID as byte 0 and bit offsets
+     * start after it; without them there is no prefix. See report_io.h. */
+    return report_payload(buf, n, report_id, out, want);
 }
 
 /* The writable side of the descriptor.
@@ -940,10 +955,10 @@ static bool set_field(const hid_field_t *f, uint32_t value)
     if (!f || f->item_type != HID_ITEM_FEATURE) return false;
 
     size_t bytes = (size_t)((f->bit_offset + f->bit_size + 7) / 8);
-    if (bytes == 0 || bytes > 32) return false;
+    if (bytes == 0 || bytes > REPORT_BYTES_MAX) return false;
 
-    uint8_t buf[33] = {0};
-    int got = get_feature(f->report_id, buf + 1, (uint8_t)bytes);
+    uint8_t buf[REPORT_BYTES_MAX] = {0};
+    int got = get_feature(f->report_id, buf, (uint8_t)bytes);
     if (got < (int)bytes) {
         ESP_LOGW(TAG, "report %u did not read back, refusing to write it",
                  f->report_id);
@@ -953,14 +968,16 @@ static bool set_field(const hid_field_t *f, uint32_t value)
     for (uint16_t b = 0; b < f->bit_size; b++) {
         uint16_t bit = f->bit_offset + b;
         uint8_t  mask = (uint8_t)(1u << (bit % 8));
-        if (value & (1u << b)) buf[1 + bit / 8] |= mask;
-        else                   buf[1 + bit / 8] &= (uint8_t)~mask;
+        if (value & (1u << b)) buf[bit / 8] |= mask;
+        else                   buf[bit / 8] &= (uint8_t)~mask;
     }
 
-    buf[0] = f->report_id;          /* echoed back, as GET_REPORT returns it */
+    /* Prefixed with the ID exactly as GET_REPORT returned it, or not at all. */
+    uint8_t wire[REPORT_BYTES_MAX + 1];
+    int wlen = report_wire(f->report_id, buf, (int)bytes, wire);
     return ctrl_out(0x21, REQ_SET_REPORT,
                     (uint16_t)((REPORT_TYPE_FEATURE << 8) | f->report_id),
-                    s_hid_iface, buf, (uint16_t)(bytes + 1));
+                    s_hid_iface, wire, (uint16_t)wlen);
 }
 
 /* Fetch every planned report and fill `d`. Returns true if at least one report
@@ -968,7 +985,9 @@ static bool set_field(const hid_field_t *f, uint32_t value)
  * recovery exists for. */
 static bool poll_values(ups_data_t *d)
 {
-    uint8_t payload[MAX_POLL_REPORTS][32];
+    /* Static, not on the stack: 16 x 63 bytes is a fifth of ups_task's. Only
+     * ups_task calls this. */
+    static uint8_t payload[MAX_POLL_REPORTS][REPORT_BYTES_MAX];
     int     got[MAX_POLL_REPORTS];
     bool    any = false;
 
@@ -1197,10 +1216,21 @@ static void ups_task(void *arg)
          * connector every few minutes for as long as it is powered. A board
          * with no UPS attached should sit quietly and wait for one. */
         const bool have_dev = (s_dev != NULL);
+        /* A UPS survived its first USB_GUARD_LIVE_US: stop charging crashes
+         * to it. */
+        if (s_guard.live && s_live_until_us && esp_timer_get_time() > s_live_until_us) {
+            s_guard.live = 0;
+            s_live_until_us = 0;
+        }
+        /* Nothing planned to read, or the guard says hands off: idle, not
+         * failing. Counting it as a failure power-cycled VBUS on a UPS that
+         * had simply answered nothing we map, on a backoff, forever. */
+        const bool pollable = have_dev && (s_poll_count || s_legacy) &&
+                              s_guard_level == USB_GUARD_NORMAL;
 
         ups_data_t fresh;
         float prev_runtime = UPS_VALUE_ABSENT;
-        if (have_dev && (s_poll_count || s_legacy)) {
+        if (pollable) {
             xSemaphoreTake(s_lock, portMAX_DELAY);
             fresh = s_data;                 /* keep identity and link state */
             xSemaphoreGive(s_lock);
@@ -1214,6 +1244,8 @@ static void ups_task(void *arg)
              * accumulates no fault and the recovery below stays idle; the
              * disconnect teardown has already invalidated the readings. */
             s_data.poll_failures = 0;
+        } else if (!pollable) {
+            s_data.poll_failures = 0;       /* attached, identity kept */
         } else if (ok) {
             /* Copy readings back; identity and counters stay authoritative
              * here, not in the snapshot the poll worked on. */
@@ -1242,8 +1274,8 @@ static void ups_task(void *arg)
         uint32_t failures = s_data.poll_failures;
         xSemaphoreGive(s_lock);
 
-        if (ok || !have_dev) {
-            /* A good poll, or nothing plugged in: either way the next UPS to
+        if (ok || !pollable) {
+            /* A good poll, or nothing to poll: either way the next UPS to
              * misbehave starts from a fresh backoff rather than inheriting
              * one from a device that is no longer there. */
             s_recovery_backoff_us = RECOVERY_BACKOFF_MIN_US;
@@ -1298,6 +1330,21 @@ esp_err_t ups_hid_start(void)
     s_cmd_q    = xQueueCreate(4, sizeof(cmd_req_t));
     s_cmd_done = xQueueCreate(1, sizeof(esp_err_t));
     if (!s_cmd_q || !s_cmd_done) return ESP_ERR_NO_MEM;
+
+    esp_reset_reason_t rr = esp_reset_reason();
+    bool crashed = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
+                   rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
+    s_guard_level = usb_guard_boot(&s_guard, crashed);
+    if (s_guard_level == USB_GUARD_USB_OFF) {
+        board_vbus_set(false);
+        ESP_LOGE(TAG, "the UPS crashed this board %u times in a row: USB is OFF "
+                      "until a clean restart", s_guard.crashes);
+        return ESP_OK;              /* no USB host; the rest of the board runs */
+    }
+    if (s_guard_level == USB_GUARD_NO_POLL) {
+        ESP_LOGE(TAG, "the UPS crashed this board %u times in a row: reading its "
+                      "name and descriptor only, not polling it", s_guard.crashes);
+    }
 
     const usb_host_config_t host_cfg = {
         .skip_phy_setup = false,
@@ -1535,6 +1582,8 @@ static esp_err_t do_recover(void)
 esp_err_t ups_hid_recover(void)
 {
     if (!s_cmd_q) return ESP_ERR_INVALID_STATE;
+    /* No ups_task to hand it to: USB was never started this boot. */
+    if (s_guard_level == USB_GUARD_USB_OFF) return ESP_ERR_INVALID_STATE;
 
     /* Hand it to ups_task and wait for the answer, so the map is only ever
      * written by its owner. The timeout allows for the VBUS off-time plus
@@ -1547,4 +1596,9 @@ esp_err_t ups_hid_recover(void)
     xQueueReceive(s_cmd_done, &res,
                   pdMS_TO_TICKS(CONFIG_UPSA_VBUS_CYCLE_MS + 8000));
     return res;
+}
+
+int ups_hid_guard_level(void)
+{
+    return (int)s_guard_level;
 }

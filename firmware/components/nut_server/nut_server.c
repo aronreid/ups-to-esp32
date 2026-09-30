@@ -40,6 +40,17 @@ static int nut_emit_var(char *buf, size_t cap, const char *name,
     return snprintf(buf, cap, "VAR %s %s \"%s\"\n", NUT_UPS_NAME, name, val);
 }
 
+/* No status to report: no UPS, one not yet read, one the board cannot read,
+ * or one usb_guard.h has stopped reading. A real NUT driver in that state
+ * makes upsd answer DATA-STALE, which upsmon treats as lost communication and
+ * Home Assistant as unavailable. This used to publish "OFF", and a UPS that
+ * stays OFF past upsmon's OFFDURATION is treated as critical: a host could be
+ * shut down because the board could not read its UPS. */
+static bool stale(const ups_data_t *d)
+{
+    return d->status == UPS_STATUS_UNKNOWN;
+}
+
 static void nut_status_string(const ups_data_t *d, char *out, size_t cap)
 {
     out[0] = '\0';
@@ -299,6 +310,7 @@ static void handle_line(nut_conn_t *c, char *line)
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "VAR")) {
         if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return; }
+        if (stale(&d)) { sendall(sock, "ERR DATA-STALE\n"); return; }
         snprintf(buf, sizeof(buf), "BEGIN LIST VAR %s\n", NUT_UPS_NAME);
         sendall(sock, buf);
         build_vars(&d, buf, sizeof(buf));
@@ -337,6 +349,7 @@ static void handle_line(nut_conn_t *c, char *line)
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "VAR")) {
         if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return; }
+        if (stale(&d)) { sendall(sock, "ERR DATA-STALE\n"); return; }
         /* Built from the same function as LIST VAR, so a variable can never
          * appear in one and not the other. */
         char all[1400];

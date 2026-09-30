@@ -57,6 +57,10 @@ esp_err_t ups_hid_command(ups_cmd_t cmd, int32_t arg);
  * when nothing is attached. The buffer lives as long as the attachment. */
 size_t ups_hid_report_descriptor(const uint8_t **out);
 
+/* What this boot lets USB do after repeated crashes with a UPS attached
+ * (usb_guard.h): 0 normal, 1 enumerated but not polled, 2 USB off. */
+int ups_hid_guard_level(void);
+
 /* UPS_CMD_BATTERY_DATE takes the HID packed form: bits 0-4 day, 5-8 month,
  * 9-15 year since 1980. ESP_OK means the UPS ACKed the transfer, NOT that it
  * kept the value -- read battery_mfr_date back to find out. */

@@ -213,12 +213,12 @@ static esp_err_t get_status(httpd_req_t *req)
     n += snprintf(buf + n, sizeof(buf) - n,
                   "\"nut\":{\"port\":%u,\"name\":\"%s\",\"clients\":%d},"
                   "\"ups\":{\"attached\":%s,\"mfr\":\"%s\",\"model\":\"%s\","
-                  "\"vid\":\"%04x\",\"pid\":\"%04x\",\"status\":%lu,",
+                  "\"vid\":\"%04x\",\"pid\":\"%04x\",\"status\":%lu,\"guard\":%d,",
                   NUT_DEFAULT_PORT, jesc(nut_server_ups_name(), e1, sizeof(e1)),
                   nut_server_clients(),
                   d.attached ? "true" : "false", jesc(d.mfr, e2, sizeof(e2)),
                   jesc(d.model, e3, sizeof(e3)),
-                  d.vid, d.pid, (unsigned long)d.status);
+                  d.vid, d.pid, (unsigned long)d.status, ups_hid_guard_level());
     n += json_num(buf + n, sizeof(buf) - n, "battery_charge",  d.battery_charge,  false);
     n += json_num(buf + n, sizeof(buf) - n, "battery_runtime", d.battery_runtime, false);
     n += json_num(buf + n, sizeof(buf) - n, "input_voltage",   d.input_voltage,   false);
