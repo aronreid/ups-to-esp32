@@ -9,8 +9,10 @@
 -- descriptor are read the same way, and a new fingerprint is a model the
 -- parser has not been tested on. heartbeat() records each fingerprint it
 -- hears; when it has no copy of that descriptor it asks the board for one
--- (want_descriptor), and upload_descriptor() takes it -- only from a board
--- sending stats, which is its owner's consent or a project test board.
+-- (want_descriptor), and upload_descriptor() takes it. The board decides when
+-- to send: with stats ticked (or on a test board) when asked, when its UPS
+-- enumerates but cannot be read for five minutes, or when the owner presses
+-- "send my UPS info". The server only requires that the board has checked in.
 
 create table if not exists public.descriptors (
     hash       text primary key check (hash ~ '^[0-9a-f]{16}$'),

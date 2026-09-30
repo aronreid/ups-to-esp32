@@ -11,6 +11,7 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "usb/usb_host.h"
+#include "usb/usb_helpers.h"
 #include "mbedtls/sha256.h"
 #include <math.h>
 #include <string.h>
@@ -242,12 +243,26 @@ static bool ctrl_out(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
 }
 
 /* Blocking control IN transfer. Returns bytes of payload, or -1. */
+/* The attached device's EP0 max packet size, from its device descriptor. 64
+ * until one is known: a multiple of every legal EP0 size, so rounding to it is
+ * never too small. */
+static uint8_t s_ep0_mps = 64;
+
+/* The data stage of a control IN is sized in whole packets, not to wLength.
+ * The host controller writes whatever packet the device sends, and some UPSes
+ * answer a GET_REPORT with a full packet longer than the report asked for (an
+ * APC Back-UPS ES 600M1 does, on its first feature poll). With the buffer cut
+ * to exactly wLength, ESP-IDF's HCD does not fail the transfer: it asserts
+ * (hcd_dwc.c, _buffer_parse_ctrl), and the board reboots and does it again on
+ * every boot, off the network, until the UPS is unplugged. ESP-IDF documents
+ * usb_round_up_to_mps() for exactly this; intr_in() already did it. */
 static int ctrl_in(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
                    uint16_t wIndex, uint16_t wLength, uint8_t *out)
 {
     if (!ctrl_reclaim(2000)) return -1;     /* the control pipe is still busy */
+    size_t data = usb_round_up_to_mps(wLength, s_ep0_mps);
     usb_transfer_t *xfer = NULL;
-    if (usb_host_transfer_alloc(sizeof(usb_setup_packet_t) + wLength, 0, &xfer) != ESP_OK) {
+    if (usb_host_transfer_alloc(sizeof(usb_setup_packet_t) + data, 0, &xfer) != ESP_OK) {
         return -1;
     }
 
@@ -260,7 +275,7 @@ static int ctrl_in(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
 
     xfer->device_handle    = s_dev;
     xfer->bEndpointAddress = 0;
-    xfer->num_bytes        = sizeof(usb_setup_packet_t) + wLength;
+    xfer->num_bytes        = sizeof(usb_setup_packet_t) + data;
     xfer->callback         = ctrl_cb;
     xfer->context          = s_ctrl_done;
 
@@ -609,6 +624,7 @@ static bool enumerate(void)
         ESP_LOGE(TAG, "get_device_desc failed");
         return false;
     }
+    s_ep0_mps = dd->bMaxPacketSize0 ? dd->bMaxPacketSize0 : 64;
 
     const usb_config_desc_t *cfg = NULL;
     if (usb_host_get_active_config_descriptor(s_dev, &cfg) != ESP_OK) {

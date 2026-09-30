@@ -150,7 +150,7 @@ static esp_err_t get_status(httpd_req_t *req)
      * and 2 KB is a quarter of that task's stack. Sized with room to spare
      * because snprintf truncates silently and the result is invalid JSON --
      * the page then shows nothing at all rather than one missing field. */
-    static char buf[2048];
+    static char buf[2304];
     /* Escape scratch, static for the same reason as buf. Two bytes per input
      * byte is the worst case for a quote-heavy string, plus a terminator. */
     static char e1[200], e2[200], e3[200], e4[200], e5[24];
@@ -276,10 +276,13 @@ static esp_err_t get_status(httpd_req_t *req)
      * how the last one went. last_ok is seconds ago, -1 if never this boot. */
     fleet_status_t f;
     fleet_get(&f);
+    char desc_res[64];
+    fleet_descriptor_result(desc_res, sizeof(desc_res));
     int64_t now_s = esp_timer_get_time() / 1000000;
     n += snprintf(buf + n, sizeof(buf) - n,
                   "\"fleet\":{\"configured\":%s,\"enabled\":%s,\"stats\":%s,\"stats_auto\":%s,"
-                  "\"channel\":\"%s\",\"sent\":%u,\"last_ok\":%lld,\"error\":\"%s\"},"
+                  "\"channel\":\"%s\",\"sent\":%u,\"last_ok\":%lld,\"error\":\"%s\","
+                  "\"desc\":\"%s\"},"
                   "\"auth\":{\"enabled\":%s}}",
                   f.configured ? "true" : "false", f.enabled ? "true" : "false",
                   f.stats ? "true" : "false", f.stats_auto ? "true" : "false",
@@ -287,6 +290,7 @@ static esp_err_t get_status(httpd_req_t *req)
                   (unsigned)f.sent,
                   (long long)(f.last_ok_s < 0 ? -1 : now_s - f.last_ok_s),
                   jesc(f.last_error, e1, sizeof(e1)),
+                  jesc(desc_res, e3, sizeof(e3)),
                   auth_enabled() ? "true" : "false");
 
     httpd_resp_set_type(req, "application/json");
@@ -870,6 +874,21 @@ static esp_err_t post_fleet(httpd_req_t *req)
                            HTTPD_RESP_USE_STRLEN);
 }
 
+/* "Send my UPS info": the owner's one-click report of a UPS that does not
+ * work. Returns at once; /api/status carries fleet.desc, how it went. */
+static esp_err_t post_fleet_descriptor(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    httpd_resp_set_type(req, "application/json");
+    const uint8_t *d;
+    if (!ups_hid_report_descriptor(&d)) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"no UPS attached\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    fleet_send_descriptor();
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
 /* The address: what is stored, what is in use, and whether a fixed address
  * failed its gateway check this session. */
 static esp_err_t get_network(httpd_req_t *req)
@@ -1012,7 +1031,7 @@ static esp_err_t post_reboot(httpd_req_t *req)
 
 /* One place that knows how many routes there are, used both to size the
  * server's handler table and to walk it. */
-#define ROUTE_COUNT 21
+#define ROUTE_COUNT 22
 
 esp_err_t webui_start(void)
 {
@@ -1060,6 +1079,7 @@ esp_err_t webui_start(void)
         { .uri = "/api/ota/install", .method = HTTP_POST, .handler = post_ota_install },
         { .uri = "/api/ota/auto",    .method = HTTP_POST, .handler = post_ota_auto },
         { .uri = "/api/fleet",       .method = HTTP_POST, .handler = post_fleet },
+        { .uri = "/api/fleet/descriptor", .method = HTTP_POST, .handler = post_fleet_descriptor },
         { .uri = "/api/network",     .method = HTTP_GET,  .handler = get_network },
         { .uri = "/api/network",     .method = HTTP_POST, .handler = post_network },
         { .uri = "/api/debug",       .method = HTTP_GET,  .handler = get_debug },

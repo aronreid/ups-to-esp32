@@ -212,6 +212,13 @@ board can be supported if something goes wrong. The page says so, and one click 
 it off. It never slows the board down: lowest priority, backs off if the server is
 slow or unreachable, and behaves exactly the same either way.
 
+**If your UPS doesn't work**, the board helps get it fixed. When a UPS is attached but the
+board can't read it for five minutes, and the check-in is on, it sends that UPS's USB
+report descriptor once: the description of how that model talks, plus its make, model and
+USB ID. No readings, no serial number, nothing about your network. The web page also has a
+"send my UPS info to the developer" button that sends the same thing whenever you press it,
+even with the check-in off. Turn the check-in off and nothing is sent unprompted.
+
 **Want to help with debugging further?** Anonymous stats are opt-in: tick the box and
 it also shares the UPS's make/model, its readings, Wi-Fi signal and free memory, nothing
 that identifies you. Untick it and what was kept gets deleted. The database side is

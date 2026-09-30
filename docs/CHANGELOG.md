@@ -18,6 +18,21 @@ already treats prereleases.
 
 ## Unreleased
 
+- Fixed: some UPSes, including the APC Back-UPS BE600M1, made the board
+  restart every couple of seconds and drop off the network as soon as they
+  were plugged in. They answer a request with more data than was asked for,
+  and the board now makes room for that instead of crashing. A board already
+  stuck this way cannot update itself while the UPS is connected: unplug the
+  UPS's USB cable, let the board update, then plug it back in.
+- A UPS the board can't read now gets fixed faster. If a UPS is attached but
+  gives no readings for five minutes, and the check-in is on, the board sends
+  that UPS's USB report descriptor, make, model and USB ID to the project once.
+  No readings, no serial number, nothing about your network.
+- A "send my UPS info to the developer" button on the page sends the same
+  thing on request, even with the check-in off.
+
+## v0.11 -- 2026-09-29
+
 - A real firmware target for a Rev A board with a VCC-first OLED module
   fitted (`reva-oled`), released alongside the plain build. Previously this
   needed a hand-built bench flag; now it is a normal board choice with its

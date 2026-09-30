@@ -200,6 +200,13 @@ label.chk{display:flex;align-items:center;gap:8px;margin:8px 0} label.chk input{
 #fleet details{flex-basis:100%}
 #fleet summary{cursor:pointer}
 #fleet summary::after{content:none}
+/* Send my UPS info: a card of its own, because it is how an unsupported UPS
+ * gets supported, and a link in the fleet line was too easy to miss. */
+#report-card h3{margin:0 0 6px;font-size:15px}
+#report-card ul{margin:8px 0 0;padding-left:18px;font-size:13px;line-height:1.5;color:var(--dim)}
+#report-card .go{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px}
+#report-card button.btn.pri{padding:11px 18px;font-size:14px;font-weight:600}
+#report-card .res{font-size:13px}
 #dbg-card summary::after{content:"show"} #dbg-card[open] summary::after{content:"hide"}
 /* What changed in the offered release: a few bullets and the way to the rest. */
 #fw .fwnotes{margin:10px 0 0;padding-left:18px;font-size:13px;line-height:1.45}
@@ -267,6 +274,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;
   </div>
 
   <div class="card" id="stats"></div>
+
+  <div class="card" id="report-card" hidden></div>
 
   <div class="card" id="chart-card" hidden>
     <div class="k">Last few minutes</div>
@@ -766,6 +775,41 @@ function ota(s){
 // extra stats are off unless the owner turns them on; both say, right here,
 // exactly what leaves the board. Rebuilt only when something changes, so a
 // click is never undone by the next poll.
+// "Send my UPS info to the developer". Shown whenever a UPS has enumerated,
+// working or not: a UPS that reads but reads wrong needs the same thing.
+function report(f,known){
+  const el=$('report-card');
+  el.hidden=!(f.configured&&known);
+  if(el.hidden) return;
+  const res=f.desc==='sent'?'<b>Sent. Thank you.</b> The developer now has what is needed to look at this UPS.'
+          :f.desc==='sending'?'Sending...'
+          :f.desc?esc(f.desc):'';
+  el.innerHTML=`<h3>UPS not working right? Send its info to the developer</h3>
+    <p class="note">Every UPS describes itself to this board with a USB "report descriptor": a
+      list of what it can measure and how to read each value. Models differ, and a UPS the board
+      has never seen can show missing readings, wrong numbers or nothing at all. That
+      descriptor is exactly what the developer needs to add support for your model or fix how
+      it is read.</p>
+    <ul>
+      <li><b>Sent, once:</b> the UPS's report descriptor, its make and model, and its USB ID,
+        with this board's usual check-in (hardware ID, firmware version, uptime and why it
+        last restarted).</li>
+      <li><b>Never sent:</b> the UPS's readings, its serial number, your Wi-Fi name or password,
+        or anything about your network.</li>
+      <li>Works even with the check-in turned off. If the board cannot read the UPS at all for
+        five minutes and the check-in is on, it sends this once on its own.</li>
+      <li>Want a reply? Open an issue at
+        <a href="https://github.com/aronreid/ups-to-esp32/issues" target="_blank" rel="noopener">github.com/aronreid/ups-to-esp32</a>
+        with your UPS model and what looks wrong.</li>
+    </ul>
+    <div class="go"><button class="btn pri" id="rp-send"${f.desc==='sending'?' disabled':''}>Send my UPS info to the developer</button>
+      <span class="res">${res}</span></div>`;
+  $('rp-send').onclick=async()=>{
+    const r=await api('/api/fleet/descriptor',{});
+    toast(r.ok?'Sending':(r.error||'failed')); fleetBuilt=null; poll();
+  };
+}
+
 let fleetBuilt=null;
 function fleet(s){
   const f=s.fleet; if(!f) return;
@@ -776,7 +820,8 @@ function fleet(s){
            : ago ? `last check-in ${ago}${f.channel==='dev'?' · <b>dev board</b>: installs test builds automatically'
                    :f.channel==='debug'?' · <b>debug board</b>: installs vetted release candidates automatically':''}`
            : f.error ? esc(f.error) : 'first check-in a few minutes after start-up';
-  const key=[f.configured,f.enabled,f.stats,f.stats_auto,f.channel,ago&&Math.round(f.last_ok/60),f.error].join('|');
+  const known=!!(s.ups&&s.ups.model);
+  const key=[f.configured,f.enabled,f.stats,f.stats_auto,f.channel,ago&&Math.round(f.last_ok/60),f.error,f.desc,known].join('|');
   if(key===fleetBuilt) return;
   fleetBuilt=key;
   $('fleet').innerHTML=`<div class="calm">
@@ -796,6 +841,11 @@ function fleet(s){
         Stats, only if ticked: the UPS's make, model and USB id, its charge, runtime, load and
         input voltage, the battery date, Wi-Fi signal strength, NUT client count and the lowest
         free memory. Never the UPS serial number, your Wi-Fi name or any address on your network.
+        If the UPS is attached but this board cannot read it for five minutes, and the check-in
+        is on, the board also sends the UPS's USB report descriptor once, with its make, model and
+        USB id: the description of how that model talks, which is what is needed to fix it. The
+        "Send my UPS info" card further down sends the same thing on request. It holds no readings, no serial number and
+        nothing about your network.
         Unticking stats deletes what was kept. The project's own test boards (development and
         debug) always send stats, plus device details -- chip, build, memory, crash count, and this
         board's address on your network -- so a problem they report can be chased.
@@ -805,6 +855,7 @@ function fleet(s){
     const r=await api('/api/fleet',{enabled:$('fl-on').checked,stats:f.stats_auto?f.stats:$('fl-stats').checked});
     toast(r.ok?'Saved':'failed'); fleetBuilt=null; poll();
   };
+  report(f,known);
   $('fl-on').onchange=()=>{ if(!$('fl-on').checked&&!f.stats_auto) $('fl-stats').checked=false; send(); };
   if(!f.stats_auto) $('fl-stats').onchange=send;
 }

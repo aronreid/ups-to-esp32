@@ -51,6 +51,8 @@ static const char *TAG = "fleet";
 #define FIRST_SPREAD_S      120
 /* Failures back off from five minutes to the normal interval. */
 #define RETRY_S             300
+/* Attached, descriptor read, no readings for this long: send the descriptor. */
+#define UNREADABLE_SEND_S   300
 /* Skipped, not waited for: below these the board keeps its memory for its job.
  * A TLS handshake to the server needs roughly 40 KB in one piece. */
 #define MIN_FREE_INTERNAL   (60 * 1024)
@@ -70,6 +72,13 @@ static volatile bool     s_clear_owed;
  * ever set on a heartbeat that carried stats: the owner's consent, or a test
  * board. */
 static volatile bool     s_want_desc;
+/* The owner pressed "send my UPS info": one descriptor upload is owed, even
+ * with the heartbeat off. The result is what the page shows. */
+static volatile bool     s_user_desc;
+static char              s_desc_result[64];
+/* The UPS's descriptor hash last sent because the UPS could not be read, so a
+ * UPS that stays unreadable is sent once, not every check-in. */
+static char              s_auto_sent[17];
 
 static void set_error(const char *why)
 {
@@ -310,15 +319,28 @@ static int send_heartbeat(bool with_stats, bool with_diag)
 /* Send the UPS's report descriptor, once, when the server asks: it keeps one
  * copy of each distinct descriptor, the raw material for supporting a new
  * model. Hex, checked against its hash on the server. */
-static void upload_descriptor(void)
+/* Why the last upload failed, in words, for the page. A v0.10 board asked
+ * for its descriptor never delivered it and said nothing anywhere but its
+ * serial console; the button has to be able to say what went wrong. */
+static char s_upload_why[48];
+
+static bool upload_descriptor(void)
 {
     const uint8_t *desc;
     size_t len = ups_hid_report_descriptor(&desc);
     ups_data_t d;
     ups_hid_get(&d);
-    if (!len || !d.desc_hash[0] || len > 4096) return;
+    if (!len || !d.desc_hash[0]) {
+        strlcpy(s_upload_why, "no UPS descriptor to send", sizeof(s_upload_why));
+        return false;
+    }
+    if (len > 4096) {
+        snprintf(s_upload_why, sizeof(s_upload_why), "descriptor too large (%u bytes)", (unsigned)len);
+        return false;
+    }
+    strlcpy(s_upload_why, "out of memory", sizeof(s_upload_why));
     char *hex = malloc(len * 2 + 1);
-    if (!hex) return;
+    if (!hex) return false;
     for (size_t i = 0; i < len; i++) snprintf(hex + 2 * i, 3, "%02x", desc[i]);
     cJSON *b = cJSON_CreateObject();
     char id[10];
@@ -331,8 +353,9 @@ static void upload_descriptor(void)
     free(hex);
     char *body = b ? cJSON_PrintUnformatted(b) : NULL;
     cJSON_Delete(b);
-    if (!body) return;
+    if (!body) return false;
 
+    bool ok = false;
     esp_http_client_config_t cfg = {
         .url = CONFIG_UPSA_FLEET_URL "/rest/v1/rpc/upload_descriptor",
         .method = HTTP_METHOD_POST,
@@ -353,9 +376,44 @@ static void upload_descriptor(void)
         int st = esp_http_client_get_status_code(c);
         ESP_LOGI(TAG, "report descriptor %s sent: %s, HTTP %d", d.desc_hash,
                  esp_err_to_name(err), st);
+        ok = err == ESP_OK && st == 200;
+        if (err != ESP_OK) {
+            snprintf(s_upload_why, sizeof(s_upload_why), "could not reach the server (%s)",
+                     esp_err_to_name(err));
+        } else if (st != 200) {
+            snprintf(s_upload_why, sizeof(s_upload_why), "server answered %d", st);
+        }
         esp_http_client_cleanup(c);
     }
     free(body);
+    return ok;
+}
+
+/* The UPS is attached and its descriptor was read, yet there are no readings:
+ * charge and status both absent. A model the parser cannot read looks exactly
+ * like this, and its descriptor is what the project needs to fix that. */
+static bool ups_unreadable(void)
+{
+    ups_data_t d;
+    ups_hid_get(&d);
+    return d.desc_hash[0] && !ups_valid(d.battery_charge) && d.status == UPS_STATUS_UNKNOWN;
+}
+
+void fleet_send_descriptor(void)
+{
+    if (!s_kick || !s_st.configured) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    strlcpy(s_desc_result, "sending", sizeof(s_desc_result));
+    xSemaphoreGive(s_lock);
+    s_user_desc = true;
+    xSemaphoreGive(s_kick);
+}
+
+void fleet_descriptor_result(char *out, size_t n)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    strlcpy(out, s_desc_result, n);
+    xSemaphoreGive(s_lock);
 }
 
 static void fleet_task(void *arg)
@@ -366,6 +424,7 @@ static void fleet_task(void *arg)
     int32_t due = FIRST_DELAY_S + (mac[5] * 256 + mac[4]) % FIRST_SPREAD_S;
     int32_t interval = DEFAULT_INTERVAL_S;
     int fails = 0;
+    int unreadable_s = 0;   /* how long the UPS has been attached yet unreadable */
 
     for (;;) {
         /* A settings change cuts the wait short. */
@@ -375,7 +434,8 @@ static void fleet_task(void *arg)
         }
         fleet_status_t st;
         fleet_get(&st);
-        if (!st.configured || !(st.enabled || s_clear_owed)) continue;
+        unreadable_s = ups_unreadable() ? unreadable_s + 10 : 0;
+        if (!st.configured || !(st.enabled || s_clear_owed || s_user_desc)) continue;
         if (netmgr_state() != NETMGR_STA_CONNECTED) continue;
         if ((due -= 10) > 0) continue;
 
@@ -391,7 +451,30 @@ static void fleet_task(void *arg)
         /* Test boards send stats and diagnostics whatever the box says. */
         bool auto_ = st.stats_auto && st.enabled;
         int got = send_heartbeat((st.stats || auto_) && st.enabled, auto_);
-        if (got > 0 && s_want_desc) {
+        if (got > 0 && s_user_desc) {
+            /* The owner asked: send it whatever the stats box says. */
+            s_user_desc = false;
+            bool ok = upload_descriptor();
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            if (ok) strlcpy(s_desc_result, "sent", sizeof(s_desc_result));
+            else snprintf(s_desc_result, sizeof(s_desc_result), "failed: %s", s_upload_why);
+            xSemaphoreGive(s_lock);
+        } else if (got <= 0 && s_user_desc) {
+            /* Nothing went out: say so rather than leave "sending" up. */
+            s_user_desc = false;
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            strlcpy(s_desc_result, "failed: could not reach the server", sizeof(s_desc_result));
+            xSemaphoreGive(s_lock);
+        } else if (got > 0 && st.enabled && unreadable_s >= UNREADABLE_SEND_S) {
+            /* A UPS it cannot read: its descriptor, once, without waiting for
+             * anyone to tick a box. Only with the check-in on. */
+            ups_data_t d;
+            ups_hid_get(&d);
+            if (strcmp(d.desc_hash, s_auto_sent) != 0 && upload_descriptor()) {
+                strlcpy(s_auto_sent, d.desc_hash, sizeof(s_auto_sent));
+            }
+            s_want_desc = false;
+        } else if (got > 0 && s_want_desc) {
             s_want_desc = false;
             upload_descriptor();
         }

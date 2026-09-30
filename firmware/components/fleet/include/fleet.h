@@ -16,6 +16,7 @@
 #define UPSA_FLEET_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 
@@ -43,6 +44,18 @@ esp_err_t fleet_set(bool enabled, bool stats);
  * page's "check now" does, so a board has its current tier and target -- a
  * change there triggers another update check by itself. */
 void      fleet_checkin_soon(void);
+
+/* "Send my UPS info": the UPS's report descriptor, model and USB id, on the
+ * owner's request, whether or not stats are ticked. It also checks in once,
+ * because the server takes a descriptor only from a board it knows. Returns
+ * at once; fleet_descriptor_result() says how it went: "" never asked,
+ * "sending", "sent", or "failed: ...". */
+void      fleet_send_descriptor(void);
+void      fleet_descriptor_result(char *out, size_t n);
+
+/* Separately, with the check-in on, a board whose UPS enumerated but gives no
+ * readings for five minutes sends that descriptor once, unasked: a model the
+ * parser cannot read is exactly the case the project cannot fix blind. */
 
 /* The device diagnostics a test board sends (chip, build, memory, address,
  * crash count, update state), as a cJSON object the caller must delete. The
