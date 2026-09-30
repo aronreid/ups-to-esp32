@@ -1434,15 +1434,33 @@ static esp_err_t execute_cmd(const cmd_req_t *r)
     case UPS_CMD_BEEPER_DISABLE:  v = UPS_BEEPER_DISABLED; break;
     case UPS_CMD_BEEPER_ENABLE:   v = UPS_BEEPER_ENABLED;  break;
     case UPS_CMD_BEEPER_MUTE:     v = UPS_BEEPER_MUTED;    break;
-    case UPS_CMD_BATTERY_DATE:
-    case UPS_CMD_LOWBATT_LIMIT:
-    case UPS_CMD_LOAD_OFF: {
-        /* Clamp to what the descriptor says the field can hold. A value wider
-         * than the field would otherwise wrap and mean something else -- and
-         * for the shutdown timer, something else is "sooner". */
+    case UPS_CMD_BATTERY_DATE: {
+        /* A packed date, not a quantity: no physical range applies. */
         int32_t hi = (f->bit_size >= 32) ? INT32_MAX : (int32_t)((1u << f->bit_size) - 1);
         if (r->arg < 0)  return ESP_ERR_INVALID_ARG;
         v = (uint32_t)(r->arg > hi ? hi : r->arg);
+        break;
+    }
+    case UPS_CMD_LOWBATT_LIMIT:
+    case UPS_CMD_LOAD_OFF: {
+        /* The argument is physical (percent, seconds); the UPS may count in
+         * something else. Every CyberPower captured declares its shutdown
+         * delay in minutes logically and seconds physically, and this used to
+         * write the seconds raw: the page's "60 seconds first" meant an HOUR.
+         * A delay rounds UP, never sooner than asked. Too big for the field
+         * clamps to the field's maximum: later, the safe direction for a
+         * shutdown timer, rather than wrapping into something sooner. */
+        if (r->arg < 0) return ESP_ERR_INVALID_ARG;
+        bool up = (r->cmd == UPS_CMD_LOAD_OFF);
+        if (!hid_to_raw(f, (double)r->arg, up, &v)) {
+            v = (f->bit_size >= 32) ? UINT32_MAX : (uint32_t)((1ull << f->bit_size) - 1);
+            if (f->is_signed) v >>= 1;          /* largest positive value */
+        }
+        if (f->has_phys) {
+            ESP_LOGI(TAG, "command %d: %ld physical -> %lu raw (x%.3g%+.3g)",
+                     (int)r->cmd, (long)r->arg, (unsigned long)v,
+                     (double)f->phys_scale, (double)f->phys_offset);
+        }
         break;
     }
     default: return ESP_ERR_INVALID_ARG;

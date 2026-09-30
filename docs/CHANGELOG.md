@@ -18,6 +18,14 @@ already treats prereleases.
 
 ## Unreleased
 
+- Fixed: on CyberPower UPSes, "turn the load off" with a delay waited 60 times
+  too long. The page's default of 60 seconds meant an hour. These UPSes count
+  the delay in minutes, and the board now converts it, rounding up so the
+  outlets never go off sooner than asked. Readings are unaffected: in 65 real
+  UPS descriptors, only the shutdown and startup delays use this conversion.
+
+## v0.14 -- 2026-09-30
+
 - Many more UPSes can now be read, including every Eaton tested, APC
   Smart-UPS models on USB ID 051d:0003 (Smart-UPS, SRT, Smart-UPS C),
   several CyberPower CP, OR and PR models, PowerWalker, IBM and Salicru.

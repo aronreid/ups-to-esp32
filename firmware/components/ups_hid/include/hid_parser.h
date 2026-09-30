@@ -57,6 +57,13 @@ typedef struct {
     int8_t          unit_exponent;
     uint32_t        unit;         /* raw HID Unit field, needed for scaling */
     int8_t          decimal_shift;/* precomputed: value = raw * 10^shift */
+    /* Physical Minimum/Maximum, when the descriptor declares a range that is
+     * not the logical one: physical = raw * phys_scale + phys_offset, before
+     * decimal_shift. CyberPowers declare their shutdown and startup delays in
+     * minutes logically and seconds physically (x60). */
+    bool            has_phys;
+    float           phys_scale;
+    float           phys_offset;
     bool            is_signed;
     bool            found;
 } hid_field_t;
@@ -79,6 +86,13 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
 
 /* Look up a parsed field by usage, preferring a Feature report because that is
  * where UPSes put authoritative values. NULL if the UPS does not report it. */
+/* A physical value (the form hid_extract() returns) back to the raw value to
+ * write, through decimal_shift and the physical range. `round_up` for delays:
+ * a CyberPower counts its shutdown delay in whole minutes, and rounding 20 s
+ * DOWN would be 0, which is "now". Never sooner than asked. Returns false if
+ * the result is negative or does not fit the field. */
+bool hid_to_raw(const hid_field_t *f, double physical, bool round_up, uint32_t *raw);
+
 const hid_field_t *hid_find(const hid_report_map_t *map,
                             uint16_t usage_page, uint16_t usage);
 

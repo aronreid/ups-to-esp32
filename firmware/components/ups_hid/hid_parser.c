@@ -58,6 +58,9 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
     int8_t   unit_exponent = 0;
     uint32_t unit = 0;
     int32_t  logical_min = 0;   /* sign of the range decides is_signed */
+    int32_t  logical_max = 0;
+    int32_t  phys_min = 0, phys_max = 0;
+    bool     have_phys_min = false, have_phys_max = false;
 
     uint16_t usages[32];
     size_t   usage_count = 0;
@@ -99,7 +102,9 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
             switch (tag) {
             case 0x0: usage_page = (uint16_t)data; break;
             case 0x1: logical_min = sdata; break;
-            case 0x2: break;            /* logical max: nothing needs it yet */
+            case 0x2: logical_max = sdata; break;
+            case 0x3: phys_min = sdata; have_phys_min = true; break;
+            case 0x4: phys_max = sdata; have_phys_max = true; break;
             case 0x5:
                 unit_exponent = (int8_t)(data & 0x0F);
                 if (unit_exponent > 7) unit_exponent -= 16;
@@ -165,6 +170,17 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                 bool relevant = (usage_page == HID_PAGE_POWER_DEVICE ||
                                  usage_page == HID_PAGE_BATTERY_SYSTEM);
                 int shift = unit_exponent - hid_unit_decimal_offset(unit);
+                /* As NUT's libhid.c logical_to_physical(): a physical range
+                 * applies only if both ends are declared, not both zero, and
+                 * both ranges are the right way round. Equal ranges are 1:1. */
+                bool  phys = have_phys_min && have_phys_max &&
+                             !(phys_min == 0 && phys_max == 0) &&
+                             phys_max > phys_min && logical_max > logical_min &&
+                             !(phys_min == logical_min && phys_max == logical_max);
+                float pscale = phys ? (float)((double)(phys_max - phys_min) /
+                                              (double)(logical_max - logical_min)) : 1.0f;
+                float poff   = phys ? (float)((double)phys_min - (double)logical_min * pscale)
+                                    : 0.0f;
 
                 for (uint16_t n = 0; n < report_count; n++) {
                     /* Usage for this instance: explicit list first, then a
@@ -192,6 +208,9 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                             f->unit_exponent = unit_exponent;
                             f->unit          = unit;
                             f->decimal_shift = (int8_t)shift;
+                            f->has_phys      = phys;
+                            f->phys_scale    = pscale;
+                            f->phys_offset   = poff;
                             f->is_signed     = (logical_min < 0);
                             f->found         = true;
                         } else {
@@ -281,8 +300,25 @@ float hid_extract(const hid_field_t *f, const uint8_t *report, size_t len)
         v = (float)raw;
     }
 
+    if (f->has_phys) v = v * f->phys_scale + f->phys_offset;
     /* decimal_shift already accounts for HID's cm/g base units. */
     return v * powf(10.0f, (float)f->decimal_shift);
+}
+
+bool hid_to_raw(const hid_field_t *f, double physical, bool round_up, uint32_t *raw)
+{
+    if (!f || !f->found || f->bit_size == 0 || f->bit_size > 32) return false;
+    double x = physical / pow(10.0, (double)f->decimal_shift);
+    if (f->has_phys && f->phys_scale != 0.0f) x = (x - f->phys_offset) / f->phys_scale;
+    /* Refuse before rounding: rounding -5 s up gives 0, which is "now". */
+    if (x < 0) return false;
+    /* A tiny epsilon so 60 s / 60 is 1 minute, not 2 from float noise. */
+    x = round_up ? ceil(x - 1e-6) : floor(x + 0.5);
+    if (x < 0) return false;
+    double hi = (f->bit_size >= 32) ? 4294967295.0 : (double)((1ull << f->bit_size) - 1);
+    if (x > hi) return false;
+    *raw = (uint32_t)x;
+    return true;
 }
 
 /* ---- Profiles --------------------------------------------------------- */

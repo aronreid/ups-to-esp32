@@ -951,6 +951,7 @@ function controls(u){
        <div class="row">
          <div><label for="kc">Confirm</label><input id="kc" autocomplete="off" placeholder="OFF"></div>
          <div><label for="kd">Seconds first</label><input type="number" id="kd" min="0" max="600" value="60"></div>
+         <p class="note">Some UPSes count this delay in whole minutes. The board rounds up, so the outlets never go off sooner than you asked.</p>
          <button class="btn danger" id="kill" disabled>Cut the outlets</button>
        </div>`;
     $('kc').oninput=e=>{$('kill').disabled=e.target.value.trim().toUpperCase()!=='OFF';};

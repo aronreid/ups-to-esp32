@@ -165,6 +165,9 @@ tools/release.sh v0.11-rc1 notes.txt            # check every gate, push nothing
 tools/release.sh v0.11-rc1 notes.txt --push     # ...then tag and publish
 ```
 
+A fix that should not wait for the next feature release ships as a point
+release, `vX.Y.Z`, through the same gates: `v0.14.1-rc1`, then `v0.14.1`.
+
 Internally that is `tools/publish.sh` (the scanned orphan commit) plus
 `git tag` and `git push github public:main --force` and the tag, then the same
 tag and `main` to `origin`. Running the pieces by hand skips the gates in
