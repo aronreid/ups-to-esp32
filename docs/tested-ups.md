@@ -15,6 +15,7 @@ supported.
 |---|---|---|---|---|
 | APC Back-UPS RS 1000G | `051d:0002` | 1133 B | 86 | **Working**: full read, 16 plug cycles, a real transfer to battery and back |
 | CyberPower EC850LCD | `0764:0501` | 496 B | 36 | **Working**: full read, all four control groups, the project's primary target |
+| APC Back-UPS ES 600M1 (BE600M1) | `051d:0002` | 1049 B | 86 | **Working from v0.12**: full read, a load change, a real transfer to battery and back. Before v0.12 it restarted the board every 1.5 s (it answers a feature request with a longer packet than asked for) |
 
 Both are read by the same generic code path. Neither needed a vendor quirk.
 

@@ -62,8 +62,10 @@ typedef struct {
 } hid_field_t;
 
 /* A real APC Back-UPS RS 1000G yields 86 power/battery fields across 44 report
- * IDs, so 48 silently truncated. Sized with headroom for larger units. */
-#define HID_MAX_FIELDS 160
+ * IDs, so 48 silently truncated. A PowerCOM (0d9f:0004) yields 189 once
+ * Constant-flagged readings are kept (hid_parser.c), so 160 truncated too.
+ * About 24 bytes a field: 256 is ~6 KB of static RAM, once. */
+#define HID_MAX_FIELDS 256
 
 typedef struct {
     hid_field_t fields[HID_MAX_FIELDS];

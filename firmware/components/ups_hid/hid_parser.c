@@ -155,7 +155,13 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                         break;
                     }
                 }
-                bool constant = (data & 0x01);          /* padding */
+                /* Constant is NOT padding. Many UPSes flag their read-only
+                 * readings Constant (0x23, 0xA3): charge, runtime, ACPresent on
+                 * APC Smart-UPS, most of an Eaton, several CyberPowers. Taking
+                 * the flag as "skip" left those units at 2-17 fields out of
+                 * 500-2000 descriptor bytes and no status at all. NUT's parser
+                 * keeps them too. Padding is a Constant item with NO usage,
+                 * and the u >= 0 test below already skips that. */
                 bool relevant = (usage_page == HID_PAGE_POWER_DEVICE ||
                                  usage_page == HID_PAGE_BATTERY_SYSTEM);
                 int shift = unit_exponent - hid_unit_decimal_offset(unit);
@@ -173,7 +179,7 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                         u = usages[usage_count - 1];
                     }
 
-                    if (relevant && !constant && u >= 0) {
+                    if (relevant && u >= 0) {
                         if (out->count < HID_MAX_FIELDS) {
                             hid_field_t *f = &out->fields[out->count++];
                             f->usage_page    = usage_page;

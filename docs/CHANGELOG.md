@@ -18,6 +18,17 @@ already treats prereleases.
 
 ## Unreleased
 
+- Many more UPSes can now be read, including every Eaton tested, APC
+  Smart-UPS models on USB ID 051d:0003 (Smart-UPS, SRT, Smart-UPS C),
+  several CyberPower CP, OR and PR models, PowerWalker, IBM and Salicru.
+  These UPSes mark their readings as fixed values in their USB description,
+  and the board wrongly skipped them as padding, so it found no charge,
+  runtime or status. Checked against 65 real UPS descriptors published on the
+  NUT project's issue tracker: 55 now give charge, runtime and status, up
+  from 29. Most of the rest are UPSes that do not speak USB HID at all.
+
+## v0.13 -- 2026-09-30
+
 - A UPS that keeps crashing the board can no longer knock it off the network.
   After three restarts in a row caused by the UPS, the board still identifies
   it but stops reading it; after five, it turns USB off. Either way it stays
