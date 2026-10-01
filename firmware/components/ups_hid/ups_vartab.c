@@ -7,7 +7,7 @@
  * the source of every row here. */
 #include "ups_vartab.h"
 
-const ups_vartab_row_t ups_vartab_rows[405] = {
+const ups_vartab_row_t ups_vartab_rows[407] = {
     { "device.usb.version", VCONV_STRINGID, 0, 2, 4, { 0x00840004, 0xffff00e5, 0xffff0005, 0xffff00f1 } },
     { "battery.charge", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850066 } },
     { "battery.charge.low", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x00840024, 0xffff004d } },
@@ -224,12 +224,16 @@ const ups_vartab_row_t ups_vartab_rows[405] = {
     { "battery.voltage.nominal", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840010, 0x00840012, 0x00840040 } },
     { "battery.capacity", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001e, 0x00840043 } },
     { "battery.mfr.date", VCONV_STRINGID, 0, 0, 3, { 0x00840004, 0x00840024, 0x0085008f } },
+    { "battery.charge", VCONV_CPS_BATTCHARGE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850066 } },
     { "battery.voltage.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840040 } },
+    { "battery.voltage", VCONV_CPS_BATTVOLT, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840030 } },
     { "ups.test.result", VCONV_TEST, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840058 } },
     { "ups.power", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840033 } },
     { "ups.power.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840043 } },
     { "ups.realpower", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840034 } },
     { "ups.firmware", VCONV_STRINGID, 0, 2, 3, { 0x00840004, 0x00840024, 0xff0100d0 } },
+    { "input.frequency", VCONV_CPS_INFREQ, 1, 0, 3, { 0x00840004, 0x0084001a, 0x00840032 } },
+    { "output.frequency", VCONV_CPS_OUTFREQ, 1, 0, 3, { 0x00840004, 0x0084001c, 0x00840032 } },
     { "output.voltage.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840040 } },
     { "input.voltage.nominal", VCONV_NONE, 1, 1, 4, { 0x00840004, 0x00840024, 0x0084001a, 0x00840040 } },
     { "input.voltage", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840024, 0x0084001a, 0x00840030 } },
@@ -392,8 +396,6 @@ const ups_vartab_row_t ups_vartab_rows[405] = {
     { "ups.test.result", VCONV_TEST, 0, 0, 3, { 0x00020004, 0x00020016, 0x00020058 } },
     { "ups.delay.shutdown", VCONV_NONE, 0, 0, 3, { 0x00020004, 0x00020016, 0x00020057 } },
     { "ups.delay.start", VCONV_NONE, 0, 0, 3, { 0x00020004, 0x00020016, 0x00020056 } },
-    { "BOOL", VCONV_YESNO, 0, 0, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840062 } },
-    { "BOOL", VCONV_YESNO, 0, 0, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840061 } },
     { "ups.realpower.nominal", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840044 } },
     { "output.voltage.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840040 } },
     { "device.part", VCONV_STRINGID, 0, 2, 4, { 0x00840004, 0xffff0010, 0x00ff0001, 0xffff007f } },
@@ -414,26 +416,26 @@ const ups_vartab_row_t ups_vartab_rows[405] = {
     { "output.voltage.nominal", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x0084001e, 0x00840040 } },
     { "output.frequency.nominal", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x0084001e, 0x00840042 } },
 };
-const size_t ups_vartab_row_count = 405;
+const size_t ups_vartab_row_count = 407;
 
 static const uint16_t s_explore[] = { 0 };
 static const uint16_t s_mge[] = { 0, 1, 2, 3, 4, 5, 6, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140 };
 static const uint16_t s_apc[] = { 1, 141, 142, 143, 5, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 22, 23, 24, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178 };
 static const uint16_t s_arduino[] = { 22, 23, 24, 9, 179, 180, 5, 145, 1, 141, 181, 20, 44, 89 };
 static const uint16_t s_belkin[] = { 182, 183, 142, 5, 151, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 164, 204, 205, 1, 206, 207, 208, 209, 210, 211, 212, 213, 214 };
-static const uint16_t s_cps[] = { 151, 152, 215, 142, 141, 5, 145, 216, 207, 162, 217, 218, 219, 220, 166, 155, 156, 157, 221, 30, 168, 167, 171, 172, 169, 170, 173, 222 };
-static const uint16_t s_delta_ups[] = { 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 1, 235, 141, 181, 236, 5, 9, 237, 238, 239, 240, 89, 101, 241, 162, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251 };
-static const uint16_t s_ecoflow[] = { 162, 252, 253, 251, 250, 254, 238, 9, 255, 164, 256, 257, 258, 1, 141, 145, 147, 181 };
-static const uint16_t s_ever[] = { 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 210, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 36, 31, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 20, 326, 1, 6, 5, 327, 23 };
-static const uint16_t s_idowell[] = { 328, 329, 330, 331, 1, 3, 332, 333, 5, 9, 22, 23, 20, 35, 334, 335, 89, 147, 336, 337, 102 };
-static const uint16_t s_legrand[] = { 338, 339, 340, 335, 341, 342, 343, 344, 345, 1, 346, 3, 347, 348, 207, 212, 349, 350, 28 };
-static const uint16_t s_liebert[] = { 180, 1, 351, 352, 5, 151, 20, 353, 25, 28, 89, 354, 355, 356, 357, 358, 44, 359, 360, 361, 362, 363 };
-static const uint16_t s_openups[] = { 205, 9, 364, 180, 365, 366, 1, 183, 142, 5 };
-static const uint16_t s_powercom[] = { 1, 367, 183, 142, 5, 368, 9, 207, 369, 161, 167, 341, 370, 173, 371, 176, 372, 373, 374, 375, 376, 377, 378, 379, 380, 381, 382, 383 };
-static const uint16_t s_powervar[] = { 151, 1, 324, 384, 385 };
-static const uint16_t s_salicru[] = { 151, 1, 142, 141, 5, 145, 216, 180, 207, 162, 217, 166, 370, 168, 167, 334, 335, 176, 173, 222, 20, 25, 386, 36, 57, 44, 101, 89, 387, 25 };
-static const uint16_t s_tripplite[] = { 388, 1, 235, 141, 142, 5, 233, 236, 249, 389, 250, 251, 242, 162, 244, 390, 391, 392, 245, 246, 212, 393, 394, 395, 396, 397, 398, 399, 400, 401, 402, 403, 404 };
-static const uint16_t s_common[] = { 1, 3, 5, 6, 9, 20, 22, 23, 24, 25, 28, 30, 31, 35, 36, 44, 57, 89, 101, 102, 141, 142, 145, 147, 151, 152, 155, 156, 157, 161, 162, 164, 166, 167, 168, 169, 170, 171, 172, 173, 176, 180, 181, 183, 205, 207, 210, 212, 216, 217, 222, 233, 235, 236, 238, 242, 244, 245, 246, 249, 250, 251, 324, 334, 335, 341, 370 };
+static const uint16_t s_cps[] = { 151, 152, 215, 142, 141, 216, 5, 145, 217, 218, 207, 162, 219, 220, 221, 222, 166, 155, 156, 157, 223, 30, 224, 168, 167, 171, 172, 169, 170, 225, 173, 226 };
+static const uint16_t s_delta_ups[] = { 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 1, 239, 141, 181, 240, 5, 9, 241, 242, 243, 244, 89, 101, 245, 162, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255 };
+static const uint16_t s_ecoflow[] = { 162, 256, 257, 255, 254, 258, 242, 9, 259, 164, 260, 261, 262, 1, 141, 145, 147, 181 };
+static const uint16_t s_ever[] = { 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 210, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 36, 31, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 20, 330, 1, 6, 5, 331, 23 };
+static const uint16_t s_idowell[] = { 332, 333, 334, 335, 1, 3, 336, 337, 5, 9, 22, 23, 20, 35, 338, 339, 89, 147, 340, 341, 102 };
+static const uint16_t s_legrand[] = { 342, 343, 344, 339, 345, 346, 347, 348, 349, 1, 350, 3, 351, 352, 207, 212, 353, 354, 28 };
+static const uint16_t s_liebert[] = { 180, 1, 355, 356, 5, 151, 20, 357, 25, 28, 89, 358, 359, 360, 361, 362, 44, 363, 364, 365, 366, 367 };
+static const uint16_t s_openups[] = { 205, 9, 368, 180, 369, 370, 1, 183, 142, 5 };
+static const uint16_t s_powercom[] = { 1, 371, 183, 142, 5, 372, 9, 207, 373, 161, 167, 345, 374, 173, 375, 176, 376, 377, 378, 379, 380, 381, 382, 383, 384, 385, 386, 387 };
+static const uint16_t s_powervar[] = { 151, 1, 328 };
+static const uint16_t s_salicru[] = { 151, 1, 142, 141, 5, 145, 217, 180, 207, 162, 219, 166, 374, 168, 167, 338, 339, 176, 173, 226, 20, 25, 388, 36, 57, 44, 101, 89, 389, 25 };
+static const uint16_t s_tripplite[] = { 390, 1, 239, 141, 142, 5, 237, 240, 253, 391, 254, 255, 246, 162, 248, 392, 393, 394, 249, 250, 212, 395, 396, 397, 398, 399, 400, 401, 402, 403, 404, 405, 406 };
+static const uint16_t s_common[] = { 1, 3, 5, 6, 9, 20, 22, 23, 24, 25, 28, 30, 31, 35, 36, 44, 57, 89, 101, 102, 141, 142, 145, 147, 151, 152, 155, 156, 157, 161, 162, 164, 166, 167, 168, 169, 170, 171, 172, 173, 176, 180, 181, 183, 205, 207, 210, 212, 217, 219, 226, 237, 239, 240, 242, 246, 248, 249, 250, 253, 254, 255, 328, 338, 339, 345, 374 };
 
 static const uint16_t *const s_lists[] = {
     s_explore,
@@ -460,7 +462,7 @@ static const uint16_t s_list_len[] = {
     43,
     14,
     38,
-    28,
+    32,
     37,
     18,
     77,
@@ -469,7 +471,7 @@ static const uint16_t s_list_len[] = {
     22,
     10,
     28,
-    5,
+    3,
     30,
     33,
 };
@@ -616,19 +618,198 @@ const uint16_t *ups_vartab_list(int sub, size_t *len)
     return s_lists[sub];
 }
 
-/* Vendor-page usages a row reads, sorted, for hid_parser's keep test. */
-const uint32_t ups_vartab_vendor_usages[70] = {
-    0xff000040, 0xff000041, 0xff000042, 0xff000044, 0xff000045, 0xff000046,
-    0xff000051, 0xff000052, 0xff000053, 0xff000054, 0xff000060, 0xff000066,
-    0xff000067, 0xff000068, 0xff000069, 0xff00006a, 0xff00006b, 0xff00006c,
-    0xff00006d, 0xff00006e, 0xff00006f, 0xff000070, 0xff000071, 0xff000072,
-    0xff000081, 0xff000082, 0xff000083, 0xff000084, 0xff000085, 0xff000086,
-    0xff00008b, 0xff0100d0, 0xff86007c, 0xff86007d, 0xff86007e, 0xffff0043,
-    0xffff0044, 0xffff0045, 0xffff0046, 0xffff0047, 0xffff0049, 0xffff004b,
-    0xffff004d, 0xffff004e, 0xffff0050, 0xffff0051, 0xffff0052, 0xffff0053,
-    0xffff0056, 0xffff0057, 0xffff0058, 0xffff0059, 0xffff005a, 0xffff005b,
-    0xffff005c, 0xffff005d, 0xffff005e, 0xffff005f, 0xffff0069, 0xffff007c,
-    0xffff007f, 0xffff0081, 0xffff0086, 0xffff0092, 0xffff0097, 0xffff009c,
-    0xffff00ba, 0xffff00f1, 0xffff00f8, 0xffff00f9,
+/* NUT's status lookups: value -> token (ups_nutstatus.h), set or clear. */
+static const ups_st_lkp_t s_lk_apc_linefailcause_frange_info[] = { { 7, 29, 0 }, { 0, 29, 1 } };
+static const ups_st_lkp_t s_lk_apc_linefailcause_vrange_info[] = { { 1, 28, 0 }, { 2, 28, 0 }, { 4, 28, 0 }, { 8, 28, 0 }, { 9, 28, 0 }, { 0, 28, 1 } };
+static const ups_st_lkp_t s_lk_apcstatusflag_info[] = { { 8, 14, 1 }, { 16, 14, 1 }, { 0, 14, 0 } };
+static const ups_st_lkp_t s_lk_awaitingpower_info[] = { { 1, 22, 0 }, { 0, 22, 1 } };
+static const ups_st_lkp_t s_lk_battvolthi_info[] = { { 1, 26, 0 }, { 0, 26, 1 } };
+static const ups_st_lkp_t s_lk_battvoltlo_info[] = { { 1, 25, 0 }, { 0, 25, 1 } };
+static const ups_st_lkp_t s_lk_boost_info[] = { { 1, 9, 0 }, { 0, 9, 1 } };
+static const ups_st_lkp_t s_lk_bypass_auto_info[] = { { 1, 10, 0 }, { 0, 10, 1 } };
+static const ups_st_lkp_t s_lk_bypass_manual_info[] = { { 1, 11, 0 }, { 0, 11, 1 } };
+static const ups_st_lkp_t s_lk_chargerfail_info[] = { { 1, 27, 0 }, { 0, 27, 1 } };
+static const ups_st_lkp_t s_lk_charging_info[] = { { 1, 3, 0 }, { 0, 3, 1 } };
+static const ups_st_lkp_t s_lk_commfault_info[] = { { 1, 17, 0 }, { 0, 17, 1 } };
+static const ups_st_lkp_t s_lk_depleted_info[] = { { 1, 18, 0 }, { 0, 18, 1 } };
+static const ups_st_lkp_t s_lk_discharging_info[] = { { 1, 2, 0 }, { 0, 2, 1 } };
+static const ups_st_lkp_t s_lk_fanfail_info[] = { { 1, 23, 0 }, { 0, 23, 1 } };
+static const ups_st_lkp_t s_lk_frange_info[] = { { 0, 29, 1 }, { 1, 29, 0 } };
+static const ups_st_lkp_t s_lk_fullycharged_info[] = { { 1, 20, 0 }, { 0, 21, 0 } };
+static const ups_st_lkp_t s_lk_lowbatt_info[] = { { 1, 4, 0 }, { 0, 4, 1 } };
+static const ups_st_lkp_t s_lk_mge_onbatt_info[] = { { 1, 0, 1 }, { 0, 0, 0 } };
+static const ups_st_lkp_t s_lk_nobattery_info[] = { { 1, 24, 1 }, { 0, 24, 0 } };
+static const ups_st_lkp_t s_lk_off_info[] = { { 0, 14, 0 }, { 1, 14, 1 } };
+static const ups_st_lkp_t s_lk_online_info[] = { { 1, 0, 0 }, { 0, 1, 0 } };
+static const ups_st_lkp_t s_lk_overheat_info[] = { { 1, 16, 0 }, { 0, 16, 1 } };
+static const ups_st_lkp_t s_lk_overload_info[] = { { 1, 5, 0 }, { 0, 5, 1 } };
+static const ups_st_lkp_t s_lk_replacebatt_info[] = { { 1, 6, 0 }, { 0, 6, 1 } };
+static const ups_st_lkp_t s_lk_shutdownimm_info[] = { { 1, 7, 0 }, { 0, 7, 1 } };
+static const ups_st_lkp_t s_lk_timelimitexpired_info[] = { { 1, 19, 0 }, { 0, 19, 1 } };
+static const ups_st_lkp_t s_lk_trim_info[] = { { 1, 8, 0 }, { 0, 8, 1 } };
+static const ups_st_lkp_t s_lk_vrange_info[] = { { 0, 28, 1 }, { 1, 28, 0 } };
+
+const ups_st_row_t ups_st_rows[77] = {
+    { s_lk_online_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x008500d0 } },  /* online_info */
+    { s_lk_mge_onbatt_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0003, 0x00840002, 0x0084006d } },  /* mge_onbatt_info */
+    { s_lk_lowbatt_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850042 } },  /* lowbatt_info */
+    { s_lk_overload_info, 2, 7, { 0x00840004, 0x00840016, 0x0084001c, 0x00840065, 0x00ff0001, 0x00840002, 0xffff007e } },  /* overload_info */
+    { s_lk_overload_info, 2, 7, { 0x00840004, 0x00840016, 0x0084001c, 0x00840065, 0x00ff0002, 0x00840002, 0xffff007e } },  /* overload_info */
+    { s_lk_overload_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840065 } },  /* overload_info */
+    { s_lk_replacebatt_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x0085004b } },  /* replacebatt_info */
+    { s_lk_replacebatt_info, 2, 6, { 0x00840004, 0xffff0018, 0xffff001a, 0x00ff0002, 0x00840002, 0xffff0093 } },  /* replacebatt_info */
+    { s_lk_trim_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840002, 0x0084006f } },  /* trim_info */
+    { s_lk_boost_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840002, 0x0084006e } },  /* boost_info */
+    { s_lk_vrange_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840002, 0x00840063 } },  /* vrange_info */
+    { s_lk_frange_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840002, 0x00840064 } },  /* frange_info */
+    { s_lk_off_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840061 } },  /* off_info */
+    { s_lk_bypass_auto_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0x00840002, 0x0084006d } },  /* bypass_auto_info */
+    { s_lk_bypass_manual_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0004, 0x00840002, 0x0084006d } },  /* bypass_manual_info */
+    { s_lk_fanfail_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0xffff0077 } },  /* fanfail_info */
+    { s_lk_nobattery_info, 2, 5, { 0x00840004, 0x00840010, 0x00840012, 0x00840002, 0x00840060 } },  /* nobattery_info */
+    { s_lk_chargerfail_info, 2, 5, { 0x00840004, 0x00840010, 0x00840014, 0x00840002, 0x00840062 } },  /* chargerfail_info */
+    { s_lk_battvolthi_info, 2, 5, { 0x00840004, 0x00840010, 0x00840014, 0x00840002, 0xffff0074 } },  /* battvolthi_info */
+    { s_lk_battvolthi_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840002, 0xffff0074 } },  /* battvolthi_info */
+    { s_lk_battvolthi_info, 2, 5, { 0x00840004, 0x00840010, 0x00840012, 0x00840002, 0xffff0074 } },  /* battvolthi_info */
+    { s_lk_battvoltlo_info, 2, 5, { 0x00840004, 0x00840010, 0x00840014, 0x00840002, 0xffff0075 } },  /* battvoltlo_info */
+    { s_lk_mge_onbatt_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840002, 0xffff0075 } },  /* mge_onbatt_info */
+    { s_lk_commfault_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840062 } },  /* commfault_info */
+    { s_lk_overheat_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840067 } },  /* overheat_info */
+    { s_lk_shutdownimm_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840069 } },  /* shutdownimm_info */
+    { s_lk_discharging_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850045 } },  /* discharging_info */
+    { s_lk_charging_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850044 } },  /* charging_info */
+    { s_lk_timelimitexpired_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850043 } },  /* timelimitexpired_info */
+    { s_lk_nobattery_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x008500d1 } },  /* nobattery_info */
+    { s_lk_charging_info, 2, 3, { 0x00840004, 0x00840024, 0x00850044 } },  /* charging_info */
+    { s_lk_discharging_info, 2, 3, { 0x00840004, 0x00840024, 0x00850045 } },  /* discharging_info */
+    { s_lk_online_info, 2, 3, { 0x00840004, 0x00840024, 0x008500d0 } },  /* online_info */
+    { s_lk_lowbatt_info, 2, 3, { 0x00840004, 0x00840024, 0x00850042 } },  /* lowbatt_info */
+    { s_lk_shutdownimm_info, 2, 3, { 0x00840004, 0x00840024, 0x00840069 } },  /* shutdownimm_info */
+    { s_lk_apcstatusflag_info, 3, 3, { 0x00840004, 0x00840024, 0xff860060 } },  /* apcstatusflag_info */
+    { s_lk_apc_linefailcause_vrange_info, 6, 3, { 0x00840004, 0x0084001a, 0xff860052 } },  /* apc_linefailcause_vrange_info */
+    { s_lk_apc_linefailcause_frange_info, 2, 3, { 0x00840004, 0x0084001a, 0xff860052 } },  /* apc_linefailcause_frange_info */
+    { s_lk_fullycharged_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850046 } },  /* fullycharged_info */
+    { s_lk_depleted_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850047 } },  /* depleted_info */
+    { s_lk_boost_info, 2, 3, { 0x00840004, 0x0084001c, 0x0084006e } },  /* boost_info */
+    { s_lk_overload_info, 2, 3, { 0x00840004, 0x0084001c, 0x00840065 } },  /* overload_info */
+    { s_lk_vrange_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x00840063 } },  /* vrange_info */
+    { s_lk_trim_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x0084006f } },  /* trim_info */
+    { s_lk_boost_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x0084006e } },  /* boost_info */
+    { s_lk_overload_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x00840065 } },  /* overload_info */
+    { s_lk_nobattery_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x0084006d } },  /* nobattery_info */
+    { s_lk_overheat_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x00840067 } },  /* overheat_info */
+    { s_lk_commfault_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x00840062 } },  /* commfault_info */
+    { s_lk_awaitingpower_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x00840072 } },  /* awaitingpower_info */
+    { s_lk_commfault_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840073 } },  /* commfault_info */
+    { s_lk_awaitingpower_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840072 } },  /* awaitingpower_info */
+    { s_lk_overload_info, 2, 4, { 0x00840004, 0x00000000, 0xff000016, 0xff000017 } },  /* overload_info */
+    { s_lk_lowbatt_info, 2, 4, { 0x00840004, 0x00000000, 0xff000016, 0xff000018 } },  /* lowbatt_info */
+    { s_lk_boost_info, 2, 4, { 0x00840004, 0x00000000, 0xff000016, 0xff000019 } },  /* boost_info */
+    { s_lk_trim_info, 2, 4, { 0x00840004, 0x00000000, 0xff000016, 0xff00001a } },  /* trim_info */
+    { s_lk_charging_info, 2, 4, { 0x00840004, 0x00000000, 0xff000016, 0xff00001d } },  /* charging_info */
+    { s_lk_replacebatt_info, 2, 4, { 0x00840004, 0x00000000, 0xff000016, 0xff000020 } },  /* replacebatt_info */
+    { s_lk_overload_info, 2, 4, { 0x00840004, 0x00000000, 0xff000030, 0xff000031 } },  /* overload_info */
+    { s_lk_commfault_info, 2, 4, { 0x00840004, 0x00000000, 0xff000030, 0xff000038 } },  /* commfault_info */
+    { s_lk_online_info, 2, 3, { 0x00840004, 0x00840002, 0x008500d0 } },  /* online_info */
+    { s_lk_nobattery_info, 2, 3, { 0x00840004, 0x00840002, 0x008500d1 } },  /* nobattery_info */
+    { s_lk_lowbatt_info, 2, 3, { 0x00840004, 0x00840002, 0x00850042 } },  /* lowbatt_info */
+    { s_lk_boost_info, 2, 3, { 0x00840004, 0x00840002, 0x0084006e } },  /* boost_info */
+    { s_lk_trim_info, 2, 3, { 0x00840004, 0x00840002, 0x0084006f } },  /* trim_info */
+    { s_lk_charging_info, 2, 3, { 0x00840004, 0x00840002, 0x00850044 } },  /* charging_info */
+    { s_lk_commfault_info, 2, 3, { 0x00840004, 0x00840002, 0x00840073 } },  /* commfault_info */
+    { s_lk_discharging_info, 2, 3, { 0x00840004, 0x00840002, 0x00850045 } },  /* discharging_info */
+    { s_lk_replacebatt_info, 2, 3, { 0x00840004, 0x00840002, 0x0085004b } },  /* replacebatt_info */
+    { s_lk_overload_info, 2, 3, { 0x00840004, 0x00840002, 0x00840065 } },  /* overload_info */
+    { s_lk_timelimitexpired_info, 2, 3, { 0x00840004, 0x00840002, 0x00850043 } },  /* timelimitexpired_info */
+    { s_lk_shutdownimm_info, 2, 3, { 0x00840004, 0x00840002, 0x00840069 } },  /* shutdownimm_info */
+    { s_lk_commfault_info, 2, 3, { 0x00840004, 0x0084001c, 0x00840073 } },  /* commfault_info */
+    { s_lk_online_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x008400d0 } },  /* online_info */
+    { s_lk_discharging_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840045 } },  /* discharging_info */
+    { s_lk_charging_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840044 } },  /* charging_info */
+    { s_lk_replacebatt_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x0084004b } },  /* replacebatt_info */
 };
-const size_t ups_vartab_vendor_usage_count = 70;
+static const uint16_t s_st_explore[] = { 0 };
+static const uint16_t s_st_mge[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25 };
+static const uint16_t s_st_apc[] = { 0, 26, 27, 25, 2, 5, 6, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37 };
+static const uint16_t s_st_arduino[] = { 0, 26, 27, 6, 25, 2, 5, 28, 29, 38, 39 };
+static const uint16_t s_st_belkin[] = { 0 };
+static const uint16_t s_st_cps[] = { 0, 27, 26, 2, 38, 28, 6, 40, 41 };
+static const uint16_t s_st_delta_ups[] = { 12, 23, 25, 0, 2, 38, 27, 26, 39, 6, 42, 43, 44, 45, 46, 47, 48, 49 };
+static const uint16_t s_st_ecoflow[] = { 0, 29, 2, 50, 27, 26, 38, 39, 6, 5, 28, 25 };
+static const uint16_t s_st_ever[] = { 0, 51, 29, 50, 26, 6, 5, 24, 25, 52, 53, 54, 55, 56, 57, 58, 59 };
+static const uint16_t s_st_idowell[] = { 0, 29, 2, 27, 50, 26, 12, 23, 6, 5, 25 };
+static const uint16_t s_st_legrand[] = { 0, 2, 27, 26, 41 };
+static const uint16_t s_st_liebert[] = { 0, 2, 27, 26, 5, 12, 23, 25, 8, 9 };
+static const uint16_t s_st_openups[] = { 23, 5, 24, 25, 2, 28, 6, 29 };
+static const uint16_t s_st_powercom[] = { 0, 29, 2, 27, 50, 26, 6, 5, 28, 25, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71 };
+static const uint16_t s_st_powervar[] = { 0, 26, 27, 25, 2, 5, 6, 28, 24, 38, 39 };
+static const uint16_t s_st_salicru[] = { 0, 27, 26, 2, 38, 28, 72, 40, 41, 5, 24 };
+static const uint16_t s_st_tripplite[] = { 23, 25, 0, 2, 38, 27, 26, 39, 6, 73, 74, 75, 76, 42, 43, 44, 45, 47, 48, 49 };
+static const uint16_t s_st_common[] = { 0, 2, 5, 6, 8, 9, 12, 23, 24, 25, 26, 27, 28, 29, 38, 39, 40, 41, 42, 43, 44, 45, 47, 48, 49, 50 };
+static const uint16_t *const s_st_lists[] = {
+    s_st_explore,
+    s_st_mge,
+    s_st_apc,
+    s_st_arduino,
+    s_st_belkin,
+    s_st_cps,
+    s_st_delta_ups,
+    s_st_ecoflow,
+    s_st_ever,
+    s_st_idowell,
+    s_st_legrand,
+    s_st_liebert,
+    s_st_openups,
+    s_st_powercom,
+    s_st_powervar,
+    s_st_salicru,
+    s_st_tripplite,
+};
+static const uint16_t s_st_len[] = {
+    0,
+    26,
+    17,
+    11,
+    0,
+    9,
+    18,
+    12,
+    17,
+    11,
+    5,
+    10,
+    8,
+    22,
+    11,
+    11,
+    20,
+};
+const uint16_t *ups_st_list(int sub, size_t *len)
+{
+    if (sub < 0 || sub >= (int)(sizeof(s_st_lists) / sizeof(s_st_lists[0]))) {
+        *len = 26;
+        return s_st_common;
+    }
+    *len = s_st_len[sub];
+    return s_st_lists[sub];
+}
+
+/* Vendor-page usages a row reads, sorted, for hid_parser's keep test. */
+const uint32_t ups_vartab_vendor_usages[85] = {
+    0xff000017, 0xff000018, 0xff000019, 0xff00001a, 0xff00001d, 0xff000020,
+    0xff000031, 0xff000038, 0xff000040, 0xff000041, 0xff000042, 0xff000044,
+    0xff000045, 0xff000046, 0xff000051, 0xff000052, 0xff000053, 0xff000054,
+    0xff000060, 0xff000066, 0xff000067, 0xff000068, 0xff000069, 0xff00006a,
+    0xff00006b, 0xff00006c, 0xff00006d, 0xff00006e, 0xff00006f, 0xff000070,
+    0xff000071, 0xff000072, 0xff000081, 0xff000082, 0xff000083, 0xff000084,
+    0xff000085, 0xff000086, 0xff00008b, 0xff0100d0, 0xff860052, 0xff860060,
+    0xff86007c, 0xff86007d, 0xff86007e, 0xffff0043, 0xffff0044, 0xffff0045,
+    0xffff0046, 0xffff0047, 0xffff0049, 0xffff004b, 0xffff004d, 0xffff004e,
+    0xffff0050, 0xffff0051, 0xffff0052, 0xffff0053, 0xffff0056, 0xffff0057,
+    0xffff0058, 0xffff0059, 0xffff005a, 0xffff005b, 0xffff005c, 0xffff005d,
+    0xffff005e, 0xffff005f, 0xffff0069, 0xffff0074, 0xffff0075, 0xffff0077,
+    0xffff007c, 0xffff007e, 0xffff007f, 0xffff0081, 0xffff0086, 0xffff0092,
+    0xffff0093, 0xffff0097, 0xffff009c, 0xffff00ba, 0xffff00f1, 0xffff00f8,
+    0xffff00f9,
+};
+const size_t ups_vartab_vendor_usage_count = 85;

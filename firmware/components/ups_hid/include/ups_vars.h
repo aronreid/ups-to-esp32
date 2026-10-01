@@ -23,10 +23,32 @@ int  ups_vars_sub_for(uint16_t vid, uint16_t pid);
 bool ups_vars_row_matches(const hid_report_map_t *map, const hid_field_t *f,
                           const ups_vartab_row_t *r);
 
+/* Is field `f` the one status row `r` names: same usage, same full path? */
+bool ups_vars_st_matches(const hid_report_map_t *map, const hid_field_t *f,
+                         const ups_st_row_t *r);
+
+/* What a UPS's own corrections have decided so far (cps-hid.c's statics, one
+ * set per attached UPS), and how to look up another variable's current value
+ * (battery.voltage.nominal, input.frequency.nominal...). Zero it, then call
+ * ups_vars_state_init() at each attach. */
+typedef struct {
+    bool   cps_scale;               /* 0764:0501: NUT's cps_battery_scale() */
+    bool   batt_checked;
+    double batt_scale;
+    bool   freq_checked[2];         /* [0] input, [1] output */
+    double freq_scale[2];
+    bool (*lookup)(void *ctx, const char *name, double *value);
+    void  *lookup_ctx;
+} ups_vars_state_t;
+
+void ups_vars_state_init(ups_vars_state_t *st, uint16_t vid, uint16_t pid,
+                         bool (*lookup)(void *, const char *, double *), void *ctx);
+
 /* The value NUT would publish for row `r` from one report's payload, or false
- * for no value: not in the lookup, or outside what any working UPS reports.
- * VCONV_STRINGID needs a USB read and is not handled here (false). */
-bool ups_vars_format(const ups_vartab_row_t *r, const hid_field_t *f,
+ * for no value: not in the lookup, outside what any working UPS reports, or
+ * (CyberPower battery voltage) not decidable yet. VCONV_STRINGID needs a USB
+ * read and is not handled here (false). */
+bool ups_vars_format(ups_vars_state_t *st, const ups_vartab_row_t *r, const hid_field_t *f,
                      const uint8_t *payload, int len, char *out, size_t cap);
 
 #endif

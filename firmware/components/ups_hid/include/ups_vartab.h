@@ -29,6 +29,12 @@ typedef enum {
     VCONV_DIV100,
     VCONV_STRINGID,  /* the value is a USB string descriptor index */
     VCONV_HEX,
+    /* cps-hid.c, ported in ups_vars.c; the scale corrections only on
+     * CyberPower 0764:0501, where NUT enables them. */
+    VCONV_CPS_BATTVOLT,   /* x2/3 when the first reading is > 1.4x nominal */
+    VCONV_CPS_BATTCHARGE, /* clamped to 100 */
+    VCONV_CPS_INFREQ,     /* x0.1 when it reads in tenths of a hertz */
+    VCONV_CPS_OUTFREQ,
 } ups_vconv_t;
 
 /* How often NUT reads it: every poll, now and then, or once at enumeration. */
@@ -59,6 +65,19 @@ extern const size_t           ups_vartab_id_count;
  * parser keeps fields on exactly these and drops the rest of a vendor page. */
 extern const uint32_t ups_vartab_vendor_usages[];
 extern const size_t   ups_vartab_vendor_usage_count;
+
+/* NUT's status collectors ("BOOL" rows): a HID path whose value, through one
+ * of NUT's lookups, sets or clears a status token (ups_nutstatus.h). */
+typedef struct { int32_t value; uint8_t token; uint8_t clear; } ups_st_lkp_t;
+typedef struct {
+    const ups_st_lkp_t *lk;
+    uint8_t             nlk;
+    uint8_t             depth;
+    uint32_t            node[UPS_VARTAB_MAX_NODES];
+} ups_st_row_t;
+extern const ups_st_row_t ups_st_rows[];
+/* The ordered status row list for subdriver `sub`, or the common one for -1. */
+const uint16_t *ups_st_list(int sub, size_t *len);
 
 /* The ordered row list for subdriver `sub`, or the common list for -1. */
 const uint16_t *ups_vartab_list(int sub, size_t *len);

@@ -7,6 +7,7 @@
 #include "usb_guard.h"
 #include "ups_vartab.h"
 #include "ups_vars.h"
+#include "ups_nutstatus.h"
 #include "board.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -393,41 +394,86 @@ static void usb_lib_task(void *arg)
 
 /* Walk the configuration descriptor for a HID interface and its report
  * descriptor length. Generic: matches on class, never on VID/PID. */
+/* Every HID interface on the device, in order. A composite device can have
+ * several, and the UPS is not always the first: a Liebert PSI5 (10af:0002)
+ * puts a 27-byte vendor tunnel on interface 0 and the UPS on 1; NUT's Arduino
+ * and Powervar subdrivers name interfaces 2 and 1. choose_hid_interface()
+ * picks by content, not by a table of numbers. */
+#define MAX_HID_IFACES 4
+static struct { uint8_t iface; uint16_t desc_len; uint8_t ep; uint16_t mps; } s_hid_cand[MAX_HID_IFACES];
+static size_t s_hid_cand_n;
+
 static bool find_hid_interface(const usb_config_desc_t *cfg)
 {
     int offset = 0;
     const usb_standard_desc_t *d = (const usb_standard_desc_t *)cfg;
-    bool in_hid_iface = false, found = false;
+    int cur = -1;                           /* index in s_hid_cand, or -1 */
 
-    s_intr_ep = 0;
-    s_intr_mps = 0;
+    s_hid_cand_n = 0;
     while ((d = usb_parse_next_descriptor(d, cfg->wTotalLength, &offset)) != NULL) {
         if (d->bDescriptorType == USB_B_DESCRIPTOR_TYPE_INTERFACE) {
-            /* The first HID interface is the one used; a second one after it
-             * ends the search rather than replacing it. */
-            if (found) break;
             const usb_intf_desc_t *i = (const usb_intf_desc_t *)d;
-            in_hid_iface = (i->bInterfaceClass == USB_CLASS_HID);
-            if (in_hid_iface) s_hid_iface = i->bInterfaceNumber;
-        } else if (in_hid_iface && d->bDescriptorType == HID_DESC_TYPE) {
+            cur = -1;
+            if (i->bInterfaceClass == USB_CLASS_HID && i->bAlternateSetting == 0 &&
+                s_hid_cand_n < MAX_HID_IFACES) {
+                cur = (int)s_hid_cand_n;
+                s_hid_cand[cur].iface = i->bInterfaceNumber;
+                s_hid_cand[cur].desc_len = 0;
+                s_hid_cand[cur].ep = 0;
+                s_hid_cand[cur].mps = 0;
+            }
+        } else if (cur >= 0 && d->bDescriptorType == HID_DESC_TYPE) {
             /* HID descriptor: wDescriptorLength is at offset 7. */
             const uint8_t *raw = (const uint8_t *)d;
-            if (d->bLength >= 9) {
-                s_report_desc_len = (uint16_t)(raw[7] | (raw[8] << 8));
-                found = true;
+            if (d->bLength >= 9 && !s_hid_cand[cur].desc_len) {
+                s_hid_cand[cur].desc_len = (uint16_t)(raw[7] | (raw[8] << 8));
+                if ((size_t)cur == s_hid_cand_n) s_hid_cand_n++;
             }
-        } else if (in_hid_iface && d->bDescriptorType == USB_B_DESCRIPTOR_TYPE_ENDPOINT) {
-            /* The endpoint descriptors follow the HID descriptor, so the scan
-             * carries on past it. Only the legacy Tripp Lite path reads this
-             * endpoint; HID Power Devices are polled with GET_REPORT. */
+        } else if (cur >= 0 && d->bDescriptorType == USB_B_DESCRIPTOR_TYPE_ENDPOINT) {
+            /* The endpoint descriptors follow the HID descriptor. Only the
+             * legacy Tripp Lite path reads this endpoint; HID Power Devices
+             * are polled with GET_REPORT. */
             const usb_ep_desc_t *ep = (const usb_ep_desc_t *)d;
-            if ((ep->bEndpointAddress & 0x80) && (ep->bmAttributes & 0x03) == 0x03 && !s_intr_ep) {
-                s_intr_ep = ep->bEndpointAddress;
-                s_intr_mps = ep->wMaxPacketSize & 0x7FF;
+            if ((ep->bEndpointAddress & 0x80) && (ep->bmAttributes & 0x03) == 0x03 &&
+                !s_hid_cand[cur].ep) {
+                s_hid_cand[cur].ep = ep->bEndpointAddress;
+                s_hid_cand[cur].mps = ep->wMaxPacketSize & 0x7FF;
             }
         }
     }
-    return found;
+    if (!s_hid_cand_n) return false;
+    s_hid_iface = s_hid_cand[0].iface;      /* the default: the first */
+    s_report_desc_len = s_hid_cand[0].desc_len;
+    s_intr_ep = s_hid_cand[0].ep;
+    s_intr_mps = s_hid_cand[0].mps;
+    return true;
+}
+
+static int ctrl_in(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
+                   uint16_t wIndex, uint16_t wLength, uint8_t *out);
+
+/* With more than one HID interface, the first whose report descriptor is a
+ * UPS's (hid_is_power_device()). None is: keep the first, as before. */
+static void choose_hid_interface(void)
+{
+    if (s_hid_cand_n < 2) return;
+    for (size_t k = 0; k < s_hid_cand_n; k++) {
+        uint16_t len = s_hid_cand[k].desc_len;
+        if (!len || len > REPORT_DESC_MAX) continue;
+        int n = ctrl_in(0x81, REQ_GET_DESCRIPTOR, (uint16_t)(HID_REPORT_DESC_TYPE << 8),
+                        s_hid_cand[k].iface, len, s_report_desc);
+        if (n > 0 && hid_is_power_device(s_report_desc, (size_t)n)) {
+            s_hid_iface = s_hid_cand[k].iface;
+            s_report_desc_len = s_hid_cand[k].desc_len;
+            s_intr_ep = s_hid_cand[k].ep;
+            s_intr_mps = s_hid_cand[k].mps;
+            ESP_LOGI(TAG, "%u HID interfaces; the UPS is interface %u",
+                     (unsigned)s_hid_cand_n, s_hid_iface);
+            return;
+        }
+    }
+    ESP_LOGW(TAG, "%u HID interfaces, none a UPS descriptor; using interface %u",
+             (unsigned)s_hid_cand_n, s_hid_iface);
 }
 
 /* Blocking interrupt IN read. Returns bytes read, or -1 on timeout or error.
@@ -653,6 +699,7 @@ static bool enumerate(void)
         return false;
     }
 
+    choose_hid_interface();
     if (usb_host_interface_claim(s_client, s_dev, s_hid_iface, 0) != ESP_OK) {
         ESP_LOGE(TAG, "interface_claim(%u) failed", s_hid_iface);
         return false;
@@ -883,6 +930,26 @@ static int get_feature(uint8_t report_id, uint8_t *out, uint8_t want)
     return report_payload(buf, n, report_id, out, want);
 }
 
+/* The every-poll reads' bytes (poll_values), kept so NUT's table variables
+ * and status rows on the same reports use them rather than lag behind on the
+ * slower rotation. A BE600M1's input.voltage stayed at 122 V through a whole
+ * outage before this: the table's copy was minutes stale, the fixed one not. */
+static uint8_t s_qpay[MAX_POLL_REPORTS][REPORT_BYTES_MAX];
+static int     s_qgot[MAX_POLL_REPORTS];
+
+/* This poll's bytes for report `rid`, if the every-poll set read at least
+ * `need` of them; NULL otherwise. */
+static const uint8_t *quick_payload(uint8_t rid, uint32_t need, int *len)
+{
+    for (size_t i = 0; i < s_poll_count; i++) {
+        if (s_poll_rid[i] != rid) continue;
+        if (s_qgot[i] <= 0 || (uint32_t)s_qgot[i] < need) return NULL;
+        *len = s_qgot[i];
+        return s_qpay[i];
+    }
+    return NULL;
+}
+
 /* ---- NUT's variable tables (ups_vartab.h) ------------------------------
  *
  * Everything beyond the handful of values above: a UPS gets the rows of the
@@ -910,12 +977,50 @@ static uint8_t     s_var_bytes[MAX_VAR_REPORTS];
 static bool        s_var_static_done[MAX_VAR_REPORTS];
 static size_t      s_var_rcount, s_var_next;
 static const char *s_var_table = "none";
+static ups_vars_state_t s_var_state;       /* ups_task only */
+
+/* NUT's ups.status (ups_nutstatus.h), from NUT's status rows for this UPS.
+ * Used only when a bound row reports the power state (online/offline): a
+ * partial table must never make ups.status worse than the fixed flags. */
+#define MAX_ST_SLOTS    32
+#define MAX_ST_REPORTS  8
+static struct { const ups_st_row_t *row; const hid_field_t *f; } s_st[MAX_ST_SLOTS];
+static size_t   s_st_count;
+static uint8_t  s_st_rid[MAX_ST_REPORTS], s_st_bytes[MAX_ST_REPORTS];
+static size_t   s_st_rcount;
+static bool     s_st_power;                 /* a row gives online/offline */
+static uint32_t s_st_bits;                  /* NUT's ups_status: persists */
+static bool     s_nst_valid;                /* readers take s_lock */
+static char     s_nst_status[64], s_nst_alarm[200];
+static const char *s_nst_reason;
+
+/* Another table variable's current value, for the corrections that depend on
+ * one (a CyberPower's battery.voltage on its battery.voltage.nominal). Runs in
+ * ups_task, the only writer of s_vars, so it reads them without the lock. */
+static bool var_lookup(void *ctx, const char *name, double *v)
+{
+    (void)ctx;
+    for (size_t i = 0; i < s_var_count; i++) {
+        if (s_vars[i].valid && !strcmp(s_vars[i].row->name, name)) {
+            char *end;
+            double d = strtod(s_vars[i].value, &end);
+            if (end == s_vars[i].value) return false;
+            *v = d;
+            return true;
+        }
+    }
+    return false;
+}
 
 static void vars_clear(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_var_count = 0;
+    s_nst_valid = false;
     xSemaphoreGive(s_lock);
+    s_st_count = s_st_rcount = 0;
+    s_st_power = false;
+    s_st_bits = 0;
     s_var_rcount = s_var_next = 0;
     memset(s_var_static_done, 0, sizeof(s_var_static_done));
     s_var_table = "none";
@@ -956,7 +1061,37 @@ static void bind_vars(uint16_t vid, uint16_t pid)
         s_vars[count].value[0] = '\0';
         count++;
     }
+    /* NUT's status rows: the first path this UPS has, per row, in order. */
+    size_t sn;
+    const uint16_t *sl = ups_st_list(sub, &sn);
+    for (size_t i = 0; i < sn && s_st_count < MAX_ST_SLOTS; i++) {
+        const ups_st_row_t *r = &ups_st_rows[sl[i]];
+        const hid_field_t *f = NULL;
+        for (size_t k = 0; k < s_map.count && !f; k++) {
+            const hid_field_t *c = &s_map.fields[k];
+            if (c->item_type == HID_ITEM_FEATURE && ups_vars_st_matches(&s_map, c, r)) f = c;
+        }
+        if (!f) continue;
+        uint32_t need = ((uint32_t)f->bit_offset + f->bit_size + 7) / 8;
+        if (need > REPORT_BYTES_MAX) continue;
+        size_t j;
+        for (j = 0; j < s_st_rcount && s_st_rid[j] != f->report_id; j++) { }
+        if (j == s_st_rcount) {
+            if (s_st_rcount >= MAX_ST_REPORTS) continue;
+            s_st_rid[j] = f->report_id; s_st_bytes[j] = 0; s_st_rcount++;
+        }
+        if (need > s_st_bytes[j]) s_st_bytes[j] = (uint8_t)need;
+        s_st[s_st_count].row = r;
+        s_st[s_st_count].f = f;
+        s_st_count++;
+        for (size_t k = 0; k < r->nlk; k++) {
+            if (r->lk[k].token == NST_ONLINE || r->lk[k].token == NST_OFFLINE) s_st_power = true;
+        }
+    }
+    ESP_LOGI(TAG, "%u NUT status rows over %u reports%s", (unsigned)s_st_count,
+             (unsigned)s_st_rcount, s_st_power ? "" : " (no power state: fixed flags kept)");
     s_var_table = sub >= 0 ? ups_vartab_subs[sub].name : "common";
+    ups_vars_state_init(&s_var_state, vid, pid, var_lookup, NULL);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_var_count = count;
     xSemaphoreGive(s_lock);
@@ -964,37 +1099,110 @@ static void bind_vars(uint16_t vid, uint16_t pid)
              (unsigned)count, s_var_table, (unsigned)s_var_rcount);
 }
 
+/* NUT's status rows, every poll: each value through its lookup to a token,
+ * then usbhid-ups's own ups_status_set(). Not while ups_task is holding the
+ * status through a post-self-test glitch (status_hold.h): the words NUT would
+ * build from an all-zero read are exactly what that hold exists to stop. */
+static void poll_status(float charge)
+{
+    if (!s_st_count || !s_st_power) return;
+    for (size_t j = 0; j < s_st_rcount; j++) {
+        static uint8_t buf[REPORT_BYTES_MAX];
+        int got = 0;
+        const uint8_t *pl = quick_payload(s_st_rid[j], s_st_bytes[j], &got);
+        if (!pl) { got = get_feature(s_st_rid[j], buf, s_st_bytes[j]); pl = buf; }
+        if (got <= 0) continue;
+        for (size_t k = 0; k < s_st_count; k++) {
+            if (s_st[k].f->report_id != s_st_rid[j]) continue;
+            long v = lroundf(hid_extract(s_st[k].f, pl, (size_t)got));
+            const ups_st_row_t *r = s_st[k].row;
+            for (size_t e = 0; e < r->nlk; e++) {
+                if (r->lk[e].value == v) {
+                    ups_nutstatus_apply(&s_st_bits, r->lk[e].token, r->lk[e].clear);
+                    break;
+                }
+            }
+        }
+    }
+    char st[sizeof(s_nst_status)], al[sizeof(s_nst_alarm)];
+    ups_nutstatus_string(s_st_bits, ups_valid(charge) ? (int)lroundf(charge) : -1, st, sizeof(st));
+    ups_nutstatus_alarm(s_st_bits, al, sizeof(al));
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!s_data.status_hold_since_us) {
+        strlcpy(s_nst_status, st, sizeof(s_nst_status));
+        strlcpy(s_nst_alarm, al, sizeof(s_nst_alarm));
+        s_nst_reason = ups_nutstatus_transfer_reason(s_st_bits);
+        s_nst_valid = true;
+    }
+    xSemaphoreGive(s_lock);
+}
+
+bool ups_hid_nut_status(char *status, size_t scap, char *alarm, size_t acap, const char **reason)
+{
+    if (!s_lock) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool ok = s_nst_valid;
+    if (ok) {
+        strlcpy(status, s_nst_status, scap);
+        strlcpy(alarm, s_nst_alarm, acap);
+        *reason = s_nst_reason;
+    }
+    xSemaphoreGive(s_lock);
+    return ok;
+}
+
 /* A few more reports each poll, round-robin. Runs only in ups_task. */
+static void update_slots(uint8_t rid, const uint8_t *pl, int got, bool *all_static);
+
 static void poll_vars(void)
 {
+    /* Reports the every-poll set already read this time: as fresh as the
+     * fixed values, and no extra USB traffic. */
+    for (size_t i = 0; i < s_var_rcount; i++) {
+        int got = 0;
+        const uint8_t *pl = quick_payload(s_var_rid[i], s_var_bytes[i], &got);
+        if (pl) update_slots(s_var_rid[i], pl, got, NULL);
+    }
     int reads = 0;
     for (size_t tries = 0; reads < VAR_READS_PER_POLL && tries < s_var_rcount; tries++) {
         size_t i = s_var_next;
         s_var_next = (s_var_next + 1) % s_var_rcount;
         if (s_var_static_done[i]) continue;
+        int qlen;
+        if (quick_payload(s_var_rid[i], s_var_bytes[i], &qlen)) continue;   /* done above */
         static uint8_t pl[REPORT_BYTES_MAX];
         int got = get_feature(s_var_rid[i], pl, s_var_bytes[i]);
         reads++;
         bool all_static = true;
-        for (size_t k = 0; k < s_var_count; k++) {
-            var_slot_t *sl = &s_vars[k];
-            if (sl->f->report_id != s_var_rid[i]) continue;
-            if (sl->row->poll != VPOLL_STATIC) all_static = false;
-            char buf[sizeof(sl->value)];
-            bool ok = false;
-            if (got > 0 && sl->row->conv == VCONV_STRINGID) {
-                /* A string descriptor index: fetched here, where USB is. */
-                long ix = (long)hid_extract_raw(sl->f, pl, (size_t)got);
-                if (ix > 0 && ix <= 255) { read_string((uint8_t)ix, buf, sizeof(buf)); ok = buf[0]; }
-            } else if (got > 0) {
-                ok = ups_vars_format(sl->row, sl->f, pl, got, buf, sizeof(buf));
-            }
-            xSemaphoreTake(s_lock, portMAX_DELAY);
-            sl->valid = ok;
-            if (ok) strlcpy(sl->value, buf, sizeof(sl->value));
-            xSemaphoreGive(s_lock);
-        }
+        update_slots(s_var_rid[i], pl, got, &all_static);
         if (got > 0 && all_static) s_var_static_done[i] = true;
+    }
+}
+
+/* Every table variable on report `rid`, from its bytes (`got` <= 0: a failed
+ * read, so they go invalid). `all_static` is cleared if any is not static;
+ * NULL means this is the every-poll path, where a string that already has a
+ * value is not fetched again: strings do not change, USB reads cost. */
+static void update_slots(uint8_t rid, const uint8_t *pl, int got, bool *all_static)
+{
+    for (size_t k = 0; k < s_var_count; k++) {
+        var_slot_t *sl = &s_vars[k];
+        if (sl->f->report_id != rid) continue;
+        if (all_static && sl->row->poll != VPOLL_STATIC) *all_static = false;
+        if (!all_static && sl->row->conv == VCONV_STRINGID && sl->valid) continue;
+        char buf[sizeof(sl->value)];
+        bool ok = false;
+        if (got > 0 && sl->row->conv == VCONV_STRINGID) {
+            /* A string descriptor index: fetched here, where USB is. */
+            long ix = (long)hid_extract_raw(sl->f, pl, (size_t)got);
+            if (ix > 0 && ix <= 255) { read_string((uint8_t)ix, buf, sizeof(buf)); ok = buf[0]; }
+        } else if (got > 0) {
+            ok = ups_vars_format(&s_var_state, sl->row, sl->f, pl, got, buf, sizeof(buf));
+        }
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        sl->valid = ok;
+        if (ok) strlcpy(sl->value, buf, sizeof(sl->value));
+        xSemaphoreGive(s_lock);
     }
 }
 
@@ -1153,8 +1361,8 @@ static bool poll_values(ups_data_t *d)
 {
     /* Static, not on the stack: 16 x 63 bytes is a fifth of ups_task's. Only
      * ups_task calls this. */
-    static uint8_t payload[MAX_POLL_REPORTS][REPORT_BYTES_MAX];
-    int     got[MAX_POLL_REPORTS];
+    uint8_t (*payload)[REPORT_BYTES_MAX] = s_qpay;
+    int     *got = s_qgot;
     bool    any = false;
 
     for (size_t i = 0; i < s_poll_count; i++) {
@@ -1442,7 +1650,10 @@ static void ups_task(void *arg)
         }
         uint32_t failures = s_data.poll_failures;
         xSemaphoreGive(s_lock);
-        if (do_vars) poll_vars();           /* takes s_lock itself */
+        if (do_vars) {                      /* each takes s_lock itself */
+            poll_status(s_data.battery_charge);
+            poll_vars();
+        }
 
         if (ok || !pollable) {
             /* A good poll, or nothing to poll: either way the next UPS to

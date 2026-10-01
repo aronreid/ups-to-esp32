@@ -18,6 +18,26 @@ already treats prereleases.
 
 ## Unreleased
 
+- CyberPower UPSes now report battery voltage, with NUT's own corrections:
+  some CP-series units (USB ID 0764:0501) report battery voltage 1.5 times
+  too high and frequency in tenths of a hertz, and the board now fixes both
+  as NUT does. Battery charge is capped at 100%.
+- ups.status is now built exactly the way NUT's own driver builds it, from
+  NUT's per-make status tables, so it can report TRIM, BOOST, BYPASS and CAL
+  as well as on mains, on battery, low battery, overload and replace battery.
+  NUT's ups.alarm messages (for example "Replace battery!") and
+  input.transfer.reason are published too. A UPS whose table does not give
+  its power state keeps the board's previous status logic.
+- UPSes that present more than one USB HID interface are now found on the
+  right one. Some (the Liebert PSI5, for one) put a different device first,
+  and the board used to talk to that instead of the UPS.
+- NUT clients now get each value the way NUT itself reads it for your make of
+  UPS, where the two differ: for example dates as 2014/02/21.
+- A battery voltage far from the battery's own rated voltage (under half, or
+  over 1.6 times) is dropped rather than published.
+
+## v0.14.2 -- 2026-09-30
+
 - Many more readings from your UPS, over NUT and on the page ("More from
   this UPS"). The board now uses the same per-make tables NUT itself uses, and
   publishes everything your UPS actually reports: nominal voltages and power,

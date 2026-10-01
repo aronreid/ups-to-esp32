@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 int ups_vars_sub_for(uint16_t vid, uint16_t pid)
 {
@@ -17,6 +18,15 @@ int ups_vars_sub_for(uint16_t vid, uint16_t pid)
 
 bool ups_vars_row_matches(const hid_report_map_t *map, const hid_field_t *f,
                           const ups_vartab_row_t *r)
+{
+    if ((((uint32_t)f->usage_page << 16) | f->usage) != r->node[r->depth - 1]) return false;
+    const hid_path_t *p = &map->paths[f->path];
+    if (p->depth != r->depth - 1) return false;
+    return memcmp(p->node, r->node, p->depth * sizeof(uint32_t)) == 0;
+}
+
+bool ups_vars_st_matches(const hid_report_map_t *map, const hid_field_t *f,
+                         const ups_st_row_t *r)
 {
     if ((((uint32_t)f->usage_page << 16) | f->usage) != r->node[r->depth - 1]) return false;
     const hid_path_t *p = &map->paths[f->path];
@@ -43,8 +53,81 @@ static bool fmt_num(const char *name, double v, int dec, char *out, size_t cap)
     return true;
 }
 
-bool ups_vars_format(const ups_vartab_row_t *r, const hid_field_t *f,
+void ups_vars_state_init(ups_vars_state_t *st, uint16_t vid, uint16_t pid,
+                         bool (*lookup)(void *, const char *, double *), void *ctx)
+{
+    memset(st, 0, sizeof(*st));
+    /* cps-hid.c enables its scale corrections for exactly one ID, through
+     * cps_battery_scale() in its device table. */
+    st->cps_scale = (vid == 0x0764 && pid == 0x0501);
+    st->batt_scale = 1.0;
+    st->freq_scale[0] = st->freq_scale[1] = 1.0;
+    st->lookup = lookup;
+    st->lookup_ctx = ctx;
+}
+
+static double lookup(ups_vars_state_t *st, const char *name)
+{
+    double v = 0;
+    if (st->lookup && st->lookup(st->lookup_ctx, name, &v)) return v;
+    return 0;
+}
+
+/* cps-hid.c cps_adjust_frequency_scale(), line for line: decide once whether
+ * this unit reports hertz or tenths of a hertz, from the nominal frequency
+ * and range if it has them, else the 50 Hz and 60 Hz bands. */
+static void cps_freq_decide(ups_vars_state_t *st, double freq, int out)
+{
+    if (st->freq_checked[out]) return;
+    double nom  = lookup(st, out ? "output.frequency.nominal" : "input.frequency.nominal");
+    double low  = lookup(st, out ? "output.frequency.low"     : "input.frequency.low");
+    double high = lookup(st, out ? "output.frequency.high"    : "input.frequency.high");
+    if (nom == 0) {
+        if      (45 < low && low <= 50)          nom = 50;
+        else if (50 <= high && high <= 55)       nom = 50;
+        else if (45 < freq && freq <= 55)        nom = 50;
+        else if (450 < freq && freq <= 550)      nom = 50;
+        else if (55 < low && low <= 60)          nom = 60;
+        else if (60 <= high && high <= 65)       nom = 60;
+        else if (55 < freq && freq <= 65)        nom = 60;
+        else if (550 < freq && freq <= 650)      nom = 60;
+    }
+    if (low == 0)  low  = (nom == 0) ? 45.0 : nom * 0.95;
+    if (high == 0) high = (nom == 0) ? 65.0 : nom * 1.05;
+    if (low <= freq && freq <= high) {
+        st->freq_scale[out] = 1.0;  st->freq_checked[out] = true;
+    } else if (low <= freq / 10.0 && freq / 10.0 <= high) {
+        st->freq_scale[out] = 0.1;  st->freq_checked[out] = true;
+    }                               /* else: undecided, try again next read */
+}
+
+static bool format_inner(ups_vars_state_t *st, const ups_vartab_row_t *r, const hid_field_t *f,
+                         const uint8_t *pl, int len, char *out, size_t cap);
+
+/* A battery voltage against its own nominal. Real packs sit near 0.85-1.2x;
+ * outside 0.5-1.6x the reading is wrong, not the battery: NUT's own dumps
+ * include a PR1500RT2U at 2.3 V on a 22 V pack, and a PowerWalker VI 750
+ * (CyberPower 0601) reads 72 V on 12 V. Dropped rather than published. Both
+ * numbers wrong by the same factor (an OL1000EXL: 402 on 360) cannot be told
+ * apart from right here, and NUT publishes it the same. */
+static bool battery_plausible(ups_vars_state_t *st, const char *out)
+{
+    double nom = lookup(st, "battery.voltage.nominal");
+    if (nom <= 0) return true;
+    double v = strtod(out, NULL);
+    return v >= 0.5 * nom && v <= 1.6 * nom;
+}
+
+bool ups_vars_format(ups_vars_state_t *st, const ups_vartab_row_t *r, const hid_field_t *f,
                      const uint8_t *pl, int len, char *out, size_t cap)
+{
+    if (!format_inner(st, r, f, pl, len, out, cap)) return false;
+    if (!strcmp(r->name, "battery.voltage") && !battery_plausible(st, out)) return false;
+    return true;
+}
+
+static bool format_inner(ups_vars_state_t *st, const ups_vartab_row_t *r, const hid_field_t *f,
+                         const uint8_t *pl, int len, char *out, size_t cap)
 {
     double v = hid_extract(f, pl, (size_t)len);
     long iv = (long)v;
@@ -82,6 +165,25 @@ bool ups_vars_format(const ups_vartab_row_t *r, const hid_field_t *f,
     case VCONV_HEX:
         snprintf(out, cap, "%08lx", (unsigned long)iv);
         return true;
+    case VCONV_CPS_BATTCHARGE:             /* cps_battcharge_fun */
+        return fmt_num(r->name, v < 100.0 ? v : 100.0, 0, out, cap);
+    case VCONV_CPS_BATTVOLT:               /* cps_battvolt_fun */
+        if (st->cps_scale && !st->batt_checked) {
+            /* cps_adjust_battery_scale(). NUT publishes the unscaled value
+             * until the nominal is known; a value that may be 1.5x wrong is
+             * held back here instead. */
+            double nom = lookup(st, "battery.voltage.nominal");
+            if (nom == 0) return false;
+            if (v / nom > 1.4) st->batt_scale = 2.0 / 3;
+            st->batt_checked = true;
+        }
+        return fmt_num(r->name, st->batt_scale * v, 1, out, cap);
+    case VCONV_CPS_INFREQ:
+    case VCONV_CPS_OUTFREQ: {              /* cps_input_freq_fun, cps_output_freq_fun */
+        int o = (r->conv == VCONV_CPS_OUTFREQ);
+        if (st->cps_scale) cps_freq_decide(st, v, o);
+        return fmt_num(r->name, st->freq_scale[o] * v, 1, out, cap);
+    }
     case VCONV_STRINGID:
     default:
         return false;

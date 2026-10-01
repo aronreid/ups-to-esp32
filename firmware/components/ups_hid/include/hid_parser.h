@@ -118,6 +118,12 @@ uint32_t hid_extract_raw(const hid_field_t *f, const uint8_t *report, size_t len
 
 bool hid_to_raw(const hid_field_t *f, double physical, bool round_up, uint32_t *raw);
 
+/* Is this report descriptor a UPS's: does a top-level collection belong to
+ * the USB Power Pages (0x84-0x87: Power Device, Battery System...)? On a composite
+ * device the UPS is not always the first HID interface: a Liebert PSI5
+ * (10af:0002) has a 27-byte vendor tunnel on interface 0 and the UPS on 1. */
+bool hid_is_power_device(const uint8_t *desc, size_t len);
+
 /* Vendor-page usages (page << 16 | usage, sorted) worth keeping. Fields on
  * pages 0x84/0x85 are always kept; a field on a vendor page (>= 0xFF00) only
  * if its usage is in this list. NULL (the default): no vendor fields. An

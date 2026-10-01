@@ -48,12 +48,20 @@ static int nut_emit_var(char *buf, size_t cap, const char *name,
  * shut down because the board could not read its UPS. */
 static bool stale(const ups_data_t *d)
 {
+    /* NUT's own status where this UPS has it: empty means no power state,
+     * which NUT's driver reports as stale too. Else the fixed flags. */
+    char st[64], al[8];
+    const char *why;
+    if (ups_hid_nut_status(st, sizeof(st), al, sizeof(al), &why)) return st[0] == '\0';
     return d->status == UPS_STATUS_UNKNOWN;
 }
 
 static void nut_status_string(const ups_data_t *d, char *out, size_t cap)
 {
     out[0] = '\0';
+    char al[8];
+    const char *why;
+    if (ups_hid_nut_status(out, cap, al, sizeof(al), &why)) return;   /* NUT's own */
     if (d->status == UPS_STATUS_UNKNOWN) { snprintf(out, cap, "OFF"); return; }
     if (d->status & UPS_STATUS_ONLINE)       strlcat(out, "OL ", cap);
     if (d->status & UPS_STATUS_ONBATT)       strlcat(out, "OB ", cap);
@@ -160,6 +168,17 @@ static int emit_str(char *buf, size_t cap, const char *name, const char *val)
 
 /* Every variable this UPS currently has a value for. Used by LIST VAR, and
  * scanned by GET VAR so the two can never disagree. */
+/* True if NUT's own table for this UPS has `name` with a value. Where it does,
+ * that one is published and the fixed one below is not: the table's row is
+ * the exact path NUT reads, with NUT's conversions (a CyberPower's battery
+ * voltage and frequency corrections, its charge clamp), where the fixed set
+ * matches more loosely and converts nothing. */
+static bool in_table(const char *name)
+{
+    char v[4];
+    return ups_hid_var_find(name, v, sizeof(v));
+}
+
 static int build_vars(const ups_data_t *d, char *buf, size_t cap)
 {
     const esp_app_desc_t *app = esp_app_get_description();
@@ -174,21 +193,29 @@ static int build_vars(const ups_data_t *d, char *buf, size_t cap)
     n += emit_str(buf + n, cap - n, "ups.model", d->model);
     n += emit_str(buf + n, cap - n, "ups.serial", d->serial);
     n += emit_str(buf + n, cap - n, "ups.status", status);
-    n += emit_str(buf + n, cap - n, "ups.beeper.status", beeper_word(d->beeper));
-    n += emit_str(buf + n, cap - n, "ups.test.result", test_word(d->test_result));
-    n += emit_str(buf + n, cap - n, "battery.mfr.date", d->battery_mfr_date);
+    {
+        char st[64], alarm[200];
+        const char *why = NULL;
+        if (ups_hid_nut_status(st, sizeof(st), alarm, sizeof(alarm), &why)) {
+            if (alarm[0]) n += emit_str(buf + n, cap - n, "ups.alarm", alarm);
+            if (why)      n += emit_str(buf + n, cap - n, "input.transfer.reason", why);
+        }
+    }
+    if (!in_table("ups.beeper.status")) n += emit_str(buf + n, cap - n, "ups.beeper.status", beeper_word(d->beeper));
+    if (!in_table("ups.test.result")) n += emit_str(buf + n, cap - n, "ups.test.result", test_word(d->test_result));
+    if (!in_table("battery.mfr.date")) n += emit_str(buf + n, cap - n, "battery.mfr.date", d->battery_mfr_date);
 
-    n += nut_emit_var(buf + n, cap - n, "battery.charge",        "%.0f", d->battery_charge);
-    n += nut_emit_var(buf + n, cap - n, "battery.runtime",       "%.0f", d->battery_runtime);
-    n += nut_emit_var(buf + n, cap - n, "battery.voltage",       "%.2f", d->battery_voltage);
-    n += nut_emit_var(buf + n, cap - n, "battery.charge.low",    "%.0f", d->lowbatt_limit);
-    n += nut_emit_var(buf + n, cap - n, "input.voltage",         "%.1f", d->input_voltage);
-    n += nut_emit_var(buf + n, cap - n, "input.frequency",       "%.1f", d->input_frequency);
-    n += nut_emit_var(buf + n, cap - n, "output.voltage",        "%.1f", d->output_voltage);
-    n += nut_emit_var(buf + n, cap - n, "ups.load",              "%.0f", d->ups_load);
-    n += nut_emit_var(buf + n, cap - n, "ups.realpower",         "%.0f", d->ups_realpower);
-    n += nut_emit_var(buf + n, cap - n, "ups.realpower.nominal", "%.0f", d->ups_realpower_nom);
-    n += nut_emit_var(buf + n, cap - n, "ups.power",             "%.0f", d->ups_apparentpower);
+    if (!in_table("battery.charge")) n += nut_emit_var(buf + n, cap - n, "battery.charge",        "%.0f", d->battery_charge);
+    if (!in_table("battery.runtime")) n += nut_emit_var(buf + n, cap - n, "battery.runtime",       "%.0f", d->battery_runtime);
+    if (!in_table("battery.voltage")) n += nut_emit_var(buf + n, cap - n, "battery.voltage",       "%.2f", d->battery_voltage);
+    if (!in_table("battery.charge.low")) n += nut_emit_var(buf + n, cap - n, "battery.charge.low",    "%.0f", d->lowbatt_limit);
+    if (!in_table("input.voltage")) n += nut_emit_var(buf + n, cap - n, "input.voltage",         "%.1f", d->input_voltage);
+    if (!in_table("input.frequency")) n += nut_emit_var(buf + n, cap - n, "input.frequency",       "%.1f", d->input_frequency);
+    if (!in_table("output.voltage")) n += nut_emit_var(buf + n, cap - n, "output.voltage",        "%.1f", d->output_voltage);
+    if (!in_table("ups.load")) n += nut_emit_var(buf + n, cap - n, "ups.load",              "%.0f", d->ups_load);
+    if (!in_table("ups.realpower")) n += nut_emit_var(buf + n, cap - n, "ups.realpower",         "%.0f", d->ups_realpower);
+    if (!in_table("ups.realpower.nominal")) n += nut_emit_var(buf + n, cap - n, "ups.realpower.nominal", "%.0f", d->ups_realpower_nom);
+    if (!in_table("ups.power")) n += nut_emit_var(buf + n, cap - n, "ups.power",             "%.0f", d->ups_apparentpower);
     return n;
 }
 

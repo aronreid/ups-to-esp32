@@ -69,6 +69,13 @@ bool        ups_hid_var_get(size_t i, const char **name, char *value, size_t cap
 bool        ups_hid_var_find(const char *name, char *value, size_t cap);
 const char *ups_hid_var_table(void);   /* which NUT subdriver's table, or "common" */
 
+/* NUT's own ups.status, ups.alarm and input.transfer.reason for this UPS, as
+ * usbhid-ups builds them (ups_nutstatus.h). False when not in use: no status
+ * row reporting the power state, or not read yet. `status` may be empty (no
+ * power state at all), which NUT reports as data stale. */
+bool ups_hid_nut_status(char *status, size_t scap, char *alarm, size_t acap,
+                        const char **reason);
+
 /* UPS_CMD_BATTERY_DATE takes the HID packed form: bits 0-4 day, 5-8 month,
  * 9-15 year since 1980. ESP_OK means the UPS ACKed the transfer, NOT that it
  * kept the value -- read battery_mfr_date back to find out. */

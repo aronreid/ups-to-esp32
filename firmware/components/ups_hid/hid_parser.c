@@ -299,6 +299,46 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
     return out->count;
 }
 
+bool hid_is_power_device(const uint8_t *desc, size_t len)
+{
+    uint16_t page = 0;
+    uint32_t first_usage = 0;
+    bool have_usage = false;
+    int depth = 0;
+    for (size_t i = 0; i < len; ) {
+        uint8_t item = desc[i++];
+        if (item == 0xFE) {
+            if (i >= len) break;
+            i += 2 + desc[i];
+            continue;
+        }
+        uint8_t size = item & 0x03;
+        if (size == 3) size = 4;
+        uint8_t type = (item >> 2) & 0x03, tag = (item >> 4) & 0x0F;
+        if (i + size > len) break;
+        uint32_t data = 0;
+        for (uint8_t b = 0; b < size; b++) data |= (uint32_t)desc[i + b] << (8 * b);
+        i += size;
+        if (type == 1 && tag == 0x0) page = (uint16_t)data;
+        else if (type == 2 && tag == 0x0 && !have_usage) {
+            first_usage = (size == 4) ? data : ((uint32_t)page << 16) | (data & 0xFFFF);
+            have_usage = true;
+        } else if (type == 0) {
+            if (tag == 0x0A) {                          /* Collection */
+                uint16_t cp = (uint16_t)(first_usage >> 16);
+                /* The Power Pages are 0x84-0x87 (USB PDC spec); a Belkin-
+                 * family unit (0001:0000) opens its UPS collection on 0x86. */
+                if (depth == 0 && have_usage && cp >= 0x84 && cp <= 0x87) return true;
+                depth++;
+            } else if (tag == 0x0C && depth) {
+                depth--;
+            }
+            have_usage = false;                         /* locals reset per main item */
+        }
+    }
+    return false;
+}
+
 /* ---- Lookup ----------------------------------------------------------- */
 
 const hid_field_t *hid_find_typed(const hid_report_map_t *map,
