@@ -636,11 +636,20 @@ static const ups_st_lkp_t s_lk_discharging_info[] = { { 1, 2, 0 }, { 0, 2, 1 } }
 static const ups_st_lkp_t s_lk_fanfail_info[] = { { 1, 23, 0 }, { 0, 23, 1 } };
 static const ups_st_lkp_t s_lk_frange_info[] = { { 0, 29, 1 }, { 1, 29, 0 } };
 static const ups_st_lkp_t s_lk_fullycharged_info[] = { { 1, 20, 0 }, { 0, 21, 0 } };
+static const ups_st_lkp_t s_lk_liebert_charging_info[] = { { UPS_ST_NONZERO, 3, 0 } };
+static const ups_st_lkp_t s_lk_liebert_discharging_info[] = { { UPS_ST_NONZERO, 2, 0 } };
+static const ups_st_lkp_t s_lk_liebert_lowbatt_info[] = { { UPS_ST_NONZERO, 4, 0 } };
+static const ups_st_lkp_t s_lk_liebert_online_info[] = { { UPS_ST_NONZERO, 0, 0 } };
+static const ups_st_lkp_t s_lk_liebert_replacebatt_info[] = { { UPS_ST_NONZERO, 6, 0 } };
+static const ups_st_lkp_t s_lk_liebert_shutdownimm_info[] = { { UPS_ST_NONZERO, 7, 0 } };
 static const ups_st_lkp_t s_lk_lowbatt_info[] = { { 1, 4, 0 }, { 0, 4, 1 } };
 static const ups_st_lkp_t s_lk_mge_onbatt_info[] = { { 1, 0, 1 }, { 0, 0, 0 } };
 static const ups_st_lkp_t s_lk_nobattery_info[] = { { 1, 24, 1 }, { 0, 24, 0 } };
 static const ups_st_lkp_t s_lk_off_info[] = { { 0, 14, 0 }, { 1, 14, 1 } };
 static const ups_st_lkp_t s_lk_online_info[] = { { 1, 0, 0 }, { 0, 1, 0 } };
+static const ups_st_lkp_t s_lk_openups_charging_info[] = { { UPS_ST_NONZERO, 3, 0 } };
+static const ups_st_lkp_t s_lk_openups_discharging_info[] = { { UPS_ST_NONZERO, 2, 0 } };
+static const ups_st_lkp_t s_lk_openups_online_info[] = { { UPS_ST_NONZERO, 0, 0 } };
 static const ups_st_lkp_t s_lk_overheat_info[] = { { 1, 16, 0 }, { 0, 16, 1 } };
 static const ups_st_lkp_t s_lk_overload_info[] = { { 1, 5, 0 }, { 0, 5, 1 } };
 static const ups_st_lkp_t s_lk_replacebatt_info[] = { { 1, 6, 0 }, { 0, 6, 1 } };
@@ -649,7 +658,7 @@ static const ups_st_lkp_t s_lk_timelimitexpired_info[] = { { 1, 19, 0 }, { 0, 19
 static const ups_st_lkp_t s_lk_trim_info[] = { { 1, 8, 0 }, { 0, 8, 1 } };
 static const ups_st_lkp_t s_lk_vrange_info[] = { { 0, 28, 1 }, { 1, 28, 0 } };
 
-const ups_st_row_t ups_st_rows[77] = {
+const ups_st_row_t ups_st_rows[90] = {
     { s_lk_online_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x008500d0 } },  /* online_info */
     { s_lk_mge_onbatt_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0003, 0x00840002, 0x0084006d } },  /* mge_onbatt_info */
     { s_lk_lowbatt_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850042 } },  /* lowbatt_info */
@@ -690,6 +699,16 @@ const ups_st_row_t ups_st_rows[77] = {
     { s_lk_apc_linefailcause_frange_info, 2, 3, { 0x00840004, 0x0084001a, 0xff860052 } },  /* apc_linefailcause_frange_info */
     { s_lk_fullycharged_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850046 } },  /* fullycharged_info */
     { s_lk_depleted_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850047 } },  /* depleted_info */
+    { s_lk_liebert_discharging_info, 1, 3, { 0x00840004, 0x00840024, 0x00850045 } },  /* liebert_discharging_info */
+    { s_lk_liebert_charging_info, 1, 3, { 0x00840004, 0x00840024, 0x00850044 } },  /* liebert_charging_info */
+    { s_lk_liebert_shutdownimm_info, 1, 3, { 0x00840004, 0x00840024, 0x00840069 } },  /* liebert_shutdownimm_info */
+    { s_lk_liebert_online_info, 1, 3, { 0x00840004, 0x00840024, 0x008500d0 } },  /* liebert_online_info */
+    { s_lk_liebert_discharging_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850045 } },  /* liebert_discharging_info */
+    { s_lk_liebert_charging_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850044 } },  /* liebert_charging_info */
+    { s_lk_liebert_shutdownimm_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840069 } },  /* liebert_shutdownimm_info */
+    { s_lk_liebert_online_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x008500d0 } },  /* liebert_online_info */
+    { s_lk_liebert_replacebatt_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x0085004b } },  /* liebert_replacebatt_info */
+    { s_lk_liebert_lowbatt_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850042 } },  /* liebert_lowbatt_info */
     { s_lk_boost_info, 2, 3, { 0x00840004, 0x0084001c, 0x0084006e } },  /* boost_info */
     { s_lk_overload_info, 2, 3, { 0x00840004, 0x0084001c, 0x00840065 } },  /* overload_info */
     { s_lk_vrange_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x00840063 } },  /* vrange_info */
@@ -710,6 +729,9 @@ const ups_st_row_t ups_st_rows[77] = {
     { s_lk_replacebatt_info, 2, 4, { 0x00840004, 0x00000000, 0xff000016, 0xff000020 } },  /* replacebatt_info */
     { s_lk_overload_info, 2, 4, { 0x00840004, 0x00000000, 0xff000030, 0xff000031 } },  /* overload_info */
     { s_lk_commfault_info, 2, 4, { 0x00840004, 0x00000000, 0xff000030, 0xff000038 } },  /* commfault_info */
+    { s_lk_openups_charging_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850044 } },  /* openups_charging_info */
+    { s_lk_openups_discharging_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850045 } },  /* openups_discharging_info */
+    { s_lk_openups_online_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x008500d0 } },  /* openups_online_info */
     { s_lk_online_info, 2, 3, { 0x00840004, 0x00840002, 0x008500d0 } },  /* online_info */
     { s_lk_nobattery_info, 2, 3, { 0x00840004, 0x00840002, 0x008500d1 } },  /* nobattery_info */
     { s_lk_lowbatt_info, 2, 3, { 0x00840004, 0x00840002, 0x00850042 } },  /* lowbatt_info */
@@ -732,20 +754,20 @@ static const uint16_t s_st_explore[] = { 0 };
 static const uint16_t s_st_mge[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25 };
 static const uint16_t s_st_apc[] = { 0, 26, 27, 25, 2, 5, 6, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37 };
 static const uint16_t s_st_arduino[] = { 0, 26, 27, 6, 25, 2, 5, 28, 29, 38, 39 };
-static const uint16_t s_st_belkin[] = { 0 };
-static const uint16_t s_st_cps[] = { 0, 27, 26, 2, 38, 28, 6, 40, 41 };
-static const uint16_t s_st_delta_ups[] = { 12, 23, 25, 0, 2, 38, 27, 26, 39, 6, 42, 43, 44, 45, 46, 47, 48, 49 };
-static const uint16_t s_st_ecoflow[] = { 0, 29, 2, 50, 27, 26, 38, 39, 6, 5, 28, 25 };
-static const uint16_t s_st_ever[] = { 0, 51, 29, 50, 26, 6, 5, 24, 25, 52, 53, 54, 55, 56, 57, 58, 59 };
-static const uint16_t s_st_idowell[] = { 0, 29, 2, 27, 50, 26, 12, 23, 6, 5, 25 };
-static const uint16_t s_st_legrand[] = { 0, 2, 27, 26, 41 };
+static const uint16_t s_st_belkin[] = { 40, 41, 42, 43, 44, 45, 46, 47, 48, 49 };
+static const uint16_t s_st_cps[] = { 0, 27, 26, 2, 38, 28, 6, 50, 51 };
+static const uint16_t s_st_delta_ups[] = { 12, 23, 25, 0, 2, 38, 27, 26, 39, 6, 52, 53, 54, 55, 56, 57, 58, 59 };
+static const uint16_t s_st_ecoflow[] = { 0, 29, 2, 60, 27, 26, 38, 39, 6, 5, 28, 25 };
+static const uint16_t s_st_ever[] = { 0, 61, 29, 60, 26, 6, 5, 24, 25, 62, 63, 64, 65, 66, 67, 68, 69 };
+static const uint16_t s_st_idowell[] = { 0, 29, 2, 27, 60, 26, 12, 23, 6, 5, 25 };
+static const uint16_t s_st_legrand[] = { 0, 2, 27, 26, 51 };
 static const uint16_t s_st_liebert[] = { 0, 2, 27, 26, 5, 12, 23, 25, 8, 9 };
-static const uint16_t s_st_openups[] = { 23, 5, 24, 25, 2, 28, 6, 29 };
-static const uint16_t s_st_powercom[] = { 0, 29, 2, 27, 50, 26, 6, 5, 28, 25, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71 };
+static const uint16_t s_st_openups[] = { 23, 5, 24, 25, 2, 28, 70, 71, 6, 72, 29 };
+static const uint16_t s_st_powercom[] = { 0, 29, 2, 27, 60, 26, 6, 5, 28, 25, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84 };
 static const uint16_t s_st_powervar[] = { 0, 26, 27, 25, 2, 5, 6, 28, 24, 38, 39 };
-static const uint16_t s_st_salicru[] = { 0, 27, 26, 2, 38, 28, 72, 40, 41, 5, 24 };
-static const uint16_t s_st_tripplite[] = { 23, 25, 0, 2, 38, 27, 26, 39, 6, 73, 74, 75, 76, 42, 43, 44, 45, 47, 48, 49 };
-static const uint16_t s_st_common[] = { 0, 2, 5, 6, 8, 9, 12, 23, 24, 25, 26, 27, 28, 29, 38, 39, 40, 41, 42, 43, 44, 45, 47, 48, 49, 50 };
+static const uint16_t s_st_salicru[] = { 0, 27, 26, 2, 38, 28, 85, 50, 51, 5, 24 };
+static const uint16_t s_st_tripplite[] = { 23, 25, 0, 2, 38, 27, 26, 39, 6, 86, 87, 88, 89, 52, 53, 54, 55, 57, 58, 59 };
+static const uint16_t s_st_common[] = { 0, 2, 5, 6, 8, 9, 12, 23, 24, 25, 26, 27, 28, 29, 38, 39, 50, 51, 52, 53, 54, 55, 57, 58, 59, 60 };
 static const uint16_t *const s_st_lists[] = {
     s_st_explore,
     s_st_mge,
@@ -770,7 +792,7 @@ static const uint16_t s_st_len[] = {
     26,
     17,
     11,
-    0,
+    10,
     9,
     18,
     12,
@@ -778,7 +800,7 @@ static const uint16_t s_st_len[] = {
     11,
     5,
     10,
-    8,
+    11,
     22,
     11,
     11,

@@ -228,7 +228,7 @@ that identifies you. Untick it and what was kept gets deleted. The database side
 
 | | |
 |---|---|
-| [`docs/tested-ups.md`](docs/tested-ups.md) | which UPSes have been read on hardware, and what each exposes |
+| [`docs/tested-ups.md`](docs/tested-ups.md) | which UPSes are tested on hardware, which are checked against their real descriptors, and which cannot work |
 | [`docs/firmware.md`](docs/firmware.md) | architecture, HID-to-NUT mapping, the protocol subset, OTA |
 | [`docs/hardware.md`](docs/hardware.md) | board specification, pin map, power tree |
 | [`docs/schematic.pdf`](docs/schematic.pdf) | the schematic, for reading without KiCad |

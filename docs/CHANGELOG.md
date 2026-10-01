@@ -18,6 +18,14 @@ already treats prereleases.
 
 ## Unreleased
 
+- The board now also listens for the reports a UPS sends the moment
+  something changes, as NUT does, so a switch to battery shows up straight
+  away rather than at the next poll.
+- Liebert UPSes now get ups.status from NUT's own logic too: on mains, on
+  battery, charging, low battery, replace battery and shutdown imminent.
+
+## v0.14.3 -- 2026-09-30
+
 - CyberPower UPSes now report battery voltage, with NUT's own corrections:
   some CP-series units (USB ID 0764:0501) report battery voltage 1.5 times
   too high and frequency in tenths of a hertz, and the board now fixes both

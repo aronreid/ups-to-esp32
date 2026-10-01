@@ -69,6 +69,9 @@ extern const size_t   ups_vartab_vendor_usage_count;
 /* NUT's status collectors ("BOOL" rows): a HID path whose value, through one
  * of NUT's lookups, sets or clears a status token (ups_nutstatus.h). */
 typedef struct { int32_t value; uint8_t token; uint8_t clear; } ups_st_lkp_t;
+/* A lookup entry with this value is NUT's "value ? tok : !tok" (Liebert):
+ * any non-zero value sets the token, zero clears it. */
+#define UPS_ST_NONZERO INT32_MIN
 typedef struct {
     const ups_st_lkp_t *lk;
     uint8_t             nlk;

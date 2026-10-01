@@ -209,8 +209,17 @@ static bool ctrl_run(usb_transfer_t *xfer)
 
 /* Close the device -- but never with a control transfer in flight, which
  * ESP-IDF asserts on. True if it was closed. */
+static bool ipipe_stop(void);
+
 static bool dev_close_safely(void)
 {
+    /* The standing interrupt transfer first: releasing the interface with it
+     * still submitted is refused, and freeing it under the stack is how this
+     * driver corrupted the heap once before. */
+    if (!ipipe_stop()) {
+        ESP_LOGE(TAG, "the interrupt transfer will not cancel; not closing the device yet");
+        return false;
+    }
     if (!ctrl_reclaim(1000)) {
         ESP_LOGE(TAG, "a control transfer is still in flight; not closing the device yet");
         return false;
@@ -533,6 +542,84 @@ static int intr_in(uint8_t *out, size_t cap, int timeout_ms)
     }
     usb_host_transfer_free(xfer);
     return got;
+}
+
+/* ---- The interrupt pipe ------------------------------------------------
+ *
+ * A UPS also sends Input reports on its interrupt endpoint when something
+ * changes. NUT maps them by path onto the same variables and status tokens
+ * as the polled Feature reports, so a change shows up before the next poll.
+ * One transfer stands submitted; its callback only copies the bytes and sets
+ * a flag, and ups_task does the rest and resubmits at a safe point. Stopping
+ * it (dev_close_safely, every way a device is closed) cancels it, waits for
+ * its completion, and only then frees it -- or refuses to close.
+ *
+ * Not used for the legacy Tripp Lite protocol (it talks on this endpoint
+ * itself), nor while usb_guard.h has stopped polling. */
+static usb_transfer_t  *s_ipipe;
+static volatile bool    s_ipipe_busy, s_ipipe_ready;
+static uint8_t          s_ipipe_buf[64];
+static volatile int     s_ipipe_len;
+static bool             s_ipipe_on;
+
+static void ipipe_cb(usb_transfer_t *x)
+{
+    if (x->status == USB_TRANSFER_STATUS_COMPLETED && x->actual_num_bytes > 0) {
+        int n = x->actual_num_bytes;
+        if (n > (int)sizeof(s_ipipe_buf)) n = sizeof(s_ipipe_buf);
+        memcpy(s_ipipe_buf, x->data_buffer, n);
+        s_ipipe_len = n;
+        s_ipipe_ready = true;
+    }
+    s_ipipe_busy = false;
+}
+
+static void ipipe_start(void)
+{
+    s_ipipe_on = false;
+    if (!s_intr_ep || s_legacy || s_guard_level != USB_GUARD_NORMAL || s_ipipe) return;
+    size_t mps = s_intr_mps ? s_intr_mps : 8;
+    size_t want = mps;                      /* whole packets, at least 64 bytes */
+    while (want < sizeof(s_ipipe_buf)) want += mps;
+    if (usb_host_transfer_alloc(want, 0, &s_ipipe) != ESP_OK) { s_ipipe = NULL; return; }
+    s_ipipe->device_handle    = s_dev;
+    s_ipipe->bEndpointAddress = s_intr_ep;
+    s_ipipe->num_bytes        = want;
+    s_ipipe->callback         = ipipe_cb;
+    s_ipipe->context          = NULL;
+    s_ipipe_busy = s_ipipe_ready = false;
+    s_ipipe_on = true;
+    ESP_LOGI(TAG, "listening on interrupt endpoint 0x%02x", s_intr_ep);
+}
+
+static void ipipe_kick(void)
+{
+    if (!s_ipipe_on || s_ipipe_busy || s_dev_gone || !s_dev) return;
+    s_ipipe_busy = true;
+    if (usb_host_transfer_submit(s_ipipe) != ESP_OK) {
+        s_ipipe_busy = false;
+        s_ipipe_on = false;                 /* polling carries on regardless */
+        ESP_LOGW(TAG, "interrupt endpoint refused a transfer; not listening");
+    }
+}
+
+static bool ipipe_stop(void)
+{
+    s_ipipe_on = false;
+    if (!s_ipipe) return true;
+    if (s_ipipe_busy && s_dev) {
+        usb_host_endpoint_halt(s_dev, s_intr_ep);
+        usb_host_endpoint_flush(s_dev, s_intr_ep);
+        for (int w = 0; w < 500 && s_ipipe_busy; w += 10) {
+            usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
+        }
+        usb_host_endpoint_clear(s_dev, s_intr_ep);
+        if (s_ipipe_busy) return false;     /* still the stack's: do not free */
+    }
+    usb_host_transfer_free(s_ipipe);
+    s_ipipe = NULL;
+    s_ipipe_ready = false;
+    return true;
 }
 
 /* One legacy command and its reply. The UPS answers on the interrupt endpoint
@@ -968,6 +1055,7 @@ typedef struct {
     const hid_field_t      *f;
     bool                    valid;
     char                    value[32];
+    const hid_field_t      *fin;   /* its Input twin (same path), for events */
 } var_slot_t;
 
 static var_slot_t  s_vars[MAX_VARS];
@@ -984,7 +1072,7 @@ static ups_vars_state_t s_var_state;       /* ups_task only */
  * partial table must never make ups.status worse than the fixed flags. */
 #define MAX_ST_SLOTS    32
 #define MAX_ST_REPORTS  8
-static struct { const ups_st_row_t *row; const hid_field_t *f; } s_st[MAX_ST_SLOTS];
+static struct { const ups_st_row_t *row; const hid_field_t *f, *fin; } s_st[MAX_ST_SLOTS];
 static size_t   s_st_count;
 static uint8_t  s_st_rid[MAX_ST_REPORTS], s_st_bytes[MAX_ST_REPORTS];
 static size_t   s_st_rcount;
@@ -1057,6 +1145,11 @@ static void bind_vars(uint16_t vid, uint16_t pid)
         if (need > s_var_bytes[j]) s_var_bytes[j] = (uint8_t)need;
         s_vars[count].row = r;
         s_vars[count].f = f;
+        s_vars[count].fin = NULL;
+        for (size_t k = 0; k < s_map.count; k++) {
+            const hid_field_t *c = &s_map.fields[k];
+            if (c->item_type == HID_ITEM_INPUT && ups_vars_row_matches(&s_map, c, r)) { s_vars[count].fin = c; break; }
+        }
         s_vars[count].valid = false;
         s_vars[count].value[0] = '\0';
         count++;
@@ -1083,6 +1176,11 @@ static void bind_vars(uint16_t vid, uint16_t pid)
         if (need > s_st_bytes[j]) s_st_bytes[j] = (uint8_t)need;
         s_st[s_st_count].row = r;
         s_st[s_st_count].f = f;
+        s_st[s_st_count].fin = NULL;
+        for (size_t k = 0; k < s_map.count; k++) {
+            const hid_field_t *c = &s_map.fields[k];
+            if (c->item_type == HID_ITEM_INPUT && ups_vars_st_matches(&s_map, c, r)) { s_st[s_st_count].fin = c; break; }
+        }
         s_st_count++;
         for (size_t k = 0; k < r->nlk; k++) {
             if (r->lk[k].token == NST_ONLINE || r->lk[k].token == NST_OFFLINE) s_st_power = true;
@@ -1099,6 +1197,9 @@ static void bind_vars(uint16_t vid, uint16_t pid)
              (unsigned)count, s_var_table, (unsigned)s_var_rcount);
 }
 
+static void st_apply(const ups_st_row_t *r, long v);
+static void nst_publish(float charge);
+
 /* NUT's status rows, every poll: each value through its lookup to a token,
  * then usbhid-ups's own ups_status_set(). Not while ups_task is holding the
  * status through a post-self-test glitch (status_hold.h): the words NUT would
@@ -1114,16 +1215,31 @@ static void poll_status(float charge)
         if (got <= 0) continue;
         for (size_t k = 0; k < s_st_count; k++) {
             if (s_st[k].f->report_id != s_st_rid[j]) continue;
-            long v = lroundf(hid_extract(s_st[k].f, pl, (size_t)got));
-            const ups_st_row_t *r = s_st[k].row;
-            for (size_t e = 0; e < r->nlk; e++) {
-                if (r->lk[e].value == v) {
-                    ups_nutstatus_apply(&s_st_bits, r->lk[e].token, r->lk[e].clear);
-                    break;
-                }
-            }
+            st_apply(s_st[k].row, lroundf(hid_extract(s_st[k].f, pl, (size_t)got)));
         }
     }
+    nst_publish(charge);
+}
+
+/* One status row's value through its lookup, as NUT's process_boolean_info. */
+static void st_apply(const ups_st_row_t *r, long v)
+{
+    if (r->nlk == 1 && r->lk[0].value == UPS_ST_NONZERO) {       /* Liebert */
+        ups_nutstatus_apply(&s_st_bits, r->lk[0].token, v == 0);
+        return;
+    }
+    for (size_t e = 0; e < r->nlk; e++) {
+        if (r->lk[e].value == v) {
+            ups_nutstatus_apply(&s_st_bits, r->lk[e].token, r->lk[e].clear);
+            return;
+        }
+    }
+}
+
+/* ups_status_set() and ups_alarm_set() on the current tokens, published
+ * unless the post-self-test glitch hold is on. */
+static void nst_publish(float charge)
+{
     char st[sizeof(s_nst_status)], al[sizeof(s_nst_alarm)];
     ups_nutstatus_string(s_st_bits, ups_valid(charge) ? (int)lroundf(charge) : -1, st, sizeof(st));
     ups_nutstatus_alarm(s_st_bits, al, sizeof(al));
@@ -1135,6 +1251,40 @@ static void poll_status(float charge)
         s_nst_valid = true;
     }
     xSemaphoreGive(s_lock);
+}
+
+/* An Input report from the interrupt pipe: every status row and table
+ * variable whose Input twin is in it, updated now rather than at the next
+ * poll. With Report IDs in use, byte 0 is the ID. */
+static void ipipe_process(const uint8_t *d, int n)
+{
+    if (n <= 0) return;
+    bool ids = false;
+    for (size_t i = 0; i < s_map.count && !ids; i++) ids = s_map.fields[i].report_id != 0;
+    uint8_t rid = ids ? d[0] : 0;
+    const uint8_t *pl = ids ? d + 1 : d;
+    int pll = ids ? n - 1 : n;
+    if (pll <= 0) return;
+    static uint32_t events;
+    if (events++ == 0) ESP_LOGI(TAG, "interrupt pipe: first report (ID %u, %d bytes)", rid, n);
+    bool st = false;
+    for (size_t k = 0; k < s_st_count; k++) {
+        const hid_field_t *fi = s_st[k].fin;
+        if (!fi || fi->report_id != rid) continue;
+        st_apply(s_st[k].row, lroundf(hid_extract(fi, pl, (size_t)pll)));
+        st = true;
+    }
+    for (size_t k = 0; k < s_var_count; k++) {
+        var_slot_t *sl = &s_vars[k];
+        if (!sl->fin || sl->fin->report_id != rid || sl->row->conv == VCONV_STRINGID) continue;
+        char buf[sizeof(sl->value)];
+        if (!ups_vars_format(&s_var_state, sl->row, sl->fin, pl, pll, buf, sizeof(buf))) continue;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        sl->valid = true;
+        strlcpy(sl->value, buf, sizeof(sl->value));
+        xSemaphoreGive(s_lock);
+    }
+    if (st && s_st_power) nst_publish(s_data.battery_charge);
 }
 
 bool ups_hid_nut_status(char *status, size_t scap, char *alarm, size_t acap, const char **reason)
@@ -1573,8 +1723,17 @@ static void ups_task(void *arg)
                  * nothing is in flight. If something is, the device stays
                  * open, polls fail, and the recovery cycle takes it from there. */
                 if (s_dev && dev_close_safely()) s_dev = NULL;
+            } else if (s_guard_level == USB_GUARD_NORMAL) {
+                ipipe_start();
             }
         }
+
+        /* The interrupt pipe: what arrived, then listen again. */
+        if (s_ipipe_ready) {
+            s_ipipe_ready = false;
+            ipipe_process(s_ipipe_buf, s_ipipe_len);
+        }
+        ipipe_kick();
 
         int64_t now = esp_timer_get_time();
         if (now < next_poll_us) continue;

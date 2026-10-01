@@ -1,13 +1,22 @@
 # Tested UPSes
 
-Every unit here was read by the firmware on real hardware, and the evidence is
-in `captures/`. Nothing is listed on the strength of "it should work": the
-HID parsing is generic, so most USB HID Power Device units *should*, and that
-is exactly the claim this page refuses to make on their behalf.
+This page sorts UPSes into three groups by the evidence behind them, and says
+which is which:
 
-**Two vendors is the honest total.** It is enough to show the parser is not
-written around one descriptor, and not enough to call anything broadly
-supported.
+- **Tested on hardware.** A unit on the bench, read by the board, with the
+  evidence in `captures/`. Three models.
+- **Checked against its real descriptor.** A report descriptor from that
+  model, published by its owner on the Network UPS Tools issue tracker, read by
+  the board's own parser in the test suite: charge, runtime and on-mains /
+  on-battery status are all found, and every value NUT itself decoded from the
+  same UPS's logs matches ours. Strong evidence, not a bench test. 56 of 65.
+- **Not supported.** UPSes that do not speak USB HID at all, but a serial
+  protocol carried over USB. The board cannot read these.
+
+Anything not listed is untested. Most USB HID UPSes should work, because the
+board reads each UPS's own description of itself rather than a list of models.
+If yours does not, the page's "Send my UPS info to the developer" button sends
+exactly what is needed to fix it.
 
 ## Tested
 
@@ -17,7 +26,7 @@ supported.
 | CyberPower EC850LCD | `0764:0501` | 496 B | 36 | **Working**: full read, all four control groups, the project's primary target |
 | APC Back-UPS ES 600M1 (BE600M1) | `051d:0002` | 1049 B | 86 | **Working from v0.12**: full read, a load change, a real transfer to battery and back. Before v0.12 it restarted the board every 1.5 s (it answers a feature request with a longer packet than asked for) |
 
-Both are read by the same generic code path. Neither needed a vendor quirk.
+All three are read by the same generic code path, with no model-specific code.
 
 ### What each one reports
 
@@ -26,7 +35,7 @@ Both are read by the same generic code path. Neither needed a vendor quirk.
 | `battery.charge` | yes | yes |
 | `battery.runtime` | yes | yes |
 | `battery.charge.low` | yes | yes (writable) |
-| `battery.voltage` | yes | **no**: `Voltage` is not in its Battery collection |
+| `battery.voltage` | yes | **from v0.14.3**: read from `UPS.PowerSummary.Voltage`, as NUT does; not yet re-checked on this unit |
 | `input.voltage` | yes | yes |
 | `output.voltage` | - | yes |
 | `input.frequency` | - | **no**: `Frequency` absent from the descriptor |
@@ -166,23 +175,110 @@ settle, not a guess.
 
 ## Known vendor quirks
 
-**CyberPower voltage scaling.** Several CPS models report `output.voltage` with
-a bad exponent in the report descriptor, which NUT patches at runtime; the
-symptom is `1230` or `12.3` where `123` is meant. The EC850LCD tested here did
-**not** need it. It reported 120.0 V against a 120 V supply. The quirk hook
-exists (`hid_apply_quirks`) and stays, because the next CPS model may need it.
+**CyberPower scaling.** This page used to say several CyberPowers report
+`output.voltage` ten times wrong and that NUT patches it. Reading NUT's
+`cps-hid.c` shows otherwise: NUT has no output-voltage correction. What it does
+have, and what the board now does the same way from v0.14.3, applies only to
+USB ID `0764:0501`: battery voltage is scaled by 2/3 when the first reading is
+more than 1.4 times the nominal, and frequency by 0.1 when it reads in tenths of
+a hertz. Battery charge is capped at 100 %. The EC850LCD tested here needed
+none of it: 120.0 V against a 120 V supply.
 
-## Untested, and what that means
+## Checked against its real descriptor
 
-Any other USB HID Power Device unit (Eaton, Tripp Lite, Liebert, PowerCOM, and
-every other APC or CyberPower model) is **untested**, not unsupported. The
-parser reads the descriptor rather than matching a model, so the likely outcome
-is that it works and reports whatever that unit exposes.
+Each row is a report descriptor from one model, published by its owner in a
+Network UPS Tools issue (linked), and checked on every change by
+`tools/test/test_nut_descriptors.py`, `test_vars.py` and `test_vectors.py`, the
+last of which compares every value NUT decoded from that UPS's own logs with
+the board's (none disagree). Not tested on hardware: the board has never been
+plugged into one of these.
 
-If you have one, `GET /api/descriptor` returns the raw report descriptor
-exactly as the device sent it, and `tools/decode-hid.py` reads the same file.
-That capture is what makes a bug report actionable, and it is the same input
-the firmware saw.
+| USB ID | Model | Extra variables | Status logic | Source |
+|---|---|---|---|---|
+| `0463:ffff` | 5E | 17 | NUT's | [issue](https://github.com/networkupstools/nut/issues/515) |
+| `0463:ffff` | Eaton (ups.model reported as 'unknown 2000') | 47 | NUT's | [issue](https://github.com/networkupstools/nut/pull/2562) |
+| `0463:ffff` | Eaton 3S 700 | 21 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2887#issuecomment-3764113336) |
+| `0463:ffff` | Eaton 5SC 1500i R | 42 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1513) |
+| `0463:ffff` | Eaton 5SC 750 | 42 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2380#issuecomment-2108986084) |
+| `0463:ffff` | Eaton 9PX 2200GRT-L | 25 | NUT's | [issue](https://github.com/networkupstools/nut/issues/3295) |
+| `0463:ffff` | Protection Station Protection Station | 23 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1286) |
+| `0463:ffff` | Ellipse ECO | 23 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1507#issuecomment-1229544307) |
+| `04b3:0001` | IBM 1000VA/750W Tower UPS | 44 | NUT's | [issue](https://github.com/networkupstools/nut/issues/778#issuecomment-819955904) |
+| `051d:0002` | Back-UPS 500 | 10 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1776#issuecomment-1373586808) |
+| `051d:0002` | Back-UPS BX1600MI | 20 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1208) |
+| `051d:0002` | Back-UPS ES 850G2 | 21 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1304) |
+| `051d:0002` | Back-UPS ES 850M2 | 21 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2996) |
+| `051d:0002` | Back-UPS XS 1400U | 21 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1189) |
+| `051d:0002` | Back-UPS XS 1500M | 21 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2827#issuecomment-2693258810) |
+| `051d:0002` | Smart-UPS 1000 | 24 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2441) |
+| `051d:0002` | Smart-UPS 1500 RM | 25 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2695#issuecomment-2501915179) |
+| `051d:0003` | Smart-UPS 3000 (product Smart-UPS_3000) | 13 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2954) |
+| `051d:0003` | Smart-UPS SRT 3000 RMXL (title: APC SRT3000RMX.. | 13 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1072) |
+| `051d:0003` | Smart-UPS X 750 | 13 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1261#issuecomment-1038451781) |
+| `05dd:a011` | ED2000RM2U | 26 | NUT's | [issue](https://github.com/networkupstools/nut/issues/3152) |
+| `05dd:a0a0` | MINUTEMAN UPS | 17 | NUT's | [issue](https://github.com/networkupstools/nut/pull/1848#issuecomment-1429053267) |
+| `0665:5161` | Legrand Keor DK 3k | 12 | fixed | [issue](https://github.com/networkupstools/nut/issues/3702) |
+| `06da:ffff` | PowerWalker VFI 2000 RT HID (product HID UPS I.. | 47 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1114) |
+| `06da:ffff` | PowerWalker VI 1200 SHL / VI 2200 SHL (product.. | 15 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1270) |
+| `06da:ffff` | PowerWalker VI 3000 RT HID (product HID UPS) | 43 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1824#issuecomment-1402393035) |
+| `075d:0300` | Smart-Battery | 14 | NUT's | [issue](https://github.com/networkupstools/nut/issues/3015#issuecomment-3155681144) |
+| `0764:0501` | CP 1500C | 21 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2997) |
+| `0764:0501` | CP1300EPFCLCD | 22 | NUT's | [issue](https://github.com/networkupstools/nut/pull/1245) |
+| `0764:0501` | CP1500AVRLCDa | 25 | NUT's | [issue](https://github.com/networkupstools/nut/issues/439#issuecomment-1011420900) |
+| `0764:0501` | CP1500PFCLCD | 22 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2642#issuecomment-2378074359) |
+| `0764:0501` | CP900EPFCLCD | 22 | NUT's | [issue](https://github.com/networkupstools/nut/issues/437#issuecomment-1238306455) |
+| `0764:0501` | ST Series | 22 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2439#issuecomment-2111210355) |
+| `0764:0501` | VP1600ELCD | 22 | NUT's | [issue](https://github.com/networkupstools/nut/issues/3557) |
+| `0764:0601` | CP1000PFCLCDa | 25 | NUT's | [issue](https://github.com/networkupstools/nut/issues/439) |
+| `0764:0601` | CPS 0764:0601 unit reporting product ' 600' (m.. | 23 | NUT's | [issue](https://github.com/networkupstools/nut/pull/2718) |
+| `0764:0601` | OL1000EXL | 23 | NUT's | [issue](https://github.com/networkupstools/nut/issues/982) |
+| `0764:0601` | OR2200LCDRT2U | 22 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2791#issuecomment-2622693904) |
+| `0764:0601` | OR600ERM1U | 25 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2728) |
+| `0764:0601` | PowerWalker VI 500 R1U (CPS OEM, product 500R) | 23 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1512#issuecomment-2199747873) |
+| `0764:0601` | PowerWalker VI 750 (CPS OEM, product 750R) | 23 | NUT's | [issue](https://github.com/networkupstools/nut/issues/645) |
+| `0764:0601` | PR3000ELCDSL | 24 | NUT's | [issue](https://github.com/networkupstools/nut/issues/3089) |
+| `09ae:3016` | TRIPP LITE UPS (USB product string; model not .. | 19 | NUT's | [issue](https://github.com/networkupstools/nut/issues/414) |
+| `09ae:4003` | TRIPP LITE UPS (USB product string; model not .. | 26 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1268) |
+| `0d9f:0004` | HID UPS Battery | 17 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1695) |
+| `10af:0002` | Liebert PSA5 | 13 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2816) |
+| `10af:0002` | Liebert PSI5 | 13 | NUT's | [issue](https://github.com/networkupstools/nut/issues/2271#issuecomment-1976540478) |
+| `10af:1000` | GXT5 | 5 | NUT's | [issue](https://github.com/networkupstools/nut/issues/3613) |
+| `1cb0:0032` | Legrand UPS | 20 | NUT's | [issue](https://github.com/networkupstools/nut/issues/3540) |
+| `1cb0:0038` | Legrand KEOR PDU 800 | 24 | NUT's | [issue](https://github.com/networkupstools/nut/pull/1138) |
+| `2e66:0201` | SLC TWIN PRO2<=3KVA | 18 | NUT's | [issue](https://github.com/networkupstools/nut/issues/1312#issuecomment-1055098137) |
+
+"Extra variables" counts the NUT variables from NUT's own table for that make
+that the board found in the descriptor. "Status logic" is NUT's where that
+table reports the power state, else the board's own.
+
+The other 9 of the 65: five are not UPS descriptors (two serial tunnels, two
+vendor-only interfaces, one corrupted capture), and four are UPSes whose
+descriptor lacks one of charge, runtime or status as a readable value (a
+Liebert GXT4, a 33-byte Eaton Ellipse ECO capture, a `09d6:0001` unit with
+runtime only as an interrupt report, and `5131:2007`).
+
+## Not supported: serial over USB
+
+Many inexpensive UPSes, and some larger ones, use a USB-to-serial bridge and a
+text protocol (Megatec/Q1 and its relatives, Voltronic, Riello, Richcomm,
+Powerware's BCM/XCP) rather than USB HID. NUT reads them with `nutdrv_qx`,
+`blazer_usb`, `riello_usb`, `richcomm_usb` and `bcmxcp_usb`; this board does
+not speak those protocols. NUT knows 22 USB IDs of this kind, among them
+`0665:5161`, `06da:0002` to `06da:0005`, `06da:0201`, `06da:0601`,
+`05b8:0000`, `0f03:0001`, `14f0:00c9`, `1a86:7523`, `0925:1234`, `04b4:5500`,
+`03f0:1f01`, `03f0:1f02` and `0592:0002`.
+
+Two IDs are shared: `0001:0000` and `0665:5161` are used both by serial units
+and by real HID UPSes (a Belkin-family unit and a Legrand Keor DK 3k above).
+The board decides by what the UPS says about itself, not by its ID. Tripp
+Lite's older `09ae:0001` protocol is not HID either, but the board supports
+it (below).
+
+**APC Smart-UPS with Modbus.** Some Smart-UPS units on `051d:0003` can also be
+switched to APC's Modbus protocol from the front panel, which NUT reads with
+`apc_modbus` and which gives more than their HID interface. This board reads
+their HID interface: charge, runtime and status, and whatever else the model
+puts there.
 
 ## Evidence
 
