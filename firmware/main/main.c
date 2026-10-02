@@ -241,6 +241,7 @@ void app_main(void)
      * still leaves the page. ota_start() most of all, as the way out. */
     if ((err = ups_hid_start()) != ESP_OK) start_failed("USB host", err);
     if ((err = nut_server_start(NUT_DEFAULT_PORT)) != ESP_OK) start_failed("NUT server", err);
+    ota_set_quiet_hook(ups_hid_quiet);   /* no UPS USB traffic while an update writes */
     if ((err = ota_start()) != ESP_OK) start_failed("updates", err);
     /* NOT ESP_ERROR_CHECK. The heartbeat is an extra; a board that cannot
      * start it must still serve NUT, not boot-loop. */

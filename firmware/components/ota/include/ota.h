@@ -93,6 +93,11 @@ typedef struct {
     bool  auto_install;
 } ota_status_t;
 
+/* Called with true before an update starts downloading and with false once
+ * it is over, however it ended. main.c points it at ups_hid_quiet(): writing
+ * flash with UPS USB traffic in flight crashed v0.14.4 on every attempt. */
+void ota_set_quiet_hook(esp_err_t (*hook)(bool quiet));
+
 esp_err_t ota_start(void);              /* start the worker task */
 void      ota_get(ota_status_t *out);
 

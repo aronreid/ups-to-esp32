@@ -18,6 +18,20 @@ already treats prereleases.
 
 ## Unreleased
 
+- Updates no longer crash with some UPSes attached. A board on v0.14.4 with a
+  CyberPower EC850LCD rebooted every time it began downloading v0.15 -- a
+  panic in the USB host driver -- so it said it was updating and never did,
+  and its crash count rose by one each try. The board now pauses all USB
+  traffic to the UPS for the length of an update and resumes it after; the
+  UPS's readings hold their last values meanwhile. A board still on v0.14.4
+  or v0.15 is running the old update code, so its update to this release can
+  still crash. For that one update, press the page's button that power-cycles
+  the UPS's USB link, then start the update straight away: with the link
+  down, nothing is in flight while the image is written. (Unplugging the
+  UPS's USB cable from the board does the same.)
+
+## v0.15 -- 2026-10-02
+
 - New test target: the Waveshare ESP32-P4-ETH board on PoE, a wired board with
   no Wi-Fi. Release asset `ups-adaptor-p4poe-full.bin`. It has only been run
   on the bench with no UPS attached so far.

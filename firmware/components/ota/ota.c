@@ -428,6 +428,8 @@ static void do_check(bool asked)
     if (!refused && differs) maybe_auto_install(tag);
 }
 
+static esp_err_t (*s_quiet_hook)(bool quiet);
+
 static void do_install_gated(void)
 {
     char url[256];
@@ -529,12 +531,27 @@ static void do_install_gated(void)
     set_state(OTA_INSTALLED, NULL);
 }
 
-/* The download holds the TLS gate throughout: a heartbeat waits for it. */
+/* The download holds the TLS gate throughout: a heartbeat waits for it.
+ *
+ * And the UPS's USB goes quiet for it, however it ends: v0.14.4 panicked in
+ * the USB host driver every time it began writing v0.15, so the board rebooted
+ * on the old image and never updated (see ups_hid_quiet()).
+ * tools/test/test_ota_usb_quiet.py fails if the image is written anywhere
+ * but inside this. */
 static void do_install(void)
 {
     ota_tls_take(UINT32_MAX);
+    if (s_quiet_hook && s_quiet_hook(true) != ESP_OK) {
+        ESP_LOGW(TAG, "UPS USB would not go quiet; installing anyway");
+    }
     do_install_gated();
+    if (s_quiet_hook) s_quiet_hook(false);
     ota_tls_give();
+}
+
+void ota_set_quiet_hook(esp_err_t (*hook)(bool quiet))
+{
+    s_quiet_hook = hook;
 }
 
 bool ota_tls_take(uint32_t wait_ms)

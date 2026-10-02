@@ -57,6 +57,19 @@ esp_err_t ups_hid_command(ups_cmd_t cmd, int32_t arg);
  * when nothing is attached. The buffer lives as long as the attachment. */
 size_t ups_hid_report_descriptor(const uint8_t **out);
 
+/* Stop all USB traffic to the UPS (true) until called again with false: no
+ * interrupt pipe, no polls, no enumeration, no commands. Blocks until the
+ * polling task has done it. Readings are kept, and go stale meanwhile.
+ *
+ * For a firmware update. v0.14.4 panicked in ESP-IDF's USB host driver
+ * (hcd_dwc.c, assert(buffer_to_parse->urb != NULL), from the USB interrupt)
+ * every time it began downloading v0.15 with a CyberPower EC850LCD attached,
+ * so the board rebooted on the old image and never updated. The interrupt
+ * pipe, new in v0.14.4, keeps a transfer permanently in flight; writing flash
+ * stalls interrupts that are not in IRAM. ota.c calls this around the whole
+ * download, and tools/test/test_ota_usb_quiet.py keeps it that way. */
+esp_err_t ups_hid_quiet(bool quiet);
+
 /* What this boot lets USB do after repeated crashes with a UPS attached
  * (usb_guard.h): 0 normal, 1 enumerated but not polled, 2 USB off. */
 int ups_hid_guard_level(void);

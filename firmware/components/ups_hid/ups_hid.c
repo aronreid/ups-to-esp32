@@ -165,9 +165,16 @@ typedef struct {
     /* Not a UPS command: a board-level VBUS power cycle, queued here so it
      * executes in ups_task like everything else that touches the report map. */
     bool      recover;
+    /* Not a UPS command either: start (quiet_on) or end a quiet spell, see
+     * ups_hid_quiet(). */
+    bool      quiet;
+    bool      quiet_on;
 } cmd_req_t;
 static QueueHandle_t s_cmd_q;
 static QueueHandle_t s_cmd_done;
+/* No USB traffic to the UPS: no interrupt pipe, no polls, no enumeration, no
+ * commands. Set and cleared only in ups_task, by ups_hid_quiet(). */
+static bool s_quiet;
 static esp_err_t execute_cmd(const cmd_req_t *r);
 static esp_err_t do_recover(void);
 static void bind_vars(uint16_t vid, uint16_t pid);   /* NUT's tables, below */
@@ -619,7 +626,7 @@ static void ipipe_cb(usb_transfer_t *x)
 static void ipipe_start(void)
 {
     s_ipipe_on = false;
-    if (!s_intr_ep || s_legacy || s_guard_level != USB_GUARD_NORMAL || s_ipipe) return;
+    if (!s_intr_ep || s_legacy || s_guard_level != USB_GUARD_NORMAL || s_ipipe || s_quiet) return;
     size_t mps = s_intr_mps ? s_intr_mps : 8;
     size_t want = mps;                      /* whole packets, at least 64 bytes */
     while (want < sizeof(s_ipipe_buf)) want += mps;
@@ -636,7 +643,7 @@ static void ipipe_start(void)
 
 static void ipipe_kick(void)
 {
-    if (!s_ipipe_on || s_ipipe_busy || s_dev_gone || !s_dev) return;
+    if (!s_ipipe_on || s_ipipe_busy || s_dev_gone || !s_dev || s_quiet) return;
     s_ipipe_busy = true;
     if (usb_host_transfer_submit(s_ipipe) != ESP_OK) {
         s_ipipe_busy = false;
@@ -662,6 +669,22 @@ static bool ipipe_stop(void)
     s_ipipe = NULL;
     s_ipipe_ready = false;
     return true;
+}
+
+/* Start or end a quiet spell. ups_task only: see ups_hid_quiet(). Quiet takes
+ * effect at once for anything not yet sent; the interrupt pipe's standing
+ * transfer is cancelled here, while nothing else is touching flash. */
+static esp_err_t set_quiet(bool on)
+{
+    s_quiet = on;
+    if (on) {
+        ESP_LOGI(TAG, "quiet: UPS USB traffic paused");
+        return ipipe_stop() ? ESP_OK : ESP_ERR_TIMEOUT;
+    }
+    ESP_LOGI(TAG, "quiet over: UPS USB traffic resumed");
+    if (s_ipipe) s_ipipe_on = true;         /* a cancel that never came back */
+    else if (s_dev && !s_dev_gone && s_guard_level == USB_GUARD_NORMAL) ipipe_start();
+    return ESP_OK;
 }
 
 /* One legacy command and its reply. The UPS answers on the interrupt endpoint
@@ -2119,9 +2142,11 @@ static void ups_task(void *arg)
 
         cmd_req_t req;
         while (s_cmd_q && xQueueReceive(s_cmd_q, &req, 0) == pdTRUE) {
-            esp_err_t res = req.recover ? do_recover()
-                          : s_dev        ? execute_cmd(&req)
-                                         : ESP_ERR_INVALID_STATE;
+            esp_err_t res = req.quiet   ? set_quiet(req.quiet_on)
+                          : s_quiet     ? ESP_ERR_INVALID_STATE
+                          : req.recover ? do_recover()
+                          : s_dev       ? execute_cmd(&req)
+                                        : ESP_ERR_INVALID_STATE;
             /* A UPS's report cache has been seen to wedge during a test (an
              * APC RS 1000G reported "on mains, 100%" for 15 minutes of a real
              * outage mid-deep-test, 2026-09-27). VBUS only powers the UPS's
@@ -2165,7 +2190,7 @@ static void ups_task(void *arg)
             vars_clear();                   /* slots point into s_map */
         }
 
-        if (!s_dev && (s_dev_pending ||
+        if (!s_dev && !s_quiet && (s_dev_pending ||
                        (s_enum_retry && esp_timer_get_time() >= s_enum_retry_at_us))) {
             s_dev_pending = false;
             s_enum_retry = false;
@@ -2228,7 +2253,7 @@ static void ups_task(void *arg)
          * failing. Counting it as a failure power-cycled VBUS on a UPS that
          * had simply answered nothing we map, on a backoff, forever. */
         const bool pollable = have_dev && (s_poll_count || s_legacy || s_enum_stuck) &&
-                              s_guard_level == USB_GUARD_NORMAL;
+                              s_guard_level == USB_GUARD_NORMAL && !s_quiet;
 
         ups_data_t fresh;
         float prev_runtime = UPS_VALUE_ABSENT;
@@ -2648,6 +2673,22 @@ esp_err_t ups_hid_recover(void)
     esp_err_t res = ESP_ERR_TIMEOUT;
     xQueueReceive(s_cmd_done, &res,
                   pdMS_TO_TICKS(CONFIG_UPSA_VBUS_CYCLE_MS + 8000));
+    return res;
+}
+
+esp_err_t ups_hid_quiet(bool quiet)
+{
+    if (!s_cmd_q) return ESP_ERR_INVALID_STATE;
+    if (s_guard_level == USB_GUARD_USB_OFF) return ESP_OK;   /* already silent */
+
+    cmd_req_t r = { .quiet = true, .quiet_on = quiet };
+    xQueueReset(s_cmd_done);
+    if (xQueueSend(s_cmd_q, &r, pdMS_TO_TICKS(1000)) != pdTRUE) return ESP_ERR_TIMEOUT;
+
+    /* Long enough for a poll in progress to finish, plus ipipe_stop()'s own
+     * wait for a cancelled transfer to come back. */
+    esp_err_t res = ESP_ERR_TIMEOUT;
+    xQueueReceive(s_cmd_done, &res, pdMS_TO_TICKS(8000));
     return res;
 }
 
