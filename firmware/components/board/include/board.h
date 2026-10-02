@@ -20,6 +20,7 @@
 #include <stdbool.h>
 #include "driver/gpio.h"
 #include "esp_err.h"
+#include "esp_mac.h"
 #include "sdkconfig.h"
 
 #if defined(CONFIG_UPSA_BOARD_REV_A)
@@ -81,6 +82,43 @@
 #error "UPSA_BOARD_REVA_OLED without UPSA_REVA_OLED_VCC_FIRST: Kconfig should have set both together"
 #endif
 
+#elif defined(CONFIG_UPSA_BOARD_P4_POE)
+
+/* Waveshare ESP32-P4-ETH on PoE. Not our PCB: a bought development board, so
+ * there is no load switch, no fault line and no LEDs of ours. The UPS is
+ * plugged into the board's 4-pin native-USB header (V D- D+ G) through a
+ * USB-A pigtail, and VBUS on that header is the board's own 5V rail, so the
+ * UPS is powered whenever the board is. Recovery by power-cycling the UPS's
+ * USB interface is therefore NOT available on this target. */
+#define BOARD_NAME              "UPS to ESP32 Module P4-PoE"
+/* Its own OTA identity, so no S3 board can take this image and this board can
+ * never be offered an S3 one. */
+#define BOARD_OTA_TARGET        "p4poe"
+#define BOARD_IMAGE_NAME        "ups-adaptor-p4poe"
+/* No load switch, fault line or LEDs of ours: the macros stay defined, as
+ * "no pin", so the rest of the code can name them without a #if. */
+#define BOARD_PIN_VBUS_EN       GPIO_NUM_NC
+#define BOARD_PIN_VBUS_FAULT    GPIO_NUM_NC
+#define BOARD_PIN_LED_STATUS    GPIO_NUM_NC
+#define BOARD_PIN_LED_FAULT     GPIO_NUM_NC
+#define BOARD_PIN_I2C_SDA       GPIO_NUM_7   /* the board's I2C header, unused  */
+#define BOARD_PIN_I2C_SCL       GPIO_NUM_8
+#define BOARD_PIN_FACTORY_BTN   GPIO_NUM_35  /* BOOT button, a strapping pin    */
+#define BOARD_HAS_VBUS_SWITCH   0
+#define BOARD_HAS_VBUS_FAULT    0
+#define BOARD_HAS_STATUS_LEDS   0
+/* Ethernet: IP101 PHY on RMII, 50 MHz reference clock supplied by the PHY and
+ * read in on GPIO50. Waveshare's schematic and example, and ESPHome's page for
+ * this board, agree on these. */
+#define BOARD_ETH_PHY_ADDR      1
+#define BOARD_ETH_PIN_MDC       31
+#define BOARD_ETH_PIN_MDIO      52
+#define BOARD_ETH_PIN_RESET     51
+#define BOARD_ETH_PIN_REFCLK    50
+#if !defined(CONFIG_UPSA_NET_ETHERNET)
+#error "P4-PoE has no Wi-Fi radio: UPSA_NET_ETHERNET must be set (Kconfig does)"
+#endif
+
 #else
 #error "No target board selected. Run idf.py menuconfig -> UPS to ESP32 Module board."
 #endif
@@ -98,6 +136,15 @@
 #ifndef BOARD_OLED_SDA
 #define BOARD_OLED_SDA          BOARD_PIN_I2C_SDA
 #define BOARD_OLED_SCL          BOARD_PIN_I2C_SCL
+#endif
+
+/* The MAC that names this board in the fleet heartbeat and on the status page:
+ * the Wi-Fi station's where there is a radio, the Ethernet MAC where there is
+ * not (a P4 has no Wi-Fi MAC to read). */
+#ifdef CONFIG_UPSA_NET_ETHERNET
+#define BOARD_ID_MAC_TYPE       ESP_MAC_ETH
+#else
+#define BOARD_ID_MAC_TYPE       ESP_MAC_WIFI_STA
 #endif
 
 /* Bring up board-owned GPIO. Call once, first, from app_main. */

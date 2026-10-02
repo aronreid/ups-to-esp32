@@ -24,8 +24,91 @@ permissions:
   contents: write
 
 jobs:
+  # The P4-PoE board is a different chip (RISC-V ESP32-P4, silicon v1.x) and
+  # needs ESP-IDF 5.5, where the S3 boards are built on 5.4, so it is its own
+  # job in its own container. It does not publish: the build job below
+  # downloads what this one made and publishes everything together, because
+  # two jobs creating the same release race each other.
+  #
+  # Its own build directory, SDKCONFIG, SDKCONFIG_DEFAULTS and dependency lock,
+  # for the reason the S3 builds spell out: ESP-IDF reads SDKCONFIG_DEFAULTS
+  # only when generating sdkconfig, and the tracked dependencies.lock belongs
+  # to the 5.4 builds.
+  build-p4poe:
+    name: build P4-PoE
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: let git read the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: build P4-PoE
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          idf.py -C firmware -B firmware/build-p4poe \
+                 -DIDF_TARGET=esp32p4 \
+                 -DSDKCONFIG="$PWD/firmware/build-p4poe/sdkconfig" \
+                 -DSDKCONFIG_DEFAULTS="sdkconfig.defaults.p4poe" \
+                 -DDEPENDENCIES_LOCK=dependencies.lock.p4poe \
+                 -DUPSA_IMAGE_NAME=ups-adaptor-p4poe \
+                 -DPROJECT_VER="${GITHUB_REF_NAME}" build
+          cp firmware/build-p4poe/ups-adaptor-p4poe.bin ups-adaptor-p4poe.bin
+          cp firmware/build-p4poe/ups-adaptor-p4poe.elf ups-adaptor-p4poe.elf
+          # A single-file image for a first flash over USB. The P4's
+          # bootloader sits at 0x2000, not 0x0 as on the S3.
+          python -m esptool --chip esp32p4 merge_bin \
+            -o ups-adaptor-p4poe-full.bin \
+            --flash_mode dio --flash_size 32MB --flash_freq 80m \
+            0x2000  firmware/build-p4poe/bootloader/bootloader.bin \
+            0x8000  firmware/build-p4poe/partition_table/partition-table.bin \
+            0xf000  firmware/build-p4poe/ota_data_initial.bin \
+            0x20000 firmware/build-p4poe/ups-adaptor-p4poe.bin
+
+      - name: gates -- P4-PoE
+        shell: bash
+        run: |
+          c=firmware/build-p4poe/sdkconfig
+          grep -q "^CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y" "$c" \
+            || { echo "::error::rollback is NOT enabled in $c"; exit 1; }
+          if grep -q "^CONFIG_UPSA_CRASH_TEST=y" "$c"; then
+            echo "::error::a release image has the crash-test switch on"; exit 1
+          fi
+          # The silicon this image is built for. A board is v1.x; the default
+          # for ESP-IDF 5.5 is v3.x, whose bootloader refuses to run on it.
+          grep -q "^CONFIG_ESP32P4_REV_MIN_100=y" "$c" \
+            || { echo "::error::the image is not built for ESP32-P4 v1.x silicon"; exit 1; }
+          slot=$((0x300000))
+          sz=$(stat -c%s ups-adaptor-p4poe.bin)
+          pct=$((sz * 100 / slot))
+          echo "ups-adaptor-p4poe.bin: $sz bytes, ${pct}% of the $slot-byte slot"
+          [ "$pct" -lt 80 ] || { echo "::error::the image fills ${pct}% of its partition"; exit 1; }
+          name=$(python3 -c "import sys;d=open(sys.argv[1],'rb').read();print(d[0x50:0x70].split(b'\0')[0].decode())" ups-adaptor-p4poe.bin)
+          echo "project_name=$name"
+          [ "$name" = "ups-adaptor-p4poe" ] \
+            || { echo "::error::the image declares '$name', expected 'ups-adaptor-p4poe'"; exit 1; }
+          grep -qa "UPS to ESP32 Module P4-PoE" ups-adaptor-p4poe.bin \
+            || { echo "::error::the image does not contain its board name"; exit 1; }
+          # No S3 board name may be in it: it would be the wrong build.
+          ! grep -qa "UPS to ESP32 Module Rev A" ups-adaptor-p4poe.bin \
+            || { echo "::error::the P4 image contains a Rev A board name"; exit 1; }
+          echo "the P4-PoE image is what it claims to be"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p4poe
+          path: |
+            ups-adaptor-p4poe.bin
+            ups-adaptor-p4poe-full.bin
+            ups-adaptor-p4poe.elf
+          if-no-files-found: error
+
   build:
     name: build and publish
+    needs: build-p4poe
     runs-on: ubuntu-latest
     container: espressif/idf:v5.4
     steps:
@@ -40,6 +123,12 @@ jobs:
       # forever.
       - name: let git read the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      # What the P4-PoE job built. Downloaded here so its files are published
+      # in the same release, and checksummed and version-checked with the rest.
+      - uses: actions/download-artifact@v4
+        with:
+          name: p4poe
 
       # Each target gets its OWN build directory, and names its SDKCONFIG_DEFAULTS
       # explicitly. Both matter. ESP-IDF reads SDKCONFIG_DEFAULTS only when
@@ -208,7 +297,7 @@ jobs:
       - name: check each image's version matches the tag
         shell: bash
         run: |
-          python3 - "${GITHUB_REF_NAME}" ups-adaptor-reva.bin ups-adaptor-reva-oled.bin <<'PY'
+          python3 - "${GITHUB_REF_NAME}" ups-adaptor-reva.bin ups-adaptor-reva-oled.bin ups-adaptor-p4poe.bin <<'PY'
           import struct, sys
           tag, bad = sys.argv[1], 0
           for f in sys.argv[2:]:
@@ -303,6 +392,12 @@ jobs:
           declares its board in its app descriptor, and a device refuses
           anything that is not its own.
 
+          `ups-adaptor-p4poe*` is for the Waveshare ESP32-P4-ETH board on PoE,
+          a different chip with no Wi-Fi. Its first flash is
+          `esptool.py --chip esp32p4 write_flash 0x0 ups-adaptor-p4poe-full.bin`.
+          It is for ESP32-P4 silicon v1.x; the bootloader refuses a newer chip
+          revision.
+
           `SHA256SUMS.txt` covers every binary here.
           STATIC
           } > release-notes.md
@@ -328,5 +423,8 @@ jobs:
             ups-adaptor-reva-oled-full.bin
             ups-adaptor-reva.elf
             ups-adaptor-reva-oled.elf
+            ups-adaptor-p4poe.bin
+            ups-adaptor-p4poe-full.bin
+            ups-adaptor-p4poe.elf
             SHA256SUMS.txt
           body_path: release-notes.md

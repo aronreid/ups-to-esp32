@@ -274,11 +274,18 @@ The board decides by what the UPS says about itself, not by its ID. Tripp
 Lite's older `09ae:0001` protocol is not HID either, but the board supports
 it (below).
 
-**APC Smart-UPS with Modbus.** Some Smart-UPS units on `051d:0003` can also be
-switched to APC's Modbus protocol from the front panel, which NUT reads with
-`apc_modbus` and which gives more than their HID interface. This board reads
-their HID interface: charge, runtime and status, and whatever else the model
-puts there.
+**APC Smart-UPS with Modbus.** Some Smart-UPS units on `051d:0003` report
+only charge, runtime and status over HID. Their voltages, load and power are
+in APC's Modbus register map instead, which NUT reads with `apc_modbus`. On
+USB that map travels through two vendor reports on the same HID interface,
+and the board uses them too: where a UPS's descriptor has them, it reads the
+same registers NUT does and publishes `input.voltage`, `output.voltage`,
+`output.current`, `output.frequency`, `ups.load`, `ups.realpower`,
+`ups.power`, their nominal ratings, `battery.voltage`, `battery.temperature`
+and `ups.efficiency`. HID stays the source of status, and of any value HID
+also reports. The UPS answers only once Modbus is turned on in its
+front-panel menu (Configuration, Modbus, Enable); until then the board asks
+again every five minutes. Not yet confirmed on a real unit.
 
 ## Evidence
 

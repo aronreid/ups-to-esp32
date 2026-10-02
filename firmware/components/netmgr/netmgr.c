@@ -11,6 +11,8 @@
 #include "mdns.h"
 #include "esp_timer.h"
 #include "esp_mac.h"
+#include "esp_attr.h"
+#include "esp_system.h"
 #include "lwip/sockets.h"
 #include <string.h>
 #include <stdio.h>
@@ -63,6 +65,32 @@ static const char *TAG = "netmgr";
  * see before saying so: a single handshake timeout can be radio noise. */
 #define JOIN_AUTH_STRIKES  2
 
+/* Rescue: a board whose stored network will not have it, opened up again.
+ *
+ * Setup used to start only with no credentials stored at all. A board whose
+ * password was mistyped from its own page, or whose router changed name or
+ * password, retried the old network for ever and restarted every fifteen
+ * minutes into the same thing, out of reach of everyone until someone pressed
+ * BOOT five times by hand. Now, after RESCUE_AFTER offline restarts in a row
+ * (half an hour without a network), it comes up in setup for RESCUE_WINDOW_US
+ * instead, and then tries the stored network again: half an hour on the
+ * stored network, five minutes of setup, and so on, until one of them works.
+ * The window stays open while anyone is connected to it.
+ *
+ * Changing the network from that setup page still needs the board's login
+ * when one exists (webui may_write), so an open setup network on a board that
+ * has an owner hands a stranger nothing.
+ *
+ * Counted in RTC memory, which a restart keeps and a power cut clears: a
+ * board that has just been powered on always tries its network first. */
+#define RESCUE_AFTER       2
+#define RESCUE_WINDOW_US   ((int64_t)5 * 60 * 1000000)
+#define RESCUE_MAGIC       0x52455343u     /* "RESC" */
+static RTC_NOINIT_ATTR struct { uint32_t magic; uint32_t offline_restarts; } s_rtc;
+static bool s_rescue;                       /* in setup because of the above */
+static esp_timer_handle_t s_rescue_timer;
+static int64_t s_rescue_until_us;
+
 static netmgr_state_t s_state = NETMGR_BOOTING;
 /* ups-esp32-XXXX. Advertised over mDNS as <this>.local -- how the web UI is
  * found without a DHCP table -- and Home Assistant discovers the NUT service
@@ -103,7 +131,14 @@ static void gw_check_start(const char *gw, void (*done)(bool ok));
 static void retry_timer_cb(void *arg)
 {
     ESP_LOGI(TAG, "reconnecting");
-    esp_wifi_connect();
+    /* A connect refused outright (a page scan running, say) posts no
+     * DISCONNECTED event, and nothing would arm this timer again: the board
+     * sat offline until the fifteen-minute restart. Try again instead. */
+    esp_err_t err = esp_wifi_connect();
+    if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
+        ESP_LOGW(TAG, "connect refused (%s), trying again shortly", esp_err_to_name(err));
+        esp_timer_start_once(s_retry_timer, (uint64_t)RETRY_MAX_MS * 1000);
+    }
 }
 
 /* Periodic: has this device been unreachable for too long?
@@ -126,6 +161,27 @@ static void offline_watchdog_cb(void *arg)
     }
     ESP_LOGE(TAG, "off the network for %llds, restarting",
              (long long)(off / 1000000));
+    if (s_rtc.magic != RESCUE_MAGIC) { s_rtc.magic = RESCUE_MAGIC; s_rtc.offline_restarts = 0; }
+    s_rtc.offline_restarts++;
+    esp_restart();
+}
+
+/* Every 30 s while in rescue setup: close the window, unless someone is on it
+ * or a join is under way, and go back to trying the stored network. */
+static void rescue_timer_cb(void *arg)
+{
+    wifi_sta_list_t sta;
+    bool someone = esp_wifi_ap_get_sta_list(&sta) == ESP_OK && sta.num > 0;
+    if (someone || s_join == NETMGR_JOIN_TRYING || s_join == NETMGR_JOIN_OK) {
+        s_rescue_until_us = esp_timer_get_time() + RESCUE_WINDOW_US;
+        return;
+    }
+    if (esp_timer_get_time() < s_rescue_until_us) return;
+    ESP_LOGW(TAG, "nobody used the setup network; trying \"%s\" again", s_ssid);
+    /* One short of RESCUE_AFTER: back here after one more failed stretch,
+     * not two. */
+    s_rtc.magic = RESCUE_MAGIC;
+    s_rtc.offline_restarts = RESCUE_AFTER - 1;
     esp_restart();
 }
 
@@ -381,6 +437,8 @@ static void on_wifi_event(void *arg, esp_event_base_t base,
         esp_timer_stop(s_retry_timer);      /* cancel any pending attempt */
         s_retry_ms = RETRY_MIN_MS;          /* reset backoff on success */
         s_last_online_us = esp_timer_get_time();
+        s_rtc.magic = RESCUE_MAGIC;
+        s_rtc.offline_restarts = 0;
         s_state = NETMGR_STA_CONNECTED;
         ESP_LOGI(TAG, "connected, ip %s", s_ip);
         mdns_bring_up();   /* idempotent: survives reconnects */
@@ -549,6 +607,26 @@ esp_err_t netmgr_start(void)
         start_softap();
         return ESP_OK;
     }
+    if (esp_reset_reason() == ESP_RST_POWERON || s_rtc.magic != RESCUE_MAGIC) {
+        s_rtc.magic = RESCUE_MAGIC;
+        s_rtc.offline_restarts = 0;
+    }
+    if (s_rtc.offline_restarts >= RESCUE_AFTER) {
+        ESP_LOGW(TAG, "could not join \"%s\" for %u restarts: setup network up for "
+                      "%llds", ssid, (unsigned)s_rtc.offline_restarts,
+                 (long long)(RESCUE_WINDOW_US / 1000000));
+        strlcpy(s_ssid, ssid, sizeof(s_ssid));
+        s_rescue = true;
+        s_state = NETMGR_AP_PROVISIONING;
+        start_softap();
+        const esp_timer_create_args_t ra = { .callback = rescue_timer_cb,
+                                             .name = "wifi_rescue" };
+        s_rescue_until_us = esp_timer_get_time() + RESCUE_WINDOW_US;
+        if (esp_timer_create(&ra, &s_rescue_timer) == ESP_OK) {
+            esp_timer_start_periodic(s_rescue_timer, 30 * 1000000);
+        }
+        return ESP_OK;
+    }
 
     s_sta_netif = esp_netif_create_default_wifi_sta();
     /* The name in the router's client list, for anyone who does go looking. */
@@ -573,6 +651,7 @@ esp_err_t netmgr_start(void)
 }
 
 netmgr_state_t netmgr_state(void) { return s_state; }
+bool netmgr_rescue(void) { return s_rescue; }
 const char *netmgr_ip(void) { return s_ip; }
 
 const char *netmgr_ap_ssid(void) { return s_ap_ssid; }
@@ -642,8 +721,9 @@ esp_err_t netmgr_provision(const char *ssid, const char *pass, const netmgr_ipcf
 
     /* Already on a network and asked to move. The page is reached over the
      * network being left, so there is nothing to report to: store, restart,
-     * and let the fallback to setup mode catch a mistake. The delay lets the
-     * HTTP response leave first. */
+     * and let rescue (RESCUE_AFTER, above) catch a mistake: half an hour on,
+     * the setup network comes up to put it right. The delay lets the HTTP
+     * response leave first. */
     esp_err_t err = store_credentials(ssid, pass);
     if (err == ESP_OK) err = store_ipcfg(&cfg);
     if (err != ESP_OK) return err;

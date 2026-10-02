@@ -6,13 +6,17 @@
 
 #include "esp_app_desc.h"
 #include "esp_attr.h"
-#include "esp_cpu_utils.h"
-#include "esp_debug_helpers.h"
 #include "esp_log.h"
 #include "esp_private/panic_internal.h"
 #include "esp_system.h"
 #include "nvs.h"
+#if CONFIG_IDF_TARGET_ARCH_XTENSA
+#include "esp_cpu_utils.h"
+#include "esp_debug_helpers.h"
 #include "xtensa_context.h"
+#else
+#include "riscv/rvruntime-frames.h"
+#endif
 
 static const char *TAG = "crashlog";
 
@@ -49,6 +53,7 @@ void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info)
     s_rec.reason[i] = '\0';
 
     s_rec.depth = 0;
+#if CONFIG_IDF_TARGET_ARCH_XTENSA
     const XtExcFrame *f = (const XtExcFrame *)info->frame;
     if (f) {
         esp_backtrace_frame_t fr = {
@@ -61,6 +66,17 @@ void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info)
     } else if (info->addr) {
         s_rec.pc[s_rec.depth++] = (uint32_t)info->addr;
     }
+#else
+    /* RISC-V (ESP32-P4): no windowed-register backtrace to walk, so the
+     * faulting PC and the return address, which is where the caller is. */
+    const RvExcFrame *f = (const RvExcFrame *)info->frame;
+    if (f) {
+        s_rec.pc[s_rec.depth++] = (uint32_t)f->mepc;
+        if (f->ra) s_rec.pc[s_rec.depth++] = (uint32_t)f->ra;
+    } else if (info->addr) {
+        s_rec.pc[s_rec.depth++] = (uint32_t)info->addr;
+    }
+#endif
     s_rec.magic = MAGIC;
     __real_esp_panic_handler(info);
 }

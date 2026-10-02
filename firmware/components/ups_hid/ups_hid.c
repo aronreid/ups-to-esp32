@@ -2,6 +2,7 @@
 #include "ups_hid.h"
 #include "hid_parser.h"
 #include "tripplite_legacy.h"
+#include "apc_modbus.h"
 #include "status_hold.h"
 #include "report_io.h"
 #include "usb_guard.h"
@@ -61,6 +62,23 @@ static SemaphoreHandle_t s_lock;
 static int64_t s_next_recovery_us;
 static int64_t s_recovery_backoff_us = RECOVERY_BACKOFF_MIN_US;
 
+/* A failed enumeration is tried again, on its own backoff. NEW_DEV fires once
+ * per attach, so a UPS that fumbled its first descriptor read (a slow one, or
+ * one still waking after a VBUS recovery) used to sit at "not detected" until
+ * someone replugged it: the empty-port logic below kept the recovery idle,
+ * because with nothing open there was nothing failing. */
+#define ENUM_RETRY_MIN_US (2LL * 1000 * 1000)
+#define ENUM_RETRY_MAX_US (60LL * 1000 * 1000)
+static bool    s_enum_retry;            /* try s_dev_addr again at s_enum_retry_at_us */
+static int64_t s_enum_retry_at_us;
+static int64_t s_enum_backoff_us = ENUM_RETRY_MIN_US;
+/* Enumeration failed and the device could not be closed (a control transfer
+ * still parked): it counts as failing polls, so do_recover() takes over. */
+static bool    s_enum_stuck;
+/* The failure will not change on a retry: the address has gone, or the
+ * device is not HID at all. */
+static bool    s_enum_final;
+
 static void ups_data_reset(ups_data_t *d)
 {
     memset(d, 0, sizeof(*d));
@@ -88,7 +106,11 @@ static void ups_data_reset(ups_data_t *d)
 
 #define USB_CLIENT_EVENT_TIMEOUT_MS 100
 #define CTRL_TIMEOUT_MS             1000
-#define REPORT_DESC_MAX             2048
+/* NUT allows 6144. 2048 turned away real units: an Eaton (2053 bytes) and a
+ * Legrand Keor DK 3K (2149) among the NUT issue captures, and three more sit
+ * within 500 bytes of it. tools/test/test_nut_descriptors.py fails if any
+ * capture outgrows this. */
+#define REPORT_DESC_MAX             4096
 
 #define USB_CLASS_HID               0x03
 #define HID_DESC_TYPE               0x21
@@ -96,6 +118,7 @@ static void ups_data_reset(ups_data_t *d)
 #define REQ_GET_DESCRIPTOR          0x06
 #define REQ_GET_REPORT              0x01
 #define REQ_SET_REPORT              0x09
+#define REPORT_TYPE_OUTPUT          0x02
 #define REPORT_TYPE_FEATURE         0x03
 
 static usb_host_client_handle_t s_client;
@@ -110,6 +133,11 @@ static SemaphoreHandle_t        s_ctrl_done;
 static bool                     s_legacy;
 static uint8_t                  s_intr_ep;          /* 0 if the interface has none */
 static uint16_t                 s_intr_mps;
+static uint8_t                  s_intr_out_ep;      /* interrupt OUT, 0 if none */
+/* APC Modbus over USB (apc_modbus.h): the descriptor carries the transport,
+ * on these report IDs. The rest of its state is with NUT's variables. */
+static bool                     s_mb;
+static uint8_t                  s_mb_to, s_mb_from;
 static SemaphoreHandle_t        s_intr_done;
 static tl_config_t              s_tl;
 static uint8_t                  s_report_desc[REPORT_DESC_MAX];
@@ -327,6 +355,8 @@ static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
     case USB_HOST_CLIENT_EVENT_NEW_DEV:
         s_dev_addr = msg->new_dev.address;
         s_dev_pending = true;
+        s_enum_retry = false;               /* a fresh attach starts afresh */
+        s_enum_backoff_us = ENUM_RETRY_MIN_US;
         /* A crash from here until USB_GUARD_LIVE_US passes is charged to it. */
         s_guard.live = 1;
         s_live_until_us = esp_timer_get_time() + USB_GUARD_LIVE_US;
@@ -409,7 +439,7 @@ static void usb_lib_task(void *arg)
  * and Powervar subdrivers name interfaces 2 and 1. choose_hid_interface()
  * picks by content, not by a table of numbers. */
 #define MAX_HID_IFACES 4
-static struct { uint8_t iface; uint16_t desc_len; uint8_t ep; uint16_t mps; } s_hid_cand[MAX_HID_IFACES];
+static struct { uint8_t iface; uint16_t desc_len; uint8_t ep; uint16_t mps; uint8_t ep_out; } s_hid_cand[MAX_HID_IFACES];
 static size_t s_hid_cand_n;
 
 static bool find_hid_interface(const usb_config_desc_t *cfg)
@@ -430,6 +460,7 @@ static bool find_hid_interface(const usb_config_desc_t *cfg)
                 s_hid_cand[cur].desc_len = 0;
                 s_hid_cand[cur].ep = 0;
                 s_hid_cand[cur].mps = 0;
+                s_hid_cand[cur].ep_out = 0;
             }
         } else if (cur >= 0 && d->bDescriptorType == HID_DESC_TYPE) {
             /* HID descriptor: wDescriptorLength is at offset 7. */
@@ -439,14 +470,17 @@ static bool find_hid_interface(const usb_config_desc_t *cfg)
                 if ((size_t)cur == s_hid_cand_n) s_hid_cand_n++;
             }
         } else if (cur >= 0 && d->bDescriptorType == USB_B_DESCRIPTOR_TYPE_ENDPOINT) {
-            /* The endpoint descriptors follow the HID descriptor. Only the
-             * legacy Tripp Lite path reads this endpoint; HID Power Devices
-             * are polled with GET_REPORT. */
+            /* The endpoint descriptors follow the HID descriptor. The IN
+             * endpoint carries the interrupt pipe and the legacy Tripp Lite
+             * replies; the OUT one, APC Modbus requests (apc_modbus.h). */
             const usb_ep_desc_t *ep = (const usb_ep_desc_t *)d;
             if ((ep->bEndpointAddress & 0x80) && (ep->bmAttributes & 0x03) == 0x03 &&
                 !s_hid_cand[cur].ep) {
                 s_hid_cand[cur].ep = ep->bEndpointAddress;
                 s_hid_cand[cur].mps = ep->wMaxPacketSize & 0x7FF;
+            } else if (!(ep->bEndpointAddress & 0x80) && (ep->bmAttributes & 0x03) == 0x03 &&
+                       !s_hid_cand[cur].ep_out) {
+                s_hid_cand[cur].ep_out = ep->bEndpointAddress;
             }
         }
     }
@@ -455,6 +489,7 @@ static bool find_hid_interface(const usb_config_desc_t *cfg)
     s_report_desc_len = s_hid_cand[0].desc_len;
     s_intr_ep = s_hid_cand[0].ep;
     s_intr_mps = s_hid_cand[0].mps;
+    s_intr_out_ep = s_hid_cand[0].ep_out;
     return true;
 }
 
@@ -476,6 +511,7 @@ static void choose_hid_interface(void)
             s_report_desc_len = s_hid_cand[k].desc_len;
             s_intr_ep = s_hid_cand[k].ep;
             s_intr_mps = s_hid_cand[k].mps;
+            s_intr_out_ep = s_hid_cand[k].ep_out;
             ESP_LOGI(TAG, "%u HID interfaces; the UPS is interface %u",
                      (unsigned)s_hid_cand_n, s_hid_iface);
             return;
@@ -495,8 +531,14 @@ static int intr_in(uint8_t *out, size_t cap, int timeout_ms)
 {
     if (!s_intr_ep) return -1;
     size_t mps = s_intr_mps ? s_intr_mps : TL_PKT;
-    size_t want = mps;                      /* an IN transfer is whole packets */
-    while (want < cap) want += mps;
+    /* Whole packets, and only as many as one TL_PKT reply needs. ESP-IDF ends
+     * an interrupt IN transfer on a short packet or a full buffer, nothing
+     * else: asking for 64 bytes on an 8-byte endpoint left every exact 8-byte
+     * reply waiting for seven more, so each query timed out and the UPS was
+     * never found. */
+    size_t want = mps;
+    while (want < TL_PKT) want += mps;
+    if (want > cap) return -1;
 
     usb_transfer_t *xfer = NULL;
     if (usb_host_transfer_alloc(want, 0, &xfer) != ESP_OK) return -1;
@@ -762,8 +804,12 @@ static void read_string(uint8_t index, char *out, size_t cap)
  * report descriptor. Returns true when the device is ready to poll. */
 static bool enumerate(void)
 {
-    if (usb_host_device_open(s_client, s_dev_addr, &s_dev) != ESP_OK) {
-        ESP_LOGE(TAG, "device_open failed");
+    s_enum_final = false;
+    esp_err_t oerr = usb_host_device_open(s_client, s_dev_addr, &s_dev);
+    if (oerr != ESP_OK) {
+        ESP_LOGE(TAG, "device_open failed: %s", esp_err_to_name(oerr));
+        s_dev = NULL;
+        s_enum_final = (oerr == ESP_ERR_NOT_FOUND);     /* it has gone */
         return false;
     }
 
@@ -783,6 +829,7 @@ static bool enumerate(void)
     if (!find_hid_interface(cfg)) {
         ESP_LOGE(TAG, "no HID interface on %04x:%04x -- not a HID Power Device?",
                  dd->idVendor, dd->idProduct);
+        s_enum_final = true;
         return false;
     }
 
@@ -830,9 +877,16 @@ static bool enumerate(void)
     int n = ctrl_in(0x81, REQ_GET_DESCRIPTOR,
                     (uint16_t)(HID_REPORT_DESC_TYPE << 8), s_hid_iface,
                     want, s_report_desc);
-    if (n != (int)want) {
+    /* Shorter than the HID descriptor promised is a UPS's own mistake, and
+     * NUT warns and parses what came. Refusing it lost the UPS outright. */
+    if (n <= 0) {
         ESP_LOGE(TAG, "report descriptor read returned %d, wanted %u", n, want);
         return false;
+    }
+    if (n < (int)want) {
+        ESP_LOGW(TAG, "report descriptor is %d bytes, not the %u promised; using it",
+                 n, want);
+        s_report_desc_len = (uint16_t)n;
     }
 
     /* Its fingerprint, for the fleet's table of UPS models seen. */
@@ -863,6 +917,11 @@ static bool enumerate(void)
     local.caps = discover_caps();
     build_poll_plan();
     bind_vars(local.vid, local.pid);
+    s_mb = apcmb_find_reports(s_report_desc, n, &s_mb_to, &s_mb_from);
+    if (s_mb) {
+        ESP_LOGI(TAG, "APC Modbus reports 0x%02x/0x%02x; requests by %s", s_mb_to, s_mb_from,
+                 s_intr_out_ep ? "interrupt OUT" : "SET_REPORT");
+    }
 
     local.attached = true;
     local.last_update_us = esp_timer_get_time();
@@ -958,6 +1017,14 @@ static void note_report(const hid_field_t *f)
     s_poll_rid[s_poll_count]   = f->report_id;
     s_poll_bytes[s_poll_count] = (uint8_t)need;
     s_poll_count++;
+}
+
+/* Did a reply of `len` payload bytes carry all of this field? hid_extract()
+ * reads missing bits as zero, and a zero ACPresent is "on battery": a UPS
+ * answering short would have been reported as on battery with the mains up. */
+static bool field_fits(const hid_field_t *f, int len)
+{
+    return len > 0 && ((uint32_t)f->bit_offset + f->bit_size + 7) / 8 <= (uint32_t)len;
 }
 
 /* Prefer a Feature report: that is where a UPS keeps the authoritative value.
@@ -1067,6 +1134,36 @@ static size_t      s_var_rcount, s_var_next;
 static const char *s_var_table = "none";
 static ups_vars_state_t s_var_state;       /* ups_task only */
 
+/* APC Modbus over USB (apc_modbus.h): the readings a Smart-UPS keeps out of
+ * HID, published after NUT's table so a name the table has stays the table's.
+ * Cleared with the table. Only ups_task writes; readers take s_lock. */
+static apcmb_sched_t   s_mbs;               /* when to ask: apc_modbus.h */
+static int64_t         s_mb_sent_us;
+static apcmb_reading_t s_mb_r;
+static apcmb_var_t     s_mb_vars[APCMB_MAX_VARS];
+static size_t          s_mb_nvars;
+
+/* What went over the wire, for /api/modbus: no Smart-UPS with Modbus has been
+ * on the bench, so a tester's capture is how its replies get checked against
+ * NUT's. The last MB_TRACE exchanges with their raw reply frames, the last
+ * raw registers, and counters since attach. Written by ups_task under s_lock. */
+#define MB_TRACE 16
+enum { MBT_OK, MBT_TIMEOUT, MBT_SEND_FAILED, MBT_EXCEPTION, MBT_GONE };
+typedef struct {
+    uint32_t t_ms;                  /* since boot */
+    uint16_t addr, count;
+    uint16_t ms;                    /* request to reply, or to giving up */
+    uint8_t  attempt, result, exception, foreign, other;
+    uint8_t  len;                   /* bytes of frame below */
+    uint8_t  frame[3 + 2 * APCMB_DYN_COUNT];
+} mb_trace_t;
+static mb_trace_t s_mbt[MB_TRACE];
+static size_t     s_mbt_next, s_mbt_n;
+static struct { uint32_t req, ok, timeout, send_failed, exception, foreign; } s_mbc;
+static uint16_t   s_mb_nom_raw[APCMB_NOM_COUNT], s_mb_dyn_raw[APCMB_DYN_COUNT];
+static bool       s_mb_nom_have, s_mb_dyn_have;
+static uint32_t   s_mb_dyn_ms;
+
 /* NUT's ups.status (ups_nutstatus.h), from NUT's status rows for this UPS.
  * Used only when a bound row reports the power state (online/offline): a
  * partial table must never make ups.status worse than the fixed flags. */
@@ -1112,6 +1209,16 @@ static void vars_clear(void)
     s_var_rcount = s_var_next = 0;
     memset(s_var_static_done, 0, sizeof(s_var_static_done));
     s_var_table = "none";
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_mb_nvars = 0;
+    xSemaphoreGive(s_lock);
+    s_mb = false;
+    apcmb_sched_init(&s_mbs);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_mbt_next = s_mbt_n = 0;
+    memset(&s_mbc, 0, sizeof(s_mbc));
+    s_mb_nom_have = s_mb_dyn_have = false;
+    xSemaphoreGive(s_lock);
 }
 
 static void bind_vars(uint16_t vid, uint16_t pid)
@@ -1214,7 +1321,7 @@ static void poll_status(float charge)
         if (!pl) { got = get_feature(s_st_rid[j], buf, s_st_bytes[j]); pl = buf; }
         if (got <= 0) continue;
         for (size_t k = 0; k < s_st_count; k++) {
-            if (s_st[k].f->report_id != s_st_rid[j]) continue;
+            if (s_st[k].f->report_id != s_st_rid[j] || !field_fits(s_st[k].f, got)) continue;
             st_apply(s_st[k].row, lroundf(hid_extract(s_st[k].f, pl, (size_t)got)));
         }
     }
@@ -1270,13 +1377,14 @@ static void ipipe_process(const uint8_t *d, int n)
     bool st = false;
     for (size_t k = 0; k < s_st_count; k++) {
         const hid_field_t *fi = s_st[k].fin;
-        if (!fi || fi->report_id != rid) continue;
+        if (!fi || fi->report_id != rid || !field_fits(fi, pll)) continue;
         st_apply(s_st[k].row, lroundf(hid_extract(fi, pl, (size_t)pll)));
         st = true;
     }
     for (size_t k = 0; k < s_var_count; k++) {
         var_slot_t *sl = &s_vars[k];
-        if (!sl->fin || sl->fin->report_id != rid || sl->row->conv == VCONV_STRINGID) continue;
+        if (!sl->fin || sl->fin->report_id != rid || sl->row->conv == VCONV_STRINGID ||
+            !field_fits(sl->fin, pll)) continue;
         char buf[sizeof(sl->value)];
         if (!ups_vars_format(&s_var_state, sl->row, sl->fin, pl, pll, buf, sizeof(buf))) continue;
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -1342,11 +1450,12 @@ static void update_slots(uint8_t rid, const uint8_t *pl, int got, bool *all_stat
         if (!all_static && sl->row->conv == VCONV_STRINGID && sl->valid) continue;
         char buf[sizeof(sl->value)];
         bool ok = false;
-        if (got > 0 && sl->row->conv == VCONV_STRINGID) {
+        bool fits = field_fits(sl->f, got);
+        if (fits && sl->row->conv == VCONV_STRINGID) {
             /* A string descriptor index: fetched here, where USB is. */
             long ix = (long)hid_extract_raw(sl->f, pl, (size_t)got);
             if (ix > 0 && ix <= 255) { read_string((uint8_t)ix, buf, sizeof(buf)); ok = buf[0]; }
-        } else if (got > 0) {
+        } else if (fits) {
             ok = ups_vars_format(&s_var_state, sl->row, sl->f, pl, got, buf, sizeof(buf));
         }
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -1356,11 +1465,275 @@ static void update_slots(uint8_t rid, const uint8_t *pl, int got, bool *all_stat
     }
 }
 
+/* ---- APC Modbus over USB ----------------------------------------------
+ *
+ * See apc_modbus.h. A request goes out as an Output report, on the interrupt
+ * OUT endpoint as libmodbus sends it, or by SET_REPORT where the interface has
+ * none. The reply comes back as Input reports on the interrupt pipe, which is
+ * already listening: while waiting, this takes the Modbus ones and hands every
+ * other report to ipipe_process() as the main loop would.
+ *
+ * Bounded like tl_xfer(): NUT's 500 ms response timeout and 3 tries; when to
+ * try at all is apcmb_sched_t's. A command from the page or NUT waits for
+ * ups_task behind this, with a 5 s timeout, so a waiting command ends the
+ * read at once (APCMB_R_YIELD) rather than queue behind three timeouts: a
+ * self-test reported "timed out" and then run anyway is worse than a Modbus
+ * reading two seconds late. */
+static bool mb_cmd_waiting(void)
+{
+    return s_cmd_q && uxQueueMessagesWaiting(s_cmd_q) > 0;
+}
+
+#define MB_TIMEOUT_MS       500
+#define MB_TRIES            3
+#define MB_GAP_US           35000                   /* NUT's inter-frame delay */
+
+static bool intr_out(const uint8_t *data, size_t len)
+{
+    if (!s_intr_done) s_intr_done = xSemaphoreCreateBinary();
+    if (!s_intr_done) return false;
+    usb_transfer_t *xfer = NULL;
+    if (usb_host_transfer_alloc(len, 0, &xfer) != ESP_OK) return false;
+    memcpy(xfer->data_buffer, data, len);
+    xfer->device_handle    = s_dev;
+    xfer->bEndpointAddress = s_intr_out_ep;
+    xfer->num_bytes        = len;
+    xfer->callback         = ctrl_cb;
+    xfer->context          = s_intr_done;
+    xSemaphoreTake(s_intr_done, 0);
+    if (usb_host_transfer_submit(xfer) != ESP_OK) {
+        usb_host_transfer_free(xfer);
+        return false;
+    }
+    bool done = false;
+    for (int waited = 0; waited < MB_TIMEOUT_MS && !done; waited += 10) {
+        usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
+        done = xSemaphoreTake(s_intr_done, 0) == pdTRUE;
+    }
+    if (!done) {
+        /* Cancelled and awaited before it is freed, as intr_in() does. */
+        usb_host_endpoint_halt(s_dev, s_intr_out_ep);
+        usb_host_endpoint_flush(s_dev, s_intr_out_ep);
+        for (int waited = 0; waited < 500 && !done; waited += 10) {
+            usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
+            done = xSemaphoreTake(s_intr_done, 0) == pdTRUE;
+        }
+        usb_host_endpoint_clear(s_dev, s_intr_out_ep);
+        if (!done) {
+            ESP_LOGE(TAG, "interrupt OUT transfer would not cancel; leaking %u bytes",
+                     (unsigned)len);
+            return false;
+        }
+        usb_host_transfer_free(xfer);
+        return false;
+    }
+    bool ok = xfer->status == USB_TRANSFER_STATUS_COMPLETED;
+    usb_host_transfer_free(xfer);
+    return ok;
+}
+
+static bool mb_send(const uint8_t rep[APCMB_REPORT])
+{
+    if (s_intr_out_ep) return intr_out(rep, APCMB_REPORT);
+    return ctrl_out(0x21, REQ_SET_REPORT, (uint16_t)((REPORT_TYPE_OUTPUT << 8) | rep[0]),
+                    s_hid_iface, rep, APCMB_REPORT);
+}
+
+/* The next report off the interrupt pipe, if one has arrived; the pipe is
+ * listening again before this returns. */
+static int mb_take(uint8_t *buf)
+{
+    int n = 0;
+    if (s_ipipe_ready) {
+        n = s_ipipe_len;
+        memcpy(buf, s_ipipe_buf, (size_t)n);
+        s_ipipe_ready = false;
+    }
+    ipipe_kick();
+    return n;
+}
+
+static void mb_record(const mb_trace_t *e)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_mbt[s_mbt_next] = *e;
+    s_mbt_next = (s_mbt_next + 1) % MB_TRACE;
+    if (s_mbt_n < MB_TRACE) s_mbt_n++;
+    s_mbc.req++;
+    switch (e->result) {
+    case MBT_OK:          s_mbc.ok++; break;
+    case MBT_TIMEOUT:     s_mbc.timeout++; break;
+    case MBT_SEND_FAILED: s_mbc.send_failed++; break;
+    case MBT_EXCEPTION:   s_mbc.exception++; break;
+    default: break;
+    }
+    s_mbc.foreign += e->foreign;
+    if (e->result == MBT_OK && e->addr == APCMB_NOM_ADDR) {
+        for (int k = 0; k < APCMB_NOM_COUNT; k++)
+            s_mb_nom_raw[k] = (uint16_t)(e->frame[3 + 2 * k] << 8 | e->frame[4 + 2 * k]);
+        s_mb_nom_have = true;
+    } else if (e->result == MBT_OK && e->addr == APCMB_DYN_ADDR) {
+        for (int k = 0; k < APCMB_DYN_COUNT; k++)
+            s_mb_dyn_raw[k] = (uint16_t)(e->frame[3 + 2 * k] << 8 | e->frame[4 + 2 * k]);
+        s_mb_dyn_have = true;
+        s_mb_dyn_ms = e->t_ms;
+    }
+    xSemaphoreGive(s_lock);
+}
+
+static apcmb_result_t mb_read(uint16_t addr, uint16_t count, uint16_t *regs, int tries)
+{
+    uint8_t req[APCMB_REPORT], buf[sizeof(s_ipipe_buf)];
+    for (int t = 0; t < tries; t++) {
+        if (!s_ipipe_on || s_dev_gone || !s_dev) return APCMB_R_FAIL;
+        if (mb_cmd_waiting()) return APCMB_R_YIELD;
+        int64_t gap = s_mb_sent_us + MB_GAP_US - esp_timer_get_time();
+        if (gap > 0) vTaskDelay(pdMS_TO_TICKS(gap / 1000 + 1));
+        mb_trace_t e = { .addr = addr, .count = count, .attempt = (uint8_t)(t + 1) };
+        /* Whatever is already waiting predates this request. */
+        int n;
+        while ((n = mb_take(buf)) > 0) {
+            if (buf[0] != s_mb_from) ipipe_process(buf, n);
+            else if (e.foreign < 255) e.foreign++;
+        }
+        apcmb_build_read(s_mb_to, APCMB_SLAVE, addr, count, req);
+        s_mb_sent_us = esp_timer_get_time();
+        e.t_ms = (uint32_t)(s_mb_sent_us / 1000);
+        if (!mb_send(req)) {
+            e.result = MBT_SEND_FAILED;
+            e.ms = (uint16_t)((esp_timer_get_time() - s_mb_sent_us) / 1000);
+            mb_record(&e);
+            continue;
+        }
+
+        apcmb_rx_t rx;
+        apcmb_rx_init(&rx, APCMB_SLAVE, count);
+        e.result = MBT_TIMEOUT;
+        for (int waited = 0; waited < MB_TIMEOUT_MS && e.result == MBT_TIMEOUT; waited += 10) {
+            usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
+            if (s_dev_gone) { e.result = MBT_GONE; break; }
+            if (mb_cmd_waiting()) break;    /* recorded as a timeout, then yields */
+            n = mb_take(buf);
+            if (n <= 0) continue;
+            if (buf[0] != s_mb_from) {
+                ipipe_process(buf, n);
+                if (e.other < 255) e.other++;
+                continue;
+            }
+            apcmb_rx_status_t st = apcmb_rx_feed(&rx, buf + 1, (size_t)(n - 1), regs);
+            if (st == APCMB_DONE) e.result = MBT_OK;
+            else if (st == APCMB_EXCEPTION) e.result = MBT_EXCEPTION;
+            else if (st == APCMB_FOREIGN && e.foreign < 255) e.foreign++;
+        }
+        e.ms = (uint16_t)((esp_timer_get_time() - s_mb_sent_us) / 1000);
+        e.exception = rx.exception;
+        if (e.result == MBT_EXCEPTION) { e.frame[0] = APCMB_SLAVE; e.frame[1] = 0x83; e.frame[2] = rx.exception; e.len = 3; }
+        else {
+            e.len = (uint8_t)(rx.len < sizeof(e.frame) ? rx.len : sizeof(e.frame));
+            memcpy(e.frame, rx.frame, e.len);
+        }
+        mb_record(&e);
+        if (e.result == MBT_OK) return APCMB_R_OK;
+        if (e.result == MBT_GONE) return APCMB_R_FAIL;
+        if (e.result == MBT_EXCEPTION) {
+            ESP_LOGW(TAG, "APC Modbus: read of %u+%u refused, exception %u",
+                     addr, count, rx.exception);
+            return APCMB_R_FAIL;            /* a retry gets the same answer */
+        }
+        if (mb_cmd_waiting()) return APCMB_R_YIELD;
+    }
+    return APCMB_R_FAIL;
+}
+
+/* Does the descriptor give this ups_data_t member a HID field? Decided by
+ * the binding, not by whether a value happens to be there: one failed HID
+ * read left a member empty for a poll, and Modbus then claimed it and the two
+ * took turns writing it. */
+static bool hid_has_value(size_t offset)
+{
+    for (size_t v = 0; v < VALUE_COUNT; v++) {
+        if (s_values[v].offset == offset &&
+            pick(s_values[v].page, s_values[v].usage, s_values[v].collection)) return true;
+    }
+    return false;
+}
+
+/* Fill a ups_data_t reading from Modbus, unless HID has it. */
+static void mb_field(size_t offset, double v)
+{
+    if (hid_has_value(offset)) return;
+    *(float *)((char *)&s_data + offset) = v == APCMB_ABSENT ? UPS_VALUE_ABSENT : (float)v;
+}
+
+/* The current reading, or none (`live` false), to the variable list and to
+ * the ups_data_t fields HID does not fill. */
+static void mb_publish(bool live)
+{
+    apcmb_var_t v[APCMB_MAX_VARS];
+    size_t n = live ? apcmb_vars(&s_mb_r, v) : 0, keep = 0;
+    for (size_t i = 0; i < n; i++) {
+        bool table = false;                 /* NUT's table binds it: the table's */
+        for (size_t k = 0; k < s_var_count && !table; k++) table = !strcmp(s_vars[k].row->name, v[i].name);
+        if (!table) v[keep++] = v[i];
+    }
+    apcmb_reading_t none;
+    apcmb_reading_init(&none);
+    const apcmb_reading_t *r = live ? &s_mb_r : &none;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    memcpy(s_mb_vars, v, keep * sizeof(v[0]));
+    s_mb_nvars = keep;
+    mb_field(offsetof(ups_data_t, input_voltage),     r->input_voltage);
+    mb_field(offsetof(ups_data_t, output_voltage),    r->output_voltage);
+    mb_field(offsetof(ups_data_t, ups_load),          r->load);
+    mb_field(offsetof(ups_data_t, ups_realpower),     r->realpower);
+    mb_field(offsetof(ups_data_t, ups_realpower_nom), r->realpower_nominal);
+    mb_field(offsetof(ups_data_t, ups_apparentpower), r->power);
+    mb_field(offsetof(ups_data_t, battery_voltage),   r->battery_voltage);
+    xSemaphoreGive(s_lock);
+}
+
+/* After a good HID poll: the nameplate once, then the dynamic block, as
+ * apcmb_sched_t says. */
+static void mb_poll(void)
+{
+    if (!s_mb || s_legacy || !s_ipipe_on) return;
+    int64_t now = esp_timer_get_time();
+    apcmb_step_t step = apcmb_sched_step(&s_mbs, now);
+    if (step == APCMB_IDLE) return;
+    uint16_t regs[APCMB_MAX_REGS];
+
+    if (step == APCMB_PROBE) {
+        apcmb_result_t r = mb_read(APCMB_NOM_ADDR, APCMB_NOM_COUNT, regs, 2);
+        unsigned ev = apcmb_sched_done(&s_mbs, step, r, now);
+        if (ev & APCMB_EV_HINT) {
+            ESP_LOGW(TAG, "APC Modbus: no answer. For voltages, turn Modbus on in the "
+                          "UPS's menu (Configuration, Modbus, Enable); trying again "
+                          "every %lld min", (long long)(APCMB_RETRY_US / 60000000));
+        }
+        if (!(ev & APCMB_EV_UP)) return;
+        apcmb_reading_init(&s_mb_r);
+        apcmb_decode_nominal(regs, &s_mb_r);
+        ESP_LOGI(TAG, "APC Modbus: answering, %.0f VA / %.0f W",
+                 s_mb_r.power_nominal, s_mb_r.realpower_nominal);
+    }
+
+    apcmb_result_t r = mb_read(APCMB_DYN_ADDR, APCMB_DYN_COUNT, regs, MB_TRIES);
+    unsigned ev = apcmb_sched_done(&s_mbs, APCMB_READ, r, now);
+    if (ev & APCMB_EV_DROP) {
+        ESP_LOGW(TAG, "APC Modbus: stopped answering; dropping its readings");
+        mb_publish(false);
+    }
+    if (r != APCMB_R_OK) return;
+    apcmb_decode_dynamic(regs, &s_mb_r);
+    mb_publish(true);
+}
+
+/* NUT's table variables, then the APC Modbus ones after them. */
 size_t ups_hid_var_count(void)
 {
     if (!s_lock) return 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    size_t n = s_var_count;
+    size_t n = s_var_count + s_mb_nvars;
     xSemaphoreGive(s_lock);
     return n;
 }
@@ -1373,6 +1746,10 @@ bool ups_hid_var_get(size_t i, const char **name, char *value, size_t cap)
     if (i < s_var_count && s_vars[i].valid) {
         *name = s_vars[i].row->name;        /* flash: valid for ever */
         strlcpy(value, s_vars[i].value, cap);
+        ok = true;
+    } else if (i >= s_var_count && i - s_var_count < s_mb_nvars) {
+        *name = s_mb_vars[i - s_var_count].name;    /* string literals */
+        strlcpy(value, s_mb_vars[i - s_var_count].value, cap);
         ok = true;
     }
     xSemaphoreGive(s_lock);
@@ -1390,11 +1767,80 @@ bool ups_hid_var_find(const char *name, char *value, size_t cap)
             ok = true;
         }
     }
+    for (size_t i = 0; i < s_mb_nvars && !ok; i++) {
+        if (!strcmp(s_mb_vars[i].name, name)) {
+            strlcpy(value, s_mb_vars[i].value, cap);
+            ok = true;
+        }
+    }
     xSemaphoreGive(s_lock);
     return ok;
 }
 
 const char *ups_hid_var_table(void) { return s_var_table; }
+
+#define J(...) do { if (n < cap) n += (size_t)snprintf(buf + n, cap - n, __VA_ARGS__); } while (0)
+
+size_t ups_hid_modbus_json(char *buf, size_t cap)
+{
+    static const char *const res[] = { "ok", "timeout", "send_failed", "exception", "gone" };
+    size_t n = 0;
+    if (!s_lock || !cap) return 0;
+    int64_t now = esp_timer_get_time();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    J("{\"transport\":{\"present\":%s", s_mb ? "true" : "false");
+    if (s_mb) {
+        J(",\"to_ups\":%u,\"from_ups\":%u,\"send\":\"%s\",\"out_ep\":%u,\"in_ep\":%u,"
+          "\"in_mps\":%u,\"pipe\":%s",
+          s_mb_to, s_mb_from, s_intr_out_ep ? "interrupt_out" : "set_report",
+          s_intr_out_ep, s_intr_ep, s_intr_mps, s_ipipe_on ? "true" : "false");
+    }
+    J("},\"vid\":%u,\"pid\":%u,\"live\":%s,\"fails\":%d,\"next_try_s\":%lld,\"uptime_ms\":%lu,",
+      s_data.vid, s_data.pid, s_mbs.live ? "true" : "false", s_mbs.fails,
+      (long long)(s_mbs.next_us > now ? (s_mbs.next_us - now) / 1000000 : 0),
+      (unsigned long)(now / 1000));
+    J("\"counts\":{\"requests\":%lu,\"ok\":%lu,\"timeout\":%lu,\"send_failed\":%lu,"
+      "\"exception\":%lu,\"foreign\":%lu},",
+      (unsigned long)s_mbc.req, (unsigned long)s_mbc.ok, (unsigned long)s_mbc.timeout,
+      (unsigned long)s_mbc.send_failed, (unsigned long)s_mbc.exception, (unsigned long)s_mbc.foreign);
+    J("\"nominal_regs\":");
+    if (s_mb_nom_have) J("{\"addr\":%d,\"regs\":[%u,%u]},", APCMB_NOM_ADDR, s_mb_nom_raw[0], s_mb_nom_raw[1]);
+    else J("null,");
+    J("\"dynamic_regs\":");
+    if (s_mb_dyn_have) {
+        J("{\"addr\":%d,\"t_ms\":%lu,\"regs\":[", APCMB_DYN_ADDR, (unsigned long)s_mb_dyn_ms);
+        for (int k = 0; k < APCMB_DYN_COUNT; k++) J("%s%u", k ? "," : "", s_mb_dyn_raw[k]);
+        J("]},");
+    } else J("null,");
+    J("\"vars\":{");
+    for (size_t i = 0; i < s_mb_nvars; i++) J("%s\"%s\":\"%s\"", i ? "," : "", s_mb_vars[i].name, s_mb_vars[i].value);
+    J("},\"trace\":[");
+    for (size_t i = 0; i < s_mbt_n; i++) {      /* oldest first */
+        const mb_trace_t *e = &s_mbt[(s_mbt_next + MB_TRACE - s_mbt_n + i) % MB_TRACE];
+        J("%s{\"t_ms\":%lu,\"addr\":%u,\"count\":%u,\"attempt\":%u,\"result\":\"%s\","
+          "\"ms\":%u,\"foreign\":%u,\"other_reports\":%u,\"reply\":\"",
+          i ? "," : "", (unsigned long)e->t_ms, e->addr, e->count, e->attempt,
+          e->result < 5 ? res[e->result] : "?", e->ms, e->foreign, e->other);
+        for (size_t k = 0; k < e->len; k++) J("%02x", e->frame[k]);
+        J("\"}");
+    }
+    J("]}");
+    xSemaphoreGive(s_lock);
+    return n < cap ? n : 0;                 /* cut short is not JSON: nothing */
+}
+
+#undef J
+
+int ups_hid_modbus_state(void)
+{
+    if (!s_lock || !s_mb) return 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    /* A minute of good reads, or a UPS that is not answering: either is
+     * worth a look. Not a probe still under way. */
+    bool worth = s_mbc.ok >= 30 || (!s_mbs.live && s_mbc.req >= 2) || !s_ipipe_on;
+    xSemaphoreGive(s_lock);
+    return worth ? 2 : 1;
+}
 
 /* The writable side of the descriptor.
  *
@@ -1528,7 +1974,7 @@ static bool poll_values(ups_data_t *d)
                                     s_values[v].collection);
         if (!f) continue;
         for (size_t i = 0; i < s_poll_count; i++) {
-            if (s_poll_rid[i] != f->report_id || got[i] <= 0) continue;
+            if (s_poll_rid[i] != f->report_id || !field_fits(f, got[i])) continue;
             *(float *)((char *)d + s_values[v].offset) =
                 hid_extract(f, payload[i], (size_t)got[i]);
             break;
@@ -1542,7 +1988,7 @@ static bool poll_values(ups_data_t *d)
                                     HID_COLL_NONE);
         if (!f) continue;
         for (size_t i = 0; i < s_poll_count; i++) {
-            if (s_poll_rid[i] != f->report_id || got[i] <= 0) continue;
+            if (s_poll_rid[i] != f->report_id || !field_fits(f, got[i])) continue;
             bool on = hid_extract(f, payload[i], (size_t)got[i]) != 0.0f;
             if (s_flags[k].invert) on = !on;
             if (on) status |= s_flags[k].bit;
@@ -1560,7 +2006,8 @@ static bool poll_values(ups_data_t *d)
 
     if (s_date_field) {
         for (size_t i = 0; i < s_poll_count; i++) {
-            if (s_poll_rid[i] != s_date_field->report_id || got[i] <= 0) continue;
+            if (s_poll_rid[i] != s_date_field->report_id ||
+                !field_fits(s_date_field, got[i])) continue;
             decode_mfr_date((uint32_t)hid_extract(s_date_field, payload[i], (size_t)got[i]),
                             d->battery_mfr_date, sizeof(d->battery_mfr_date));
             break;
@@ -1571,7 +2018,7 @@ static bool poll_values(ups_data_t *d)
         const hid_field_t *f = s_ctrl_field[c];
         if (!f) continue;
         for (size_t i = 0; i < s_poll_count; i++) {
-            if (s_poll_rid[i] != f->report_id || got[i] <= 0) continue;
+            if (s_poll_rid[i] != f->report_id || !field_fits(f, got[i])) continue;
             float v = hid_extract(f, payload[i], (size_t)got[i]);
             switch (s_ctrls[c].cap) {
             case UPS_CAP_TEST:    d->test_result   = (uint8_t)v; break;
@@ -1704,6 +2151,8 @@ static void ups_task(void *arg)
                 s_dev = NULL;
                 s_hid_iface = 0xFF;
             }
+            s_enum_retry = false;           /* nothing left to retry */
+            s_enum_stuck = false;
             s_legacy = false;
             xSemaphoreTake(s_lock, portMAX_DELAY);
             ups_data_reset(&s_data);
@@ -1716,15 +2165,33 @@ static void ups_task(void *arg)
             vars_clear();                   /* slots point into s_map */
         }
 
-        if (s_dev_pending && !s_dev) {
+        if (!s_dev && (s_dev_pending ||
+                       (s_enum_retry && esp_timer_get_time() >= s_enum_retry_at_us))) {
             s_dev_pending = false;
+            s_enum_retry = false;
             if (!enumerate()) {
                 /* Enumeration talks on the control pipe too: close only once
                  * nothing is in flight. If something is, the device stays
-                 * open, polls fail, and the recovery cycle takes it from there. */
-                if (s_dev && dev_close_safely()) s_dev = NULL;
-            } else if (s_guard_level == USB_GUARD_NORMAL) {
-                ipipe_start();
+                 * open and counts as failing polls (s_enum_stuck), so the
+                 * recovery cycle takes it from there. */
+                if (s_dev && dev_close_safely()) {
+                    s_dev = NULL;
+                    s_hid_iface = 0xFF;
+                }
+                s_legacy = false;
+                if (s_dev) {
+                    s_enum_stuck = true;
+                } else if (!s_enum_final) {
+                    ESP_LOGW(TAG, "enumeration failed; trying again in %llds",
+                             (long long)(s_enum_backoff_us / 1000000));
+                    s_enum_retry = true;
+                    s_enum_retry_at_us = esp_timer_get_time() + s_enum_backoff_us;
+                    s_enum_backoff_us *= 2;
+                    if (s_enum_backoff_us > ENUM_RETRY_MAX_US) s_enum_backoff_us = ENUM_RETRY_MAX_US;
+                }
+            } else {
+                s_enum_backoff_us = ENUM_RETRY_MIN_US;
+                if (s_guard_level == USB_GUARD_NORMAL) ipipe_start();
             }
         }
 
@@ -1760,7 +2227,7 @@ static void ups_task(void *arg)
         /* Nothing planned to read, or the guard says hands off: idle, not
          * failing. Counting it as a failure power-cycled VBUS on a UPS that
          * had simply answered nothing we map, on a backoff, forever. */
-        const bool pollable = have_dev && (s_poll_count || s_legacy) &&
+        const bool pollable = have_dev && (s_poll_count || s_legacy || s_enum_stuck) &&
                               s_guard_level == USB_GUARD_NORMAL;
 
         ups_data_t fresh;
@@ -1770,7 +2237,8 @@ static void ups_task(void *arg)
             fresh = s_data;                 /* keep identity and link state */
             xSemaphoreGive(s_lock);
             prev_runtime = fresh.battery_runtime;
-            ok = s_legacy ? tl_poll(&fresh) : poll_values(&fresh);
+            ok = s_enum_stuck ? false
+               : s_legacy     ? tl_poll(&fresh) : poll_values(&fresh);
         }
 
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -1805,6 +2273,13 @@ static void ups_task(void *arg)
                 }
                 s_data.attached = false;
                 invalidate_readings(&s_data);
+                /* NUT's status and table values too. They are rebuilt by the
+                 * next good poll; left alone they kept NUT answering "OL"
+                 * for a UPS that had stopped talking, through a power cut. */
+                s_nst_valid = false;
+                for (size_t k = 0; k < s_var_count; k++) s_vars[k].valid = false;
+                s_mb_nvars = 0;
+                s_mbs.live = false;         /* read the nameplate again */
             }
         }
         uint32_t failures = s_data.poll_failures;
@@ -1812,6 +2287,7 @@ static void ups_task(void *arg)
         if (do_vars) {                      /* each takes s_lock itself */
             poll_status(s_data.battery_charge);
             poll_vars();
+            mb_poll();
         }
 
         if (ok || !pollable) {
@@ -2118,10 +2594,25 @@ static esp_err_t do_recover(void)
     if (s_dev && !s_dev_gone) {
         ESP_LOGW(TAG, "UPS stayed connected through the VBUS cycle "
                       "(self-powered), re-enumerating it in place");
-        if (!dev_close_safely()) return ESP_ERR_INVALID_STATE;   /* next recovery retries */
+        if (!dev_close_safely()) {
+            /* Next recovery retries. Until then nothing read from this UPS
+             * may be served as current: NUT kept answering its last "OL"
+             * through this, so a power cut meanwhile was never reported. */
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            s_data.attached = false;
+            invalidate_readings(&s_data);
+            s_nst_valid = false;
+            for (size_t k = 0; k < s_var_count; k++) s_vars[k].valid = false;
+            s_mb_nvars = 0;
+            xSemaphoreGive(s_lock);
+            s_mbs.live = false;
+            return ESP_ERR_INVALID_STATE;
+        }
         s_dev = NULL;
         s_hid_iface = 0xFF;
         s_legacy = false;
+        s_enum_stuck = false;
+        s_enum_retry = false;
         s_dev_pending = true;          /* s_dev_addr is unchanged */
     }
 

@@ -175,6 +175,25 @@ silkscreen and fab outputs all come from source, not a hand-edited `.kicad_pcb`.
 esptool.py --chip esp32s3 write_flash 0x0 ups-adaptor-reva-full.bin
 ```
 
+**ESP32-P4 on PoE (test build).** A second target runs on the Waveshare
+ESP32-P4-ETH development board, which is a bought board rather than ours. One
+Ethernet cable from a PoE switch powers it and carries the network. It has no
+Wi-Fi, so there is no setup step: it takes an address by DHCP and answers at
+`http://ups-esp32-XXXX.local/`, with the same web page and NUT server. Download
+`ups-adaptor-p4poe-full.bin` and write it to offset 0:
+
+```sh
+esptool.py --chip esp32p4 write_flash 0x0 ups-adaptor-p4poe-full.bin
+```
+
+It needs ESP32-P4 silicon v1.x, which is what these boards carry. The UPS
+plugs into the board's small 4-pin USB header (1.25mm pitch, marked V, D-, D+,
+G) through a cable to a USB-A socket. The USB-C port on the board is only the
+serial port for flashing and cannot talk to a UPS. That header's 5V is always
+on, so unlike Rev A this target cannot power-cycle the UPS's USB. It has been
+run on the bench with no UPS attached so far, so treat it as a test build and
+tell us what you see.
+
 **Then, with no cable at all:** join the `ups-esp32-XXXX` access point, open
 `http://192.168.4.1/`, pick your network. The board joins it while the setup page
 is still open and shows you the address it was given, plus `http://ups-esp32-XXXX.local/`. To move it
@@ -217,7 +236,10 @@ board can't read it for five minutes, and the check-in is on, it sends that UPS'
 report descriptor once: the description of how that model talks, plus its make, model and
 USB ID. No readings, no serial number, nothing about your network. The web page also has a
 "send my UPS info to the developer" button that sends the same thing whenever you press it,
-even with the check-in off. Turn the check-in off and nothing is sent unprompted.
+even with the check-in off. Turn the check-in off and nothing is sent unprompted. For an APC
+Smart-UPS whose voltages the board reads over Modbus, the button also sends a capture of
+that Modbus conversation, which includes the UPS's readings; with stats ticked the board
+sends one such capture by itself once per boot.
 
 **Want to help with debugging further?** Anonymous stats are opt-in: tick the box and
 it also shares the UPS's make/model, its readings, Wi-Fi signal and free memory, nothing

@@ -28,6 +28,9 @@ typedef enum {
 
 esp_err_t netmgr_start(void);
 netmgr_state_t netmgr_state(void);
+/* In setup because the stored network would not have this board for half an
+ * hour, not because it has none (netmgr.c, "Rescue"). */
+bool netmgr_rescue(void);
 
 /* Called by the web UI setup form. Two behaviours:
  *

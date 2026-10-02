@@ -26,6 +26,7 @@
 #include "nvs_flash.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_ota_ops.h"
 #include "driver/uart.h"
 
 static const char *TAG = "main";
@@ -195,6 +196,23 @@ static void crash_test_task(void *arg)
 }
 #endif
 
+/* A start-up step that failed. On an image still on trial, abort: the
+ * bootloader then rolls back to the last good one, which is the point of the
+ * trial. On a confirmed image an abort only restarts into the same failure,
+ * for ever, and a board in a closet stuck in that loop cannot even fetch the
+ * update that would fix it. So log it and carry on with what does work. */
+static void start_failed(const char *what, esp_err_t err)
+{
+    ESP_LOGE(TAG, "%s did not start: %s", what, esp_err_to_name(err));
+    esp_ota_img_states_t st;
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    if (run && esp_ota_get_state_partition(run, &st) == ESP_OK &&
+        st == ESP_OTA_IMG_PENDING_VERIFY) {
+        ESP_LOGE(TAG, "this image is on trial: restarting so it rolls back");
+        abort();
+    }
+}
+
 void app_main(void)
 {
     esp_err_t err = nvs_flash_init();
@@ -218,9 +236,12 @@ void app_main(void)
     ESP_ERROR_CHECK(netmgr_start());
     ESP_ERROR_CHECK(webui_start());
     ESP_ERROR_CHECK(display_start());
-    ESP_ERROR_CHECK(ups_hid_start());
-    ESP_ERROR_CHECK(nut_server_start(NUT_DEFAULT_PORT));
-    ESP_ERROR_CHECK(ota_start());
+    /* The rest of the board is still worth having without any one of these:
+     * no UPS reading still leaves the page and updates, and no NUT server
+     * still leaves the page. ota_start() most of all, as the way out. */
+    if ((err = ups_hid_start()) != ESP_OK) start_failed("USB host", err);
+    if ((err = nut_server_start(NUT_DEFAULT_PORT)) != ESP_OK) start_failed("NUT server", err);
+    if ((err = ota_start()) != ESP_OK) start_failed("updates", err);
     /* NOT ESP_ERROR_CHECK. The heartbeat is an extra; a board that cannot
      * start it must still serve NUT, not boot-loop. */
     if (fleet_start() != ESP_OK) ESP_LOGE(TAG, "fleet heartbeat did not start");

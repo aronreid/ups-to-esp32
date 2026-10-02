@@ -6,7 +6,9 @@
 #include "fleet.h"
 #include "crashlog.h"
 #include "esp_mac.h"
+#ifndef CONFIG_UPSA_NET_ETHERNET
 #include "esp_wifi.h"
+#endif
 #include "nut_server.h"
 #include "ota.h"
 #include "auth.h"
@@ -22,6 +24,7 @@
 #include "freertos/task.h"
 #include "cJSON.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *TAG = "webui";
@@ -150,12 +153,19 @@ static esp_err_t get_status(httpd_req_t *req)
      * and 2 KB is a quarter of that task's stack. Sized with room to spare
      * because snprintf truncates silently and the result is invalid JSON --
      * the page then shows nothing at all rather than one missing field. */
-    static char buf[2304];
+    static char buf[3072];
     /* Escape scratch, static for the same reason as buf. Two bytes per input
      * byte is the worst case for a quote-heavy string, plus a terminator. */
     static char e1[200], e2[200], e3[200], e4[200], e5[24];
     int n = 0;
-    n += snprintf(buf + n, sizeof(buf) - n, "{");
+    /* Each append writes only into what is left. Past the end, sizeof(buf)-n
+     * went negative, wrapped to a huge size_t, and the next snprintf wrote
+     * through static memory: a few long error strings at once (crash, update,
+     * join, heartbeat) were enough. A reply that does not fit is now a 500,
+     * and the page says it could not read the board. */
+#define AT(n)   (buf + ((n) < (int)sizeof(buf) ? (n) : (int)sizeof(buf) - 1))
+#define ROOM(n) ((n) < (int)sizeof(buf) ? sizeof(buf) - (size_t)(n) : 1)
+    n += snprintf(AT(n), ROOM(n), "{");
     /* Why the device last restarted, how long it has been up, and the worst
      * the heap has ever been. A board that reboots unattended is otherwise
      * indistinguishable from one that has simply been quiet -- and the reset
@@ -182,7 +192,7 @@ static esp_err_t get_status(httpd_req_t *req)
     uint32_t crashes = crash_count();
     const char *why = (rr < sizeof(RST) / sizeof(RST[0])) ? RST[rr] : "unknown";
 
-    n += snprintf(buf + n, sizeof(buf) - n,
+    n += snprintf(AT(n), ROOM(n),
                   "\"board\":\"%s\",\"image\":\"%s\",\"version\":\"%s\","
                   "\"uptime_s\":%lld,\"last_reset\":\"%s\","
                   "\"crashes\":%u,"
@@ -195,22 +205,30 @@ static esp_err_t get_status(httpd_req_t *req)
                   (unsigned)crashes,
                   (unsigned)esp_get_free_heap_size(),
                   (unsigned)esp_get_minimum_free_heap_size());
-    n += snprintf(buf + n, sizeof(buf) - n,
-                  "\"wifi\":{\"state\":%d,\"ip\":\"%s\",\"ap\":\"%s\","
+    /* A board on a cable has no Wi-Fi to show; the page hides the section
+     * when it sees this. Absent on Wi-Fi boards. */
+#ifdef CONFIG_UPSA_NET_ETHERNET
+#define WIRED_JSON "\"wired\":true,"
+#else
+#define WIRED_JSON ""
+#endif
+    n += snprintf(AT(n), ROOM(n),
+                  "\"wifi\":{" WIRED_JSON "\"state\":%d,\"rescue\":%s,\"ip\":\"%s\",\"ap\":\"%s\","
                   "\"ssid\":\"%s\",\"rssi\":%d,",
-                  (int)netmgr_state(), jesc(netmgr_ip(), e1, sizeof(e1)),
+                  (int)netmgr_state(), netmgr_rescue() ? "true" : "false",
+                  jesc(netmgr_ip(), e1, sizeof(e1)),
                   jesc(netmgr_ap_ssid(), e2, sizeof(e2)),
                   jesc(netmgr_ssid(), e3, sizeof(e3)), netmgr_rssi());
     /* The setup join: its progress, the address it was given and why it
      * failed. The setup page shows the address before the AP goes away,
      * which is the only moment a person can be told it without a router. */
-    n += snprintf(buf + n, sizeof(buf) - n,
+    n += snprintf(AT(n), ROOM(n),
                   "\"host\":\"%s\",\"join\":%d,\"join_ip\":\"%s\","
                   "\"join_err\":\"%s\"},",
                   jesc(netmgr_hostname(), e1, sizeof(e1)), (int)netmgr_join_state(),
                   jesc(netmgr_join_ip(), e2, sizeof(e2)),
                   jesc(netmgr_join_error(), e3, sizeof(e3)));
-    n += snprintf(buf + n, sizeof(buf) - n,
+    n += snprintf(AT(n), ROOM(n),
                   "\"nut\":{\"port\":%u,\"name\":\"%s\",\"clients\":%d},"
                   "\"ups\":{\"attached\":%s,\"mfr\":\"%s\",\"model\":\"%s\","
                   "\"vid\":\"%04x\",\"pid\":\"%04x\",\"status\":%lu,\"guard\":%d,",
@@ -219,39 +237,39 @@ static esp_err_t get_status(httpd_req_t *req)
                   d.attached ? "true" : "false", jesc(d.mfr, e2, sizeof(e2)),
                   jesc(d.model, e3, sizeof(e3)),
                   d.vid, d.pid, (unsigned long)d.status, ups_hid_guard_level());
-    n += json_num(buf + n, sizeof(buf) - n, "battery_charge",  d.battery_charge,  false);
-    n += json_num(buf + n, sizeof(buf) - n, "battery_runtime", d.battery_runtime, false);
-    n += json_num(buf + n, sizeof(buf) - n, "input_voltage",   d.input_voltage,   false);
-    n += json_num(buf + n, sizeof(buf) - n, "output_voltage",  d.output_voltage,  false);
-    n += json_num(buf + n, sizeof(buf) - n, "load",            d.ups_load,        false);
-    n += json_num(buf + n, sizeof(buf) - n, "battery_voltage", d.battery_voltage, false);
-    n += json_num(buf + n, sizeof(buf) - n, "input_frequency", d.input_frequency, false);
-    n += json_num(buf + n, sizeof(buf) - n, "realpower",       d.ups_realpower,   false);
-    n += json_num(buf + n, sizeof(buf) - n, "realpower_nom",   d.ups_realpower_nom, false);
-    n += json_num(buf + n, sizeof(buf) - n, "apparentpower",   d.ups_apparentpower, false);
-    n += json_num(buf + n, sizeof(buf) - n, "lowbatt_limit",   d.lowbatt_limit,   false);
+    n += json_num(AT(n), ROOM(n), "battery_charge",  d.battery_charge,  false);
+    n += json_num(AT(n), ROOM(n), "battery_runtime", d.battery_runtime, false);
+    n += json_num(AT(n), ROOM(n), "input_voltage",   d.input_voltage,   false);
+    n += json_num(AT(n), ROOM(n), "output_voltage",  d.output_voltage,  false);
+    n += json_num(AT(n), ROOM(n), "load",            d.ups_load,        false);
+    n += json_num(AT(n), ROOM(n), "battery_voltage", d.battery_voltage, false);
+    n += json_num(AT(n), ROOM(n), "input_frequency", d.input_frequency, false);
+    n += json_num(AT(n), ROOM(n), "realpower",       d.ups_realpower,   false);
+    n += json_num(AT(n), ROOM(n), "realpower_nom",   d.ups_realpower_nom, false);
+    n += json_num(AT(n), ROOM(n), "apparentpower",   d.ups_apparentpower, false);
+    n += json_num(AT(n), ROOM(n), "lowbatt_limit",   d.lowbatt_limit,   false);
     /* caps drives which controls the page offers: the UPS's own descriptor
      * decides, not a model name. */
     if (d.battery_mfr_date[0]) {
-        n += snprintf(buf + n, sizeof(buf) - n,
+        n += snprintf(AT(n), ROOM(n),
                       "\"battery_mfr_date\":\"%s\",",
                       jesc(d.battery_mfr_date, e1, sizeof(e1)));
     } else {
-        n += snprintf(buf + n, sizeof(buf) - n, "\"battery_mfr_date\":null,");
+        n += snprintf(AT(n), ROOM(n), "\"battery_mfr_date\":null,");
     }
     /* runtime_age_s: how long the UPS's runtime figure has gone unchanged,
      * -1 if never reported. desc: the report descriptor's fingerprint. */
-    n += snprintf(buf + n, sizeof(buf) - n,
+    n += snprintf(AT(n), ROOM(n),
                   "\"runtime_age_s\":%lld,\"desc_hash\":\"%s\",\"desc_len\":%u,",
                   (long long)(d.runtime_changed_us
                               ? (esp_timer_get_time() - d.runtime_changed_us) / 1000000 : -1),
                   jesc(d.desc_hash, e1, sizeof(e1)), (unsigned)d.desc_len);
-    n += snprintf(buf + n, sizeof(buf) - n,
+    n += snprintf(AT(n), ROOM(n),
                   "\"caps\":%lu,\"beeper\":%u,\"test_result\":%u",
                   (unsigned long)d.caps, d.beeper, d.test_result);
     ota_status_t o;
     ota_get(&o);
-    n += snprintf(buf + n, sizeof(buf) - n,
+    n += snprintf(AT(n), ROOM(n),
                   "},\"vbus_fault\":%s,"
                   "\"ota\":{\"state\":%d,\"latest\":\"%s\",\"progress\":%d,"
                   "\"pending\":%s,\"auto\":%s,\"checked\":%s,\"dev\":%s,"
@@ -270,7 +288,7 @@ static esp_err_t get_status(httpd_req_t *req)
                   o.auto_install ? "true" : "false");
     /* Where the last crash happened: the panic's reason and a backtrace to
      * decode against the release's ELF. "" if none has been recorded. */
-    n += snprintf(buf + n, sizeof(buf) - n, "\"last_crash\":\"%s\",",
+    n += snprintf(AT(n), ROOM(n), "\"last_crash\":\"%s\",",
                   jesc(crashlog_last(), e1, sizeof(e1)));
     /* The fleet heartbeat: whether it is built in, what the owner allows, and
      * how the last one went. last_ok is seconds ago, -1 if never this boot. */
@@ -279,7 +297,7 @@ static esp_err_t get_status(httpd_req_t *req)
     char desc_res[64];
     fleet_descriptor_result(desc_res, sizeof(desc_res));
     int64_t now_s = esp_timer_get_time() / 1000000;
-    n += snprintf(buf + n, sizeof(buf) - n,
+    n += snprintf(AT(n), ROOM(n),
                   "\"fleet\":{\"configured\":%s,\"enabled\":%s,\"stats\":%s,\"stats_auto\":%s,"
                   "\"channel\":\"%s\",\"sent\":%u,\"last_ok\":%lld,\"error\":\"%s\","
                   "\"desc\":\"%s\"},"
@@ -293,6 +311,13 @@ static esp_err_t get_status(httpd_req_t *req)
                   jesc(desc_res, e3, sizeof(e3)),
                   auth_enabled() ? "true" : "false");
 
+#undef AT
+#undef ROOM
+    if (n < 0 || n >= (int)sizeof(buf)) {
+        ESP_LOGE(TAG, "/api/status needs %d bytes, has %u", n, (unsigned)sizeof(buf));
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "status too long");
+        return ESP_FAIL;
+    }
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, n);
 }
@@ -785,6 +810,33 @@ static esp_err_t get_descriptor(httpd_req_t *req)
     return httpd_resp_send(req, (const char *)desc, len);
 }
 
+/* What the board and an APC Smart-UPS said to each other over Modbus
+ * (ups_hid_modbus_json), as a file a tester can send back:
+ *     curl -o modbus.json http://ups-esp32-XXXX.local/api/modbus
+ * No Smart-UPS with Modbus has been on the bench, so this is how its raw
+ * registers get checked against NUT's reading of the same unit. */
+#define MODBUS_JSON_MAX 8192
+static esp_err_t get_modbus(httpd_req_t *req)
+{
+    if (!may_read(req)) return ESP_OK;
+    char *buf = malloc(MODBUS_JSON_MAX);
+    if (!buf) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+        return ESP_FAIL;
+    }
+    size_t n = ups_hid_modbus_json(buf, MODBUS_JSON_MAX);
+    if (!n) {
+        free(buf);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "capture too large");
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=\"modbus.json\"");
+    esp_err_t err = httpd_resp_send(req, buf, (ssize_t)n);
+    free(buf);
+    return err;
+}
+
 /* The offered release's abridged notes, for the update card. A route of its
  * own rather than part of /api/status: it is up to a kilobyte, it changes only
  * when a check finds something new, and the page fetches it once per release
@@ -977,7 +1029,7 @@ static esp_err_t get_debug(httpd_req_t *req)
     if (!o) { httpd_resp_send_500(req); return ESP_FAIL; }
     uint8_t mac[6];
     char s[40];
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    esp_read_mac(mac, BOARD_ID_MAC_TYPE);
     snprintf(s, sizeof(s), "%02x:%02x:%02x:%02x:%02x:%02x",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     cJSON_AddStringToObject(o, "mac", s);
@@ -1063,7 +1115,7 @@ static esp_err_t post_reboot(httpd_req_t *req)
 
 /* One place that knows how many routes there are, used both to size the
  * server's handler table and to walk it. */
-#define ROUTE_COUNT 23
+#define ROUTE_COUNT 24
 
 esp_err_t webui_start(void)
 {
@@ -1103,6 +1155,7 @@ esp_err_t webui_start(void)
         { .uri = "/metrics",       .method = HTTP_GET,  .handler = get_metrics },
         { .uri = "/api/scan",      .method = HTTP_GET,  .handler = get_scan },
         { .uri = "/api/descriptor", .method = HTTP_GET, .handler = get_descriptor },
+        { .uri = "/api/modbus",    .method = HTTP_GET,  .handler = get_modbus },
         { .uri = "/api/wifi",      .method = HTTP_POST, .handler = post_wifi },
         { .uri = "/api/ups/reset", .method = HTTP_POST, .handler = post_ups_reset },
         { .uri = "/api/cmd",       .method = HTTP_POST, .handler = post_cmd },

@@ -38,7 +38,23 @@ config UPSA_BOARD_REVA_OLED
         pad. Selecting this pulls in UPSA_REVA_OLED_VCC_FIRST and the display
         automatically; neither needs setting separately.
 
+config UPSA_BOARD_P4_POE
+    bool "Waveshare ESP32-P4-ETH on PoE (ESP32-P4, wired Ethernet)"
+    select UPSA_NET_ETHERNET
+    help
+        A bought development board, not our PCB. ESP32-P4, 32 MB flash,
+        100 Mbps Ethernet (IP101 PHY) and no Wi-Fi radio. Needs
+        sdkconfig.defaults.p4poe and IDF_TARGET=esp32p4 (ESP-IDF 5.5 or
+        later). The UPS connects to the board's 4-pin native USB header
+        through a USB-A pigtail; its VBUS is the board's 5V rail, so there is
+        no power-cycle recovery on this target.
+
 endchoice
+
+# The network is wired Ethernet instead of Wi-Fi. Not user-visible: a fact about
+# the board. Boards without a radio cannot offer a setup access point either.
+config UPSA_NET_ETHERNET
+    bool
 
 # Which boards can carry a display at all. Not user-visible: it is a fact about
 # the board, and UPSA_HAVE_OLED is hidden entirely where it is false.

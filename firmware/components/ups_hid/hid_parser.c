@@ -95,6 +95,9 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
     uint32_t coll_node[HID_PATH_MAX_DEPTH];
     bool     coll_indexed[HID_PATH_MAX_DEPTH];  /* the node above is an index */
     size_t   coll_depth = 0;
+    /* Collections opened past HID_PATH_MAX_DEPTH: not on the stack, so their
+     * End Collection must not pop one that is. */
+    size_t   coll_over = 0;
     size_t   dropped_paths = 0;
 
     size_t truncated = 0;
@@ -117,7 +120,10 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
         for (uint8_t b = 0; b < size; b++) data |= (uint32_t)desc[i + b] << (8 * b);
         /* Sign-extend for the items where it matters. */
         int32_t sdata = (int32_t)data;
-        if (size && (data & (1u << (size * 8 - 1)))) {
+        /* Not for 4 bytes: the cast already has the sign, and a 32-bit
+         * shift is undefined (it wrapped to 0 and turned every negative
+         * 4-byte minimum into -1). */
+        if (size && size < 4 && (data & (1u << (size * 8 - 1)))) {
             sdata = (int32_t)(data | (0xFFFFFFFFu << (size * 8)));
         }
         i += size;
@@ -153,7 +159,9 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
             }
         } else if (type == 0) {                 /* Main */
             if (tag == 0x0A) {                  /* Collection */
-                if (coll_depth < HID_PATH_MAX_DEPTH) {
+                if (coll_over || coll_depth >= HID_PATH_MAX_DEPTH) {
+                    coll_over++;
+                } else {
                     coll_node[coll_depth] = usage_count ? usages[0] : 0;
                     coll_indexed[coll_depth] = false;
                     coll_depth++;
@@ -168,8 +176,12 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                 continue;
             }
             if (tag == 0x0C) {                  /* End Collection */
-                if (coll_depth && coll_indexed[coll_depth - 1]) coll_depth--;
-                if (coll_depth) coll_depth--;
+                if (coll_over) {
+                    coll_over--;
+                } else {
+                    if (coll_depth && coll_indexed[coll_depth - 1]) coll_depth--;
+                    if (coll_depth) coll_depth--;
+                }
                 usage_count = 0;
                 usage_min = usage_max = -1;
                 continue;

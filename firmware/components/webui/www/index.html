@@ -813,7 +813,7 @@ function report(f,known){
   const el=$('report-card');
   el.hidden=!(f.configured&&known);
   if(el.hidden) return;
-  const res=f.desc==='sent'?'<b>Sent. Thank you.</b> The developer now has what is needed to look at this UPS.'
+  const res=f.desc==='sent'||f.desc==='sent, with the Modbus capture'?'<b>Sent. Thank you.</b> The developer now has what is needed to look at this UPS.'
           :f.desc==='sending'?'Sending...'
           :f.desc?esc(f.desc):'';
   el.innerHTML=`<h3>UPS not working right? Send its info to the developer</h3>
@@ -826,8 +826,10 @@ function report(f,known){
       <li><b>Sent, once:</b> the UPS's report descriptor, its make and model, and its USB ID,
         with this board's usual check-in (hardware ID, firmware version, uptime and why it
         last restarted).</li>
-      <li><b>Never sent:</b> the UPS's readings, its serial number, your Wi-Fi name or password,
-        or anything about your network.</li>
+      <li><b>APC Smart-UPS read over Modbus only:</b> also what the board and the UPS said over
+        Modbus, which includes the UPS's readings at that moment (voltages, load, battery).</li>
+      <li><b>Never sent:</b> the UPS's serial number, your Wi-Fi name or password, or anything
+        about your network; nor, for any other UPS, its readings.</li>
       <li>Works even with the check-in turned off. If the board cannot read the UPS at all for
         five minutes and the check-in is on, it sends this once on its own.</li>
       <li>Want a reply? Open an issue at
@@ -872,12 +874,14 @@ function fleet(s){
         test builds by themselves. Every other board is only ever <i>offered</i> updates.
         Stats, only if ticked: the UPS's make, model and USB id, its charge, runtime, load and
         input voltage, the battery date, Wi-Fi signal strength, NUT client count and the lowest
-        free memory. Never the UPS serial number, your Wi-Fi name or any address on your network.
+        free memory, and for an APC Smart-UPS read over Modbus, a capture of that conversation
+        once per boot. Never the UPS serial number, your Wi-Fi name or any address on your network.
         If the UPS is attached but this board cannot read it for five minutes, and the check-in
         is on, the board also sends the UPS's USB report descriptor once, with its make, model and
         USB id: the description of how that model talks, which is what is needed to fix it. The
         "Send my UPS info" card further down sends the same thing on request. It holds no readings, no serial number and
-        nothing about your network.
+        nothing about your network, except that for an APC Smart-UPS read over Modbus the card also
+        sends that conversation, readings included.
         Unticking stats deletes what was kept. The project's own test boards (development and
         debug) always send stats, plus device details -- chip, build, memory, crash count, and this
         board's address on your network -- so a problem they report can be chased.
@@ -1122,6 +1126,7 @@ async function poll(){
 
     const w=s.wifi;
     const setup=w.state===PROVISIONING, card=$('wifi-card');
+    card.hidden=!!w.wired;      // a board on a cable has no Wi-Fi to show
     authUI(s.auth||{}, setup);
     if(document.body.classList.contains('setup')!==setup){
       document.body.classList.toggle('setup',setup);
@@ -1136,6 +1141,14 @@ async function poll(){
     if(!setup && w.state===3) loadNet();
     if(setup){
       if(w.ap) $('apname').textContent=w.ap;
+      // Rescue: it has a network, it just could not join it.
+      if(w.rescue && !$('setup-intro').dataset.rescue){
+        $('setup-intro').dataset.rescue='1';
+        $('setup-intro').innerHTML=`It could not join <b></b> for half an hour, so it opened
+          its own access point. Choose the network again, or correct its password. If nobody
+          does, it goes back to trying <b></b> in five minutes.`;
+        for(const b of $('setup-intro').querySelectorAll('b')) b.textContent=w.ssid||'its network';
+      }
       if(!scanned) scan();
       card.open=true;
       $('wifi-sum').textContent='not configured';
@@ -1259,7 +1272,8 @@ async function loadDebug(s){
   const rows=[
     ['MAC',d.mac],['Address',`${d.ip||'—'}${d.ip_fixed?' (fixed)':''} / ${d.mask||''}`],
     ['Gateway · DNS',`${d.gw||'—'} · ${d.dns||'—'}`],['Hostname',d.host?`${d.host}.local`:''],
-    ['Wi-Fi',`${d.ssid||'—'} · ${d.rssi||'—'} dBm · channel ${d.wifi_ch??'—'}`],
+    s.wifi.wired?['Network','Ethernet']
+      :['Wi-Fi',`${d.ssid||'—'} · ${d.rssi||'—'} dBm · channel ${d.wifi_ch??'—'}`],
     ['Chip',`${d.chip||''} · ${d.cpu_mhz} MHz`],['Flash',d.flash_mb?`${d.flash_mb} MB`:''],
     ['Firmware',`${s.version} · ELF ${d.elf||'?'} · built ${d.built||'?'}`],['ESP-IDF',d.idf],
     ['Running from',d.slot],

@@ -18,6 +18,79 @@ already treats prereleases.
 
 ## Unreleased
 
+- New test target: the Waveshare ESP32-P4-ETH board on PoE, a wired board with
+  no Wi-Fi. Release asset `ups-adaptor-p4poe-full.bin`. It has only been run
+  on the bench with no UPS attached so far.
+- On a wired board the web page leaves out the Wi-Fi section and shows
+  "Ethernet" in the debug panel.
+- NUT no longer reports the last status it saw (for example "OL") once the UPS
+  has stopped answering. Clients now get "data stale", as they would from NUT
+  itself, so a power cut while the board cannot read the UPS is no longer
+  hidden behind an old "on mains".
+- A UPS that fails its first detection attempt is tried again, every few
+  seconds and then every minute, instead of staying "not detected" until
+  someone replugged it. This also covers a UPS still waking up after the board
+  power-cycles its USB.
+- UPSes with a large report descriptor (over 2048 bytes, such as some Eaton
+  and Legrand units) are now detected. So are UPSes whose descriptor is
+  shorter than they claim, which NUT accepts too.
+- A reply from the UPS that is shorter than expected no longer reads as zeros.
+  Before, it could briefly show "on battery" with the mains present.
+- Older Tripp Lite UPSes (USB ID 09ae:0001) should now be detected: every
+  query to them used to time out. Not yet tried on a real unit.
+- APC Smart-UPS units that keep their voltages out of the normal USB data,
+  such as the Smart-UPS C 1500, now report input and output voltage, load,
+  watts, output current and frequency, battery voltage and temperature. The
+  board reads them through APC's Modbus channel on the same USB cable, as
+  NUT's `apc_modbus` driver does. Modbus has to be turned on in the UPS's
+  front-panel menu first (Configuration, Modbus, Enable). Not yet tried on a
+  real unit.
+- New download at `/api/modbus`: what the board and an APC Smart-UPS said to
+  each other over Modbus (the last 16 exchanges with their raw replies, the
+  raw registers, and counts of answers and timeouts). Save it with
+  `curl -o modbus.json http://ups-esp32-XXXX.local/api/modbus` and send it in
+  if the readings look wrong.
+- For an APC Smart-UPS read over Modbus, "Send my UPS info to the developer"
+  now sends that Modbus capture along with the descriptor. It includes the
+  UPS's readings, and the page says so. With stats ticked, the board also
+  sends one capture by itself once per boot.
+- A check-in the fleet server answers with an interval of zero no longer counts
+  as a failed one. Before, the board backed off and "Send my UPS info" said it
+  could not reach the server.
+- A self-test or other command sent while the board is waiting on a slow or
+  silent Smart-UPS Modbus reply now goes through at once, instead of timing
+  out on the page and then running anyway.
+- PeaNUT now shows the board's UPS. It asks the type of every variable
+  (`GET TYPE`), which the board did not answer, and PeaNUT then listed the
+  whole UPS as "Device Unreachable". `LIST ENUM` and `LIST RANGE` are
+  answered too.
+- If the board cannot join its saved Wi-Fi for half an hour (a mistyped
+  password, or a router whose name or password changed), it opens its setup
+  network for five minutes so you can put it right, then tries the saved
+  network again. It keeps doing that until one works. If the board has a
+  login, changing the Wi-Fi from that setup page still asks for it. Before,
+  the only way back was pressing BOOT five times.
+- A dropped Wi-Fi reconnect attempt is retried rather than waiting for the
+  board's fifteen-minute restart.
+- NUT clients that vanish without disconnecting (a NAS that lost power, a
+  Wi-Fi drop) are noticed within about two minutes, not two hours. Before, a
+  few of them could use up the board's connections and lock out new NUT
+  clients, the web page and updates.
+- NUT commands split across two network packets are now read whole. A client
+  that sent many commands at once could get its answers out of order.
+- upsmon running as primary no longer logs an alert on every connect: the
+  board now answers PRIMARY and MASTER. LOGOUT closes the connection, and
+  STARTTLS gets the same answer as NUT without a certificate.
+- A UPS name, model or value containing a quote or backslash is now escaped
+  for NUT clients instead of breaking the line.
+- The status page could crash the board if several long error messages were
+  showing at once. It now reports an error instead.
+- If the USB host, the NUT server or the update service fails to start, the
+  board carries on without it instead of restarting into the same failure. A
+  freshly installed update that fails this way still rolls back.
+
+## v0.14.4 -- 2026-09-30
+
 - The board now also listens for the reports a UPS sends the moment
   something changes, as NUT does, so a switch to battery shows up straight
   away rather than at the next poll.

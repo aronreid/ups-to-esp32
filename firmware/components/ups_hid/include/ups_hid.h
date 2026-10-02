@@ -69,6 +69,15 @@ bool        ups_hid_var_get(size_t i, const char **name, char *value, size_t cap
 bool        ups_hid_var_find(const char *name, char *value, size_t cap);
 const char *ups_hid_var_table(void);   /* which NUT subdriver's table, or "common" */
 
+/* APC Modbus over USB (apc_modbus.h), as JSON for /api/modbus: the transport
+ * found, counters, the last raw registers and the last few exchanges with
+ * their reply frames in hex. Returns the length written, or 0 if it did not
+ * fit in cap (a cut-off object is not JSON). */
+size_t      ups_hid_modbus_json(char *buf, size_t cap);
+/* 0: this UPS has no Modbus transport. 1: it has, but there is not much to
+ * show yet. 2: a capture is worth sending (a minute of answers, or none). */
+int         ups_hid_modbus_state(void);
+
 /* NUT's own ups.status, ups.alarm and input.transfer.reason for this UPS, as
  * usbhid-ups builds them (ups_nutstatus.h). False when not in use: no status
  * row reporting the power state, or not read yet. `status` may be empty (no

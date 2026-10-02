@@ -3,6 +3,7 @@
  * Fleet heartbeat. See fleet.h for what it is and the rules it keeps.
  */
 #include "fleet.h"
+#include "fleet_sched.h"
 
 #include <math.h>
 #include <string.h>
@@ -14,7 +15,9 @@
 #include "esp_chip_info.h"
 #include "esp_flash.h"
 #include "esp_ota_ops.h"
+#ifndef CONFIG_UPSA_NET_ETHERNET
 #include "esp_wifi.h"
+#endif
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -39,18 +42,12 @@ static const char *TAG = "fleet";
 #define NVS_KEY_ON    "fl_on"
 #define NVS_KEY_STATS "fl_stats"
 
-/* A few times a day is enough to know a board is alive, and is nothing to a
- * free database. The server can change it in its reply, within these bounds. */
-#define DEFAULT_INTERVAL_S  (6 * 60 * 60)
-#define MIN_INTERVAL_S      (60 * 60)
-#define MAX_INTERVAL_S      (24 * 60 * 60)
+/* The check-in's intervals and backoff are in fleet_sched.h. */
 /* The first one waits until the board has settled: after Wi-Fi, the UPS
  * enumerating and the update check a minute in. Spread by MAC so a building
  * full of boards powering up together does not arrive in one second. */
 #define FIRST_DELAY_S       180
 #define FIRST_SPREAD_S      120
-/* Failures back off from five minutes to the normal interval. */
-#define RETRY_S             300
 /* Attached, descriptor read, no readings for this long: send the descriptor. */
 #define UNREADABLE_SEND_S   300
 /* Skipped, not waited for: below these the board keeps its memory for its job.
@@ -79,6 +76,13 @@ static char              s_desc_result[64];
 /* The UPS's descriptor hash last sent because the UPS could not be read, so a
  * UPS that stays unreadable is sent once, not every check-in. */
 static char              s_auto_sent[17];
+/* The UPS's descriptor hash a Modbus capture was last tried for unasked, so
+ * it goes once per boot per UPS, and a server without upload_modbus() (before
+ * telemetry/supabase-v4.sql) is not retried on every check-in. */
+static char              s_mb_auto_tried[17];
+/* ... and the one its check-in was brought forward for: once, or a server
+ * that cannot be reached would be retried every 10 s instead of backing off. */
+static char              s_mb_forwarded[17];
 
 static void set_error(const char *why)
 {
@@ -160,8 +164,10 @@ static cJSON *diag_object(void)
 
     cJSON_AddStringToObject(g, "ip", netmgr_ip());
     cJSON_AddStringToObject(g, "host", netmgr_hostname());
+#ifndef CONFIG_UPSA_NET_ETHERNET
     wifi_ap_record_t ap;
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) cJSON_AddNumberToObject(g, "wifi_ch", ap.primary);
+#endif
 
     ups_data_t d;
     ups_hid_get(&d);
@@ -286,7 +292,11 @@ static int send_heartbeat(bool with_stats, bool with_diag)
             const char *name = cJSON_IsString(ch) ? ch->valuestring : "production";
             ota_channel_t och = strcmp(name, "dev") == 0   ? OTA_CH_DEV
                               : strcmp(name, "debug") == 0 ? OTA_CH_DEBUG : OTA_CH_PRODUCTION;
-            interval = cJSON_IsNumber(iv) ? iv->valueint : DEFAULT_INTERVAL_S;
+            /* Zero or less from the server would read as a failed check-in
+             * to fleet_task (got <= 0): backoff, and "could not reach the
+             * server" on the page, after a good one. */
+            interval = cJSON_IsNumber(iv) && iv->valueint > 0 ? iv->valueint
+                                                              : FLEET_DEFAULT_INTERVAL_S;
             xSemaphoreTake(s_lock, portMAX_DELAY);
             strlcpy(s_st.channel, ota_channel_name(och), sizeof(s_st.channel));
             s_st.sent++;
@@ -324,6 +334,45 @@ static int send_heartbeat(bool with_stats, bool with_diag)
  * serial console; the button has to be able to say what went wrong. */
 static char s_upload_why[48];
 
+/* POST one JSON body to an RPC on the fleet server. On failure, why is in
+ * s_upload_why. */
+static bool post_rpc(const char *fn, const char *body)
+{
+    char url[160];
+    snprintf(url, sizeof(url), "%s/rest/v1/rpc/%s", CONFIG_UPSA_FLEET_URL, fn);
+    bool ok = false;
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = HTTP_TIMEOUT_MS,
+        .buffer_size = 1024,
+        .buffer_size_tx = 1024,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c) {
+        strlcpy(s_upload_why, "out of memory", sizeof(s_upload_why));
+        return false;
+    }
+    esp_http_client_set_header(c, "Content-Type", "application/json");
+    esp_http_client_set_header(c, "apikey", CONFIG_UPSA_FLEET_KEY);
+    if (strncmp(CONFIG_UPSA_FLEET_KEY, "sb_publishable_", 15) != 0) {
+        esp_http_client_set_header(c, "Authorization", "Bearer " CONFIG_UPSA_FLEET_KEY);
+    }
+    esp_http_client_set_post_field(c, body, strlen(body));
+    esp_err_t err = esp_http_client_perform(c);
+    int st = esp_http_client_get_status_code(c);
+    ok = err == ESP_OK && st == 200;
+    if (err != ESP_OK) {
+        snprintf(s_upload_why, sizeof(s_upload_why), "could not reach the server (%s)",
+                 esp_err_to_name(err));
+    } else if (st != 200) {
+        snprintf(s_upload_why, sizeof(s_upload_why), "server answered %d", st);
+    }
+    esp_http_client_cleanup(c);
+    return ok;
+}
+
 static bool upload_descriptor(void)
 {
     const uint8_t *desc;
@@ -355,36 +404,47 @@ static bool upload_descriptor(void)
     cJSON_Delete(b);
     if (!body) return false;
 
-    bool ok = false;
-    esp_http_client_config_t cfg = {
-        .url = CONFIG_UPSA_FLEET_URL "/rest/v1/rpc/upload_descriptor",
-        .method = HTTP_METHOD_POST,
-        .crt_bundle_attach = esp_crt_bundle_attach,
-        .timeout_ms = HTTP_TIMEOUT_MS,
-        .buffer_size = 1024,
-        .buffer_size_tx = 1024,
-    };
-    esp_http_client_handle_t c = esp_http_client_init(&cfg);
-    if (c) {
-        esp_http_client_set_header(c, "Content-Type", "application/json");
-        esp_http_client_set_header(c, "apikey", CONFIG_UPSA_FLEET_KEY);
-        if (strncmp(CONFIG_UPSA_FLEET_KEY, "sb_publishable_", 15) != 0) {
-            esp_http_client_set_header(c, "Authorization", "Bearer " CONFIG_UPSA_FLEET_KEY);
-        }
-        esp_http_client_set_post_field(c, body, strlen(body));
-        esp_err_t err = esp_http_client_perform(c);
-        int st = esp_http_client_get_status_code(c);
-        ESP_LOGI(TAG, "report descriptor %s sent: %s, HTTP %d", d.desc_hash,
-                 esp_err_to_name(err), st);
-        ok = err == ESP_OK && st == 200;
-        if (err != ESP_OK) {
-            snprintf(s_upload_why, sizeof(s_upload_why), "could not reach the server (%s)",
-                     esp_err_to_name(err));
-        } else if (st != 200) {
-            snprintf(s_upload_why, sizeof(s_upload_why), "server answered %d", st);
-        }
-        esp_http_client_cleanup(c);
+    bool ok = post_rpc("upload_descriptor", body);
+    ESP_LOGI(TAG, "report descriptor %s: %s", d.desc_hash, ok ? "sent" : s_upload_why);
+    free(body);
+    return ok;
+}
+
+/* What the board and an APC Smart-UPS said over Modbus (ups_hid_modbus_json,
+ * the same JSON as /api/modbus), to upload_modbus() in supabase-v4.sql.
+ * `reason` is "owner" or "auto". Its readings are why an unasked one needs
+ * the stats box: see the call in fleet_task. */
+#define MODBUS_JSON_MAX 8192
+static bool upload_modbus(const char *reason)
+{
+    ups_data_t d;
+    ups_hid_get(&d);
+    strlcpy(s_upload_why, "out of memory", sizeof(s_upload_why));
+    char *json = malloc(MODBUS_JSON_MAX);
+    if (!json) return false;
+    if (!ups_hid_modbus_json(json, MODBUS_JSON_MAX)) {
+        free(json);
+        strlcpy(s_upload_why, "capture too large", sizeof(s_upload_why));
+        return false;
     }
+    char id[10];
+    snprintf(id, sizeof(id), "%04x:%04x", d.vid, d.pid);
+    cJSON *b = cJSON_CreateObject();
+    if (b) {
+        cJSON_AddStringToObject(b, "p_mac", s_mac);
+        cJSON_AddStringToObject(b, "p_hash", d.desc_hash);
+        cJSON_AddStringToObject(b, "p_ups_id", id);
+        cJSON_AddStringToObject(b, "p_model", d.model);
+        cJSON_AddStringToObject(b, "p_version", esp_app_get_description()->version);
+        cJSON_AddStringToObject(b, "p_reason", reason);
+        cJSON_AddRawToObject(b, "p_capture", json);     /* already JSON */
+    }
+    char *body = b ? cJSON_PrintUnformatted(b) : NULL;
+    cJSON_Delete(b);
+    free(json);
+    if (!body) return false;
+    bool ok = post_rpc("upload_modbus", body);
+    ESP_LOGI(TAG, "Modbus capture (%s): %s", reason, ok ? "sent" : s_upload_why);
     free(body);
     return ok;
 }
@@ -420,9 +480,9 @@ static void fleet_task(void *arg)
 {
     /* Seconds until the next attempt, counted only while connected. */
     uint8_t mac[6];
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    esp_read_mac(mac, BOARD_ID_MAC_TYPE);
     int32_t due = FIRST_DELAY_S + (mac[5] * 256 + mac[4]) % FIRST_SPREAD_S;
-    int32_t interval = DEFAULT_INTERVAL_S;
+    int32_t interval = FLEET_DEFAULT_INTERVAL_S;
     int fails = 0;
     int unreadable_s = 0;   /* how long the UPS has been attached yet unreadable */
 
@@ -437,12 +497,23 @@ static void fleet_task(void *arg)
         unreadable_s = ups_unreadable() ? unreadable_s + 10 : 0;
         if (!st.configured || !(st.enabled || s_clear_owed || s_user_desc)) continue;
         if (netmgr_state() != NETMGR_STA_CONNECTED) continue;
+        /* A Modbus capture is owed: readings, so only with stats ticked (or
+         * on a test board), and with the check-in on. It goes with the next
+         * check-in, brought forward so it does not wait hours. */
+        bool mb_owed = false;
+        {
+            ups_data_t d;
+            ups_hid_get(&d);
+            mb_owed = fleet_mb_owed(st.enabled && (st.stats || st.stats_auto),
+                                    ups_hid_modbus_state(), d.desc_hash,
+                                    s_mb_auto_tried, s_mb_forwarded, &due);
+        }
         if ((due -= 10) > 0) continue;
 
         if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < MIN_FREE_INTERNAL ||
             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < MIN_LARGEST_BLOCK) {
             set_error("deferred: memory is busy");
-            due = RETRY_S;
+            due = FLEET_RETRY_S;
             continue;
         }
         /* The update check or a download has the TLS gate: come back later
@@ -455,9 +526,14 @@ static void fleet_task(void *arg)
             /* The owner asked: send it whatever the stats box says. */
             s_user_desc = false;
             bool ok = upload_descriptor();
+            /* And, for an APC Smart-UPS with Modbus, what it said over that. */
+            bool mb = ok && ups_hid_modbus_state() > 0;
+            bool mb_ok = mb && upload_modbus("owner");
             xSemaphoreTake(s_lock, portMAX_DELAY);
-            if (ok) strlcpy(s_desc_result, "sent", sizeof(s_desc_result));
-            else snprintf(s_desc_result, sizeof(s_desc_result), "failed: %s", s_upload_why);
+            if (!ok) snprintf(s_desc_result, sizeof(s_desc_result), "failed: %s", s_upload_why);
+            else if (!mb) strlcpy(s_desc_result, "sent", sizeof(s_desc_result));
+            else if (mb_ok) strlcpy(s_desc_result, "sent, with the Modbus capture", sizeof(s_desc_result));
+            else snprintf(s_desc_result, sizeof(s_desc_result), "sent; Modbus: %s", s_upload_why);
             xSemaphoreGive(s_lock);
         } else if (got <= 0 && s_user_desc) {
             /* Nothing went out: say so rather than leave "sending" up. */
@@ -478,19 +554,19 @@ static void fleet_task(void *arg)
             s_want_desc = false;
             upload_descriptor();
         }
+        if (got > 0 && mb_owed) {
+            /* An APC Smart-UPS's Modbus capture, once per boot per UPS. Tried
+             * once whatever happens, so a server without upload_modbus()
+             * costs one request, not one every check-in. */
+            ups_data_t d;
+            ups_hid_get(&d);
+            strlcpy(s_mb_auto_tried, d.desc_hash, sizeof(s_mb_auto_tried));
+            upload_modbus("auto");
+        }
         ota_tls_give();
         if (got > 0) s_clear_owed = false;
 
-        if (got > 0) {
-            interval = got < MIN_INTERVAL_S ? MIN_INTERVAL_S
-                     : got > MAX_INTERVAL_S ? MAX_INTERVAL_S : got;
-            due = interval;
-            fails = 0;
-        } else {
-            int32_t back = RETRY_S << (fails < 6 ? fails : 6);
-            due = back < interval ? back : interval;
-            fails++;
-        }
+        due = fleet_after_checkin(got, &interval, &fails);
     }
 }
 
@@ -501,7 +577,7 @@ esp_err_t fleet_start(void)
     if (!s_lock || !s_kick) return ESP_ERR_NO_MEM;
 
     uint8_t mac[6];
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    esp_read_mac(mac, BOARD_ID_MAC_TYPE);
     snprintf(s_mac, sizeof(s_mac), "%02x:%02x:%02x:%02x:%02x:%02x",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 

@@ -3,6 +3,8 @@
 #include "nut_server.h"
 #include "ups_hid.h"
 #include "auth.h"
+#include "nut_line.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
@@ -24,9 +26,23 @@ static const char *TAG = "nut";
  * hence the atomic. */
 static _Atomic int s_clients;
 
-#define NUT_MAX_CLIENTS 4
+#define NUT_MAX_CLIENTS 4           /* the listen() backlog, not a cap */
 #define NUT_UPS_NAME    "ups"
-#define NUT_LINE_MAX    256
+
+/* A client that has gone without closing (a NAS that lost power, a Wi-Fi drop
+ * that ate its FIN) is found by keepalive: first probe after a minute idle,
+ * gone after five unanswered. lwIP's defaults were two hours and nine, and
+ * with 16 sockets shared by NUT, the page and updates, a few such ghosts
+ * locked every new client out for that long. */
+#define NUT_KEEPIDLE_S   60
+#define NUT_KEEPINTVL_S  10
+#define NUT_KEEPCNT      5
+/* And one that is connected but says nothing at all for this long is let go.
+ * upsmon asks every 5 s and Home Assistant every minute. */
+#define NUT_IDLE_S       (15 * 60)
+/* Readings older than this are not served as current, whatever else says
+ * they are: ups_task polls every 2 s, so this is a reader that has stopped. */
+#define NUT_STALE_US     (60LL * 1000 * 1000)
 
 /* One variable's worth of NUT output. Fields the UPS did not report are
  * omitted entirely rather than sent as zero -- a NUT client treats a present
@@ -37,7 +53,8 @@ static int nut_emit_var(char *buf, size_t cap, const char *name,
     if (!ups_valid(v)) return 0;
     char val[32];
     snprintf(val, sizeof(val), fmt, v);
-    return snprintf(buf, cap, "VAR %s %s \"%s\"\n", NUT_UPS_NAME, name, val);
+    int n = snprintf(buf, cap, "VAR %s %s \"%s\"\n", NUT_UPS_NAME, name, val);
+    return (n < 0) ? 0 : (n >= (int)cap) ? (int)(cap ? cap - 1 : 0) : n;
 }
 
 /* No status to report: no UPS, one not yet read, one the board cannot read,
@@ -48,6 +65,11 @@ static int nut_emit_var(char *buf, size_t cap, const char *name,
  * shut down because the board could not read its UPS. */
 static bool stale(const ups_data_t *d)
 {
+    /* Not attached: the board has stopped hearing from it. Whatever NUT
+     * status was last built is history, not the UPS's state now. */
+    if (!d->attached) return true;
+    if (d->last_update_us &&
+        esp_timer_get_time() - d->last_update_us > NUT_STALE_US) return true;
     /* NUT's own status where this UPS has it: empty means no power state,
      * which NUT's driver reports as stale too. Else the fixed flags. */
     char st[64], al[8];
@@ -72,6 +94,15 @@ static void nut_status_string(const ups_data_t *d, char *out, size_t cap)
     if (d->status & UPS_STATUS_OVERLOAD)     strlcat(out, "OVER ", cap);
     size_t n = strlen(out);
     if (n && out[n - 1] == ' ') out[n - 1] = '\0';
+}
+
+/* "Maker Model", quoted, for LIST UPS and GET UPSDESC. */
+static void ups_desc(const ups_data_t *d, char *out, size_t cap)
+{
+    char raw[sizeof(d->mfr) + sizeof(d->model) + 2];
+    snprintf(raw, sizeof(raw), "%s %s", d->mfr[0] ? d->mfr : "USB",
+             d->model[0] ? d->model : "UPS");
+    nut_quote(out, cap, raw);
 }
 
 /* The protocol, as clients actually use it.
@@ -163,7 +194,11 @@ static void sendall(int sock, const char *s) { send(sock, s, strlen(s), 0); }
 static int emit_str(char *buf, size_t cap, const char *name, const char *val)
 {
     if (!val || !val[0]) return 0;
-    return snprintf(buf, cap, "VAR %s %s \"%s\"\n", NUT_UPS_NAME, name, val);
+    char q[208];
+    nut_quote(q, sizeof(q), val);
+    int n = snprintf(buf, cap, "VAR %s %s \"%s\"\n", NUT_UPS_NAME, name, q);
+    /* Never past the end: the caller adds this to its offset. */
+    return (n < 0) ? 0 : (n >= (int)cap) ? (int)(cap ? cap - 1 : 0) : n;
 }
 
 /* Every variable this UPS currently has a value for. Used by LIST VAR, and
@@ -217,6 +252,26 @@ static int build_vars(const ups_data_t *d, char *buf, size_t cap)
     if (!in_table("ups.realpower.nominal")) n += nut_emit_var(buf + n, cap - n, "ups.realpower.nominal", "%.0f", d->ups_realpower_nom);
     if (!in_table("ups.power")) n += nut_emit_var(buf + n, cap - n, "ups.power",             "%.0f", d->ups_apparentpower);
     return n;
+}
+
+/* The value NUT would send for `var`, unquoted, from the same sources as
+ * LIST VAR: the fixed set first, then NUT's table. `all` is scratch of
+ * all_cap bytes. False if this UPS has no such variable. */
+static bool var_value(const ups_data_t *d, const char *var, char *all, size_t all_cap,
+                      char *out, size_t cap)
+{
+    build_vars(d, all, all_cap);
+    char want[96];
+    snprintf(want, sizeof(want), "VAR %s %s \"", NUT_UPS_NAME, var);
+    const char *hit = strstr(all, want);
+    if (!hit) return ups_hid_var_find(var, out, cap);
+    hit += strlen(want);
+    const char *end = strstr(hit, "\"\n");
+    size_t n = end ? (size_t)(end - hit) : strlen(hit);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, hit, n);
+    out[n] = '\0';
+    return true;
 }
 
 /* Split a command line into at most 4 words, honouring "quoted strings" --
@@ -273,7 +328,8 @@ static bool nut_may_write(nut_conn_t *c)
     return false;
 }
 
-static void handle_line(nut_conn_t *c, char *line)
+/* Returns false when the connection should close (LOGOUT). */
+static bool handle_line(nut_conn_t *c, char *line)
 {
     int sock = c->sock;
     /* A NUT client being answered is evidence a fresh image works, for the
@@ -281,7 +337,7 @@ static void handle_line(nut_conn_t *c, char *line)
     ota_note_request_served();
     char *a[5];
     int argc = split(line, a, 5);
-    if (argc == 0) return;
+    if (argc == 0) return true;
 
     for (char *p = a[0]; *p; p++) *p = toupper((unsigned char)*p);
 
@@ -308,7 +364,9 @@ static void handle_line(nut_conn_t *c, char *line)
                       "LOGIN LOGOUT USERNAME PASSWORD STARTTLS\n");
 
     } else if (!strcmp(a[0], "STARTTLS")) {
-        sendall(sock, "ERR FEATURE-NOT-SUPPORTED\n");
+        /* upsd's answer when it has no certificate: clients carry on in
+         * the clear, as they would with real upsd. */
+        sendall(sock, "ERR FEATURE-NOT-CONFIGURED\n");
 
     } else if (!strcmp(a[0], "USERNAME") || !strcmp(a[0], "PASSWORD")) {
         /* Always OK, as upsd answers: the check happens at INSTCMD or SET VAR
@@ -334,19 +392,29 @@ static void handle_line(nut_conn_t *c, char *line)
         sendall(sock, argc >= 2 && !strcmp(a[1], NUT_UPS_NAME)
                       ? "OK\n" : "ERR UNKNOWN-UPS\n");
 
+    } else if (!strcmp(a[0], "PRIMARY") || !strcmp(a[0], "MASTER")) {
+        /* upsmon asks for this on every connect when it is the primary. It was
+         * refused as an unknown command, which upsmon logs as an alert and
+         * answers by skipping that poll. Nothing here is granted that a read
+         * could not already do; INSTCMD still asks for the login. */
+        if (argc < 2 || strcmp(a[1], NUT_UPS_NAME)) sendall(sock, "ERR UNKNOWN-UPS\n");
+        else sendall(sock, a[0][0] == 'P' ? "OK PRIMARY-GRANTED\n" : "OK MASTER-GRANTED\n");
+
     } else if (!strcmp(a[0], "LOGOUT")) {
+        /* upsd closes the connection after this, and clients expect it to. */
         sendall(sock, "OK Goodbye\n");
+        return false;
 
     } else if (!strcmp(a[0], "LIST") && argc >= 2 && !strcmp(a[1], "UPS")) {
-        snprintf(buf, NUT_BUF,
-                 "BEGIN LIST UPS\nUPS %s \"%s %s\"\nEND LIST UPS\n",
-                 NUT_UPS_NAME,
-                 d.mfr[0] ? d.mfr : "USB", d.model[0] ? d.model : "UPS");
+        char desc[160];
+        ups_desc(&d, desc, sizeof(desc));
+        snprintf(buf, NUT_BUF, "BEGIN LIST UPS\nUPS %s \"%s\"\nEND LIST UPS\n",
+                 NUT_UPS_NAME, desc);
         sendall(sock, buf);
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "VAR")) {
-        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return; }
-        if (stale(&d)) { sendall(sock, "ERR DATA-STALE\n"); return; }
+        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
+        if (stale(&d)) { sendall(sock, "ERR DATA-STALE\n"); return true; }
         snprintf(buf, NUT_BUF, "BEGIN LIST VAR %s\n", NUT_UPS_NAME);
         sendall(sock, buf);
         build_vars(&d, buf, NUT_BUF);
@@ -357,18 +425,19 @@ static void handle_line(nut_conn_t *c, char *line)
         size_t nv = ups_hid_var_count();
         for (size_t i = 0; i < nv; i++) {
             const char *vn;
-            char vv[40], line[128], key[80];
+            char vv[40], q[80], line[160], key[80];
             if (!ups_hid_var_get(i, &vn, vv, sizeof(vv))) continue;
             snprintf(key, sizeof(key), "VAR %s %s ", NUT_UPS_NAME, vn);
             if (strstr(buf, key)) continue;
-            snprintf(line, sizeof(line), "VAR %s %s \"%s\"\n", NUT_UPS_NAME, vn, vv);
+            nut_quote(q, sizeof(q), vv);
+            snprintf(line, sizeof(line), "VAR %s %s \"%s\"\n", NUT_UPS_NAME, vn, q);
             sendall(sock, line);
         }
         snprintf(buf, NUT_BUF, "END LIST VAR %s\n", NUT_UPS_NAME);
         sendall(sock, buf);
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "CMD")) {
-        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return; }
+        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
         snprintf(buf, NUT_BUF, "BEGIN LIST CMD %s\n", NUT_UPS_NAME);
         sendall(sock, buf);
         for (size_t i = 0; i < sizeof(NUT_CMDS) / sizeof(NUT_CMDS[0]); i++) {
@@ -380,7 +449,7 @@ static void handle_line(nut_conn_t *c, char *line)
         sendall(sock, buf);
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "RW")) {
-        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return; }
+        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
         snprintf(buf, NUT_BUF, "BEGIN LIST RW %s\n", NUT_UPS_NAME);
         sendall(sock, buf);
         if ((d.caps & UPS_CAP_LOWBATT) && ups_valid(d.lowbatt_limit)) {
@@ -397,8 +466,8 @@ static void handle_line(nut_conn_t *c, char *line)
         sendall(sock, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "VAR")) {
-        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return; }
-        if (stale(&d)) { sendall(sock, "ERR DATA-STALE\n"); return; }
+        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
+        if (stale(&d)) { sendall(sock, "ERR DATA-STALE\n"); return true; }
         /* Built from the same function as LIST VAR, so a variable can never
          * appear in one and not the other. */
         char *all = c->all;
@@ -407,19 +476,50 @@ static void handle_line(nut_conn_t *c, char *line)
         int wn = snprintf(want, sizeof(want), "VAR %s %s ", NUT_UPS_NAME, a[3]);
         char *hit = strstr(all, want);
         if (!hit) {
-            char vv[40];
+            char vv[40], q[80];
             if (ups_hid_var_find(a[3], vv, sizeof(vv))) {
-                snprintf(buf, NUT_BUF, "VAR %s %s \"%s\"\n", NUT_UPS_NAME, a[3], vv);
+                nut_quote(q, sizeof(q), vv);
+                snprintf(buf, NUT_BUF, "VAR %s %s \"%s\"\n", NUT_UPS_NAME, a[3], q);
                 sendall(sock, buf);
             } else {
                 sendall(sock, "ERR VAR-NOT-SUPPORTED\n");
             }
-            return;
+            return true;
         }
         char *end = strchr(hit, '\n');
         size_t len = end ? (size_t)(end - hit + 1) : strlen(hit);
         (void)wn;
         send(sock, hit, len, 0);
+
+    } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "TYPE")) {
+        /* PeaNUT asks this of every variable LIST VAR gives it, on the same
+         * connection, and takes any ERR as the UPS being unreachable: the
+         * whole UPS showed "Device Unreachable" until this was answered.
+         * As upsd does (netget.c): RW for a writable one, then STRING:n for
+         * text, NUMBER otherwise. */
+        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
+        if (stale(&d)) { sendall(sock, "ERR DATA-STALE\n"); return true; }
+        char v[64];
+        if (!var_value(&d, a[3], c->all, NUT_BUF, v, sizeof(v))) {
+            sendall(sock, "ERR VAR-NOT-SUPPORTED\n");
+            return true;
+        }
+        char *end;
+        (void)strtod(v, &end);
+        bool num = v[0] && *end == '\0';
+        bool rw = !strcmp(a[3], "battery.charge.low") && (d.caps & UPS_CAP_LOWBATT);
+        snprintf(buf, NUT_BUF, "TYPE %s %s%s %s\n", NUT_UPS_NAME, a[3],
+                 rw ? " RW" : "", num ? "NUMBER" : "STRING:64");
+        sendall(sock, buf);
+
+    } else if (!strcmp(a[0], "LIST") && argc >= 4 &&
+               (!strcmp(a[1], "ENUM") || !strcmp(a[1], "RANGE"))) {
+        /* No variable here has a list of allowed values or a range: an empty
+         * list, as upsd gives for one without, not an error. */
+        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
+        snprintf(buf, NUT_BUF, "BEGIN LIST %s %s %s\nEND LIST %s %s %s\n",
+                 a[1], NUT_UPS_NAME, a[3], a[1], NUT_UPS_NAME, a[3]);
+        sendall(sock, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "DESC")) {
         const char *desc = "Description unavailable";
@@ -430,8 +530,9 @@ static void handle_line(nut_conn_t *c, char *line)
         sendall(sock, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 3 && !strcmp(a[1], "UPSDESC")) {
-        snprintf(buf, NUT_BUF, "UPSDESC %s \"%s %s\"\n", NUT_UPS_NAME,
-                 d.mfr[0] ? d.mfr : "USB", d.model[0] ? d.model : "UPS");
+        char desc[160];
+        ups_desc(&d, desc, sizeof(desc));
+        snprintf(buf, NUT_BUF, "UPSDESC %s \"%s\"\n", NUT_UPS_NAME, desc);
         sendall(sock, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 3 && !strcmp(a[1], "NUMLOGINS")) {
@@ -465,12 +566,12 @@ static void handle_line(nut_conn_t *c, char *line)
         }
 
     } else if (!strcmp(a[0], "SET") && argc >= 5 && !strcmp(a[1], "VAR")) {
-        if (strcmp(a[2], NUT_UPS_NAME)) { sendall(sock, "ERR UNKNOWN-UPS\n"); return; }
+        if (strcmp(a[2], NUT_UPS_NAME)) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
         if (strcmp(a[3], "battery.charge.low")) {
             sendall(sock, "ERR VAR-NOT-SUPPORTED\n");
-            return;
+            return true;
         }
-        if (!nut_may_write(c)) return;
+        if (!nut_may_write(c)) return true;
         esp_err_t err = ups_hid_command(UPS_CMD_LOWBATT_LIMIT, atoi(a[4]));
         sendall(sock, err == ESP_OK              ? "OK\n"
                     : err == ESP_ERR_INVALID_ARG ? "ERR INVALID-ARGUMENT\n"
@@ -479,19 +580,36 @@ static void handle_line(nut_conn_t *c, char *line)
     } else {
         sendall(sock, "ERR UNKNOWN-COMMAND\n");
     }
+    return true;
+}
+
+/* One complete line from nut_line_feed(). */
+static bool on_line(void *ctx, char *line, bool overlong)
+{
+    nut_conn_t *c = ctx;
+    if (overlong) {
+        sendall(c->sock, "ERR INVALID-ARGUMENT\n");
+        return true;
+    }
+    ESP_LOGD(TAG, "<- %s", strncasecmp(line, "PASSWORD", 8) ? line : "PASSWORD (hidden)");
+    return handle_line(c, line);
 }
 
 static void nut_client_task(void *arg)
 {
     int sock = (int)(intptr_t)arg;
-    char line[NUT_LINE_MAX];
+    char rx[128];
     nut_conn_t conn = { .sock = sock };
     conn.buf = malloc(NUT_BUF);
     conn.all = malloc(NUT_BUF);
-    if (!conn.buf || !conn.all) {
+    /* The part-line carried between reads: on the heap with the reply
+     * buffers, not on this task's stack, which has overflowed before. */
+    nut_linebuf_t *lb = calloc(1, sizeof(*lb));
+    if (!conn.buf || !conn.all || !lb) {
         ESP_LOGE(TAG, "no memory for a client; closing it");
         free(conn.buf);
         free(conn.all);
+        free(lb);
         s_clients--;
         close(sock);
         vTaskDelete(NULL);
@@ -499,26 +617,16 @@ static void nut_client_task(void *arg)
     }
 
     for (;;) {
-        int n = recv(sock, line, sizeof(line) - 1, 0);
-        if (n <= 0) break;
-        line[n] = '\0';
-        /* A client may pipeline several commands in one segment, and always
-         * terminates each with CRLF or LF. Handle them one line at a time. */
-        char *p = line;
-        while (p && *p) {
-            char *nl = strpbrk(p, "\r\n");
-            if (nl) *nl = '\0';
-            if (*p) {
-                ESP_LOGD(TAG, "<- %s", strncasecmp(p, "PASSWORD", 8) ? p : "PASSWORD (hidden)");
-                handle_line(&conn, p);
-            }
-            p = nl ? nl + 1 : NULL;
-            while (p && (*p == '\r' || *p == '\n')) p++;
-        }
+        int n = recv(sock, rx, sizeof(rx), 0);
+        if (n <= 0) break;                  /* closed, reset, or idle too long */
+        if (!nut_line_feed(lb, rx, (size_t)n, on_line, &conn)) break;
     }
 
     free(conn.buf);
     free(conn.all);
+    memset(lb, 0, sizeof(*lb));             /* may hold a PASSWORD line */
+    free(lb);
+    memset(rx, 0, sizeof(rx));
     memset(&conn, 0, sizeof(conn));        /* the password was on this stack */
     s_clients--;
     /* Headroom left on this task's stack at its deepest, in bytes: a real
@@ -563,8 +671,15 @@ static void nut_listen_task(void *arg)
         if (sock < 0) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
 
         /* Clients hold the connection open indefinitely; keepalive is what
-         * reclaims sockets when a NAS is yanked rather than disconnected. */
+         * reclaims sockets when a NAS is yanked rather than disconnected, and
+         * only if it is told to look sooner than lwIP's two hours. */
         setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, &yes, sizeof(yes));
+        int ka_idle = NUT_KEEPIDLE_S, ka_intvl = NUT_KEEPINTVL_S, ka_cnt = NUT_KEEPCNT;
+        setsockopt(sock, IPPROTO_TCP, TCP_KEEPIDLE, &ka_idle, sizeof(ka_idle));
+        setsockopt(sock, IPPROTO_TCP, TCP_KEEPINTVL, &ka_intvl, sizeof(ka_intvl));
+        setsockopt(sock, IPPROTO_TCP, TCP_KEEPCNT, &ka_cnt, sizeof(ka_cnt));
+        struct timeval idle = { .tv_sec = NUT_IDLE_S };
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &idle, sizeof(idle));
 
         ESP_LOGI(TAG, "client from %s", inet_ntoa(peer.sin_addr));
         s_clients++;
