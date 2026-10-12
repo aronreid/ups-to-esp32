@@ -12,6 +12,7 @@
 #include "esp_https_ota.h"
 #include "esp_ota_ops.h"
 #include "esp_log.h"
+#include "esp_attr.h"
 #include "esp_timer.h"
 #include "cJSON.h"
 #include "netmgr.h"
@@ -34,7 +35,8 @@ static const char *TAG = "ota";
 #define GH_RECENT GH_REPO "?per_page=10"
 #define GH_TAG    GH_REPO "/tags/"
 
-/* GitHub's release JSON is a few kilobytes and most of it is authorship and
+/* GitHub's release JSON is 20 KB or so (each release asset adds ~2.4 KB; see
+ * tools/test/test_release_assets.py) and most of it is authorship and
  * URLs we do not want. Capped so a surprising response cannot exhaust the heap
  * on a device that is also running a USB host and a web server.
  *
@@ -46,8 +48,9 @@ static const char *TAG = "ota";
 #define JSON_MAX 24576
 
 /* The release's "What changed" bullets, abridged for the update card, and
- * where the full notes are. Filled by each successful check. */
-static char s_notes[NOTES_MAX_ITEMS * (NOTES_ITEM_CHARS + 1) + 1];
+ * where the full notes are. Filled by each successful check. In PSRAM where
+ * there is some: text only, copied under s_lock, never near a flash write. */
+static EXT_RAM_BSS_ATTR char s_notes[NOTES_MAX_ITEMS * (NOTES_ITEM_CHARS + 1) + 1];
 static char s_notes_url[160];
 static char s_notes_tag[48];
 

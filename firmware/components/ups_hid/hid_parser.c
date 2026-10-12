@@ -4,6 +4,11 @@
 #include "esp_log.h"
 #include <string.h>
 #include <math.h>
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#else
+#define EXT_RAM_BSS_ATTR        /* the host tests compile this file too */
+#endif
 
 static const char *TAG = "hid_parse";
 
@@ -68,8 +73,12 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
     memset(out, 0, sizeof(*out));
 
     /* Bit cursors are per report ID AND per report type: one report ID can
-     * carry both an Input and a Feature report with independent bit spaces. */
-    static uint16_t cursor[256][HID_ITEM_TYPE_COUNT];
+     * carry both an Input and a Feature report with independent bit spaces.
+     * Static, and in PSRAM where there is some: only ups_task parses, never
+     * from an ISR or with the cache off. A malloc here could fail on a
+     * re-plug when memory is short and leave the UPS attached with no
+     * fields, which nothing would retry. */
+    static EXT_RAM_BSS_ATTR uint16_t cursor[256][HID_ITEM_TYPE_COUNT];
     memset(cursor, 0, sizeof(cursor));
 
     uint16_t usage_page = 0;
@@ -273,7 +282,7 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                             f->path          = path_ix;
                             f->collection    = enclosing;
                             f->report_id     = report_id;
-                            f->item_type     = itype;
+                            f->item_type     = (uint8_t)itype;
                             f->bit_offset    = cursor[report_id][itype];
                             f->bit_size      = report_size;
                             f->unit_exponent = unit_exponent;

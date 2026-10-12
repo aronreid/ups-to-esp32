@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Firmware builds, one per ESP-IDF version the targets need: the S3 boards on
-# 5.4, the ESP32-P4 board on 5.5. They run without a board and without a UPS.
+# Firmware builds for the S3 boards, on ESP-IDF 5.5.5. They run without a board
+# and without a UPS.
 #
 # WHAT IS NOT HERE, and why. The project's design checks (power budget, BOM,
 # placement, ERC, DRC, the pin-map lockstep and the rest) live in tools/test/,
@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        idf: ['v5.4']
+        idf: ['v5.5.5']
     container: espressif/idf:${{ matrix.idf }}
     steps:
       - uses: actions/checkout@v4
@@ -44,39 +44,19 @@ jobs:
       - name: the build must be Rev A
         shell: bash
         run: |
-          grep -qa "UPS to ESP32 Module Rev A" firmware/build/ups-adaptor-reva.bin || {
+          grep -qa "My UPS Pal Rev A" firmware/build/ups-adaptor-reva.bin || {
             echo "::error::the Rev A build is not Rev A"; exit 1; }
           echo "built as Rev A"
-
-  # The ESP32-P4 board: a different chip, so a different ESP-IDF and its own
-  # build directory, sdkconfig and dependency lock (the tracked
-  # dependencies.lock belongs to the 5.4 builds).
-  firmware-p4poe:
-    name: firmware build, P4-PoE (ESP-IDF v5.5.5)
-    runs-on: ubuntu-latest
-    container: espressif/idf:v5.5.5
-    steps:
-      - uses: actions/checkout@v4
-      - name: let git read the checkout
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - name: build for the P4-PoE board
+      - name: build for the Rev B board
         shell: bash
         run: |
           . $IDF_PATH/export.sh
-          idf.py -C firmware -B firmware/build-p4poe \
-                 -DIDF_TARGET=esp32p4 \
-                 -DSDKCONFIG="$PWD/firmware/build-p4poe/sdkconfig" \
-                 -DSDKCONFIG_DEFAULTS="sdkconfig.defaults.p4poe" \
-                 -DDEPENDENCIES_LOCK=dependencies.lock.p4poe \
-                 -DUPSA_IMAGE_NAME=ups-adaptor-p4poe build
-      - name: the build must be the P4-PoE board
-        shell: bash
-        run: |
-          f=firmware/build-p4poe/ups-adaptor-p4poe.bin
-          grep -qa "UPS to ESP32 Module P4-PoE" "$f" || {
-            echo "::error::the P4-PoE build is not P4-PoE"; exit 1; }
-          ! grep -qa "UPS to ESP32 Module Rev A" "$f" || {
-            echo "::error::the P4-PoE build contains a Rev A board name"; exit 1; }
-          grep -q "^CONFIG_ESP32P4_REV_MIN_100=y" firmware/build-p4poe/sdkconfig || {
-            echo "::error::not built for ESP32-P4 v1.x silicon"; exit 1; }
-          echo "built as P4-PoE"
+          idf.py -C firmware -B firmware/build-revb \
+                 -DSDKCONFIG="$PWD/firmware/build-revb/sdkconfig" \
+                 -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.tailscale" \
+                 -DUPSA_IMAGE_NAME=ups-adaptor-revb build
+          grep -qa "My UPS Pal Rev B" firmware/build-revb/ups-adaptor-revb.bin || {
+            echo "::error::the Rev B build is not Rev B"; exit 1; }
+          grep -qa "Tailscale starting as" firmware/build-revb/ups-adaptor-revb.bin || {
+            echo "::error::the Rev B build has no Tailscale"; exit 1; }
+          echo "built as Rev B, with Tailscale"

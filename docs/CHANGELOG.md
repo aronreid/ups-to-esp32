@@ -18,6 +18,28 @@ already treats prereleases.
 
 ## Unreleased
 
+- Fixes boards not being able to see a new release. A release's information had grown past the 24 KB a board reads, so a board on the dev channel said "the release information is too large to read", and a production board would have said the same once it was published. The release now carries fewer files (the debug ELFs are kept separately), and the release workflow checks the size.
+- A new look for the web page, the same on every board. Each UPS is a little battery with a face that shows how it is doing, with a plain-words status, a menu that splits the page into sections, and larger touch targets for a phone. Nothing it shows or controls changed.
+- An update no longer power-cycles the UPS's USB link. The board pauses USB while it writes flash, and that pause was taken for the start of a battery test, whose rule is to power-cycle the link afterwards: every update since v0.15.1 dropped and re-enumerated the UPS twice, and NUT clients could see `DATA-STALE` for a few seconds.
+- Rev B boards include Tailscale. Enter an auth key on the board's Tailscale card and it joins your tailnet, so NUT clients and your phone reach it from anywhere, with no port forwarding or subnet router. It stays off until a key is entered.
+- Fixes a board that could stop reading its UPS for good, with no error, until it was restarted by hand. Before writing to flash (history, the outage log, an update) the board pauses USB traffic, and the USB driver can wait forever while stopping a transfer. The board kept answering on the network but every reading went stale. It now notices when the USB side stops answering for a minute and restarts itself.
+- Fixes a board restarting itself whenever Wi-Fi dropped, once it had been up for more than fifteen minutes. The offline watchdog measured time offline from when the board last got an address, usually at boot, so a router reboot or an access point restart turned into a full restart of the board (and every NUT client cut off) instead of a reconnect. It now restarts only after fifteen minutes actually offline, as intended.
+- Frees internal memory so the board has more room under load. A Rev B board idles with about 195 KB of internal RAM free (was 116 KB) and its largest free block went from 36 KB to 114 KB: the network and Wi-Fi libraries' static data, the mDNS task and the Wi-Fi receive buffers now live in the 8 MB of PSRAM, and Wi-Fi speed-up code and the TLS peer certificate no longer take internal RAM. A Rev A board gets about 36 KB more (Wi-Fi speed-up code, FreeRTOS, heap and ring buffer code now run from flash, and the data cache is 16 KB instead of 32). Settings only; Wi-Fi throughput drops slightly, which a UPS monitor does not notice.
+- The product is now called **My UPS Pal**. The page, NUT's `VER` reply and the board name in `/metrics` (`board="My UPS Pal Rev A"`) say so. Nothing a board or a client depends on changed: the network name stays `ups-esp32-XXXX`, updates come from the same place, and an existing board keeps its HTTPS certificate. A Prometheus query that matched the old board name needs the new one.
+- A deep battery test is refused unless the battery reads 100 %. It runs the battery down (an APC RS 1000G went 100 to 22 % in 40 minutes), so starting one on a part-charged battery leaves less reserve than the UPS's own estimate while the mains can still fail. The web page says why; NUT clients get `ERR INSTCMD-FAILED`. A UPS that reports no charge is not blocked.
+- Firmware is built with ESP-IDF 5.5.5 (was 5.4), the same version for every board and the one the bench boards are tested on. The build refuses any other ESP-IDF line.
+- NUT on a board with PSRAM serves up to six clients at once, each on a worker whose memory is in PSRAM; a seventh connection is refused until one leaves. Before, every client took about 12 KB of the chip's internal memory, so a handful of STARTTLS clients (or anyone on the network opening connections) could run it out: the third STARTTLS client on a busy board was dropped with "no memory for a TLS client".
+- The parsed UPS report descriptor takes 2 KB less memory: each of its 256 field slots is 32 bytes, down from 40. On a board without PSRAM that is 2 KB more internal memory free.
+- On a board with PSRAM, the heartbeat check-in no longer waits for 60 KB of the chip's internal memory to be free ("deferred: memory is busy"). Its TLS session's memory is in PSRAM there, so it now asks for 20 KB, and a busy board checks in on time.
+- Smaller task stacks free internal memory on every board: about 5 KB without PSRAM, about 10 KB with it, and 2 KB more with Tailscale on. The BOOT-button reset and the serial `clear-login` command now share one task, and with PSRAM the status lights and the display run from it.
+- A board with PSRAM keeps about 31 KB more of the chip's internal memory free. The UPS's parsed report descriptor, NUT's variable table, the web page's reply buffers, the update notes, the outage log and history write queues and the display's frame buffer now live in PSRAM.
+- NUT on a board without PSRAM serves up to three clients at once; a fourth connection is refused until one leaves. Each client used to get a task of its own with no limit, so enough connections from anywhere on the network could use up the board's memory. A Home Assistant install and a NAS or two still fit.
+- With Tailscale on, a Wi-Fi drop or a Tailscale restart no longer risks rebooting a board whose internal memory is almost used up. Stopping Tailscale's tasks used to need a fresh allocation for each one, and the board restarted if that allocation failed.
+- Enclosure: the RESET and BOOT labels on the lid are larger (2.6 mm caps, up from 1.8 mm) so the strokes are wide enough for a 0.4 mm nozzle to print legibly. The words also sit a little further below their pinholes.
+- Enclosure: the OLED module clamp is trued up. The pocket between its end walls is 28.0 mm (was 29.3) and centred on the header, so the module centres itself along the display instead of sliding side to side, and the slot is 0.15 mm taller so a 1.2 mm module PCB no longer squeezes in.
+
+## v0.15.1 -- 2026-10-02
+
 - Updates no longer crash with some UPSes attached. A board on v0.14.4 with a
   CyberPower EC850LCD rebooted every time it began downloading v0.15 -- a
   panic in the USB host driver -- so it said it was updating and never did,
@@ -32,11 +54,6 @@ already treats prereleases.
 
 ## v0.15 -- 2026-10-02
 
-- New test target: the Waveshare ESP32-P4-ETH board on PoE, a wired board with
-  no Wi-Fi. Release asset `ups-adaptor-p4poe-full.bin`. It has only been run
-  on the bench with no UPS attached so far.
-- On a wired board the web page leaves out the Wi-Fi section and shows
-  "Ethernet" in the debug panel.
 - NUT no longer reports the last status it saw (for example "OL") once the UPS
   has stopped answering. Clients now get "data stale", as they would from NUT
   itself, so a power cut while the board cannot read the UPS is no longer

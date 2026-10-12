@@ -4,404 +4,527 @@
      no internet route, and every byte lives in the app partition, so there is
      no framework, no web font and no CDN here on purpose.
 
-     One look: cards, tiles and an icon (what was skin "b"). A second skin was
-     dropped to save flash and keep one design to maintain.
+     One look: each UPS is a little battery with a face that shows how it is
+     doing, and a hamburger menu splits the page into sections so one screen
+     never has to hold everything. The same page serves every board; one with
+     a single UPS shows one pal and no switcher.
 
      Rules this page follows:
      - Say what is happening in words. OL and OB are NUT's vocabulary, not a
        person's. The codes stay, small, for anyone comparing with upsc.
      - Offer only what THIS UPS can do, from the caps bitmask firmware
        discovers in the report descriptor.
-     - Never show a number the UPS did not report. Absent is absent. -->
+     - Never show a number the UPS did not report. Absent is absent.
+     - A face is never the only signal: every pal also says its state in words. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#f6f6f4" media="(prefers-color-scheme:light)">
-<meta name="theme-color" content="#161614" media="(prefers-color-scheme:dark)">
-<title>UPS to ESP32 Module</title>
+<meta name="theme-color" content="#ede9ff" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#16132a" media="(prefers-color-scheme:dark)">
+<title>My UPS Pal</title>
 <style>
+/* Lavender ground, white cards with ink outlines and an offset shadow; the
+ * pal's fill colour is its mood. --fg/--card/--ok/--warn/--bad/--accent keep
+ * the names the script's inline styles use. */
 :root{
-  --bg:#fbfbfa;--fg:#14171a;--dim:#6d7680;--line:#e6e7e4;--card:#fff;
-  --ok:#2f7d32;--warn:#b26a00;--bad:#c02a2a;--accent:#3f7fb0;
-  --shadow:none;--radius:10px;--gap:12px;
+  --bg:#ede9ff;--card:#fff;--soft:#f4f1ff;--fg:#2b2350;--dim:#5b5480;--line:#d8d2f2;
+  --ol:#2b2350;--face:#2b2350;
+  --mint:#bdf2d5;--sky:#c9e6ff;--coral:#ff9a9a;--sun:#ffe6a0;--lav:#e4deff;
+  --ok:#2c7d52;--warn:#9a5800;--bad:#c42b36;--accent:#4b5bd6;
+  --r:22px;--sh:0 4px 0 var(--ol);
+  --round:ui-rounded,"SF Pro Rounded","Nunito","Varela Round",-apple-system,system-ui,"Segoe UI",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 }
 @media(prefers-color-scheme:dark){:root{
-  --bg:#141517;--fg:#e9eaec;--dim:#8d949c;--line:#272a2e;--card:#1b1d20;
-  --ok:#57c07a;--warn:#e0a13a;--bad:#e06a6a;--accent:#6aa9dc;
+  --bg:#16132a;--card:#221d3d;--soft:#1b1733;--fg:#f1eeff;--dim:#aaa3d6;--line:#3a3366;
+  --ol:#07060f;--face:#f1eeff;
+  --mint:#245a40;--sky:#22405f;--coral:#7c2c37;--sun:#5c4a16;--lav:#38315f;
+  --ok:#6fd49b;--warn:#f0b04a;--bad:#ff7d86;--accent:#9aa5ff;
+  color-scheme:dark;
 }}
-body{--bg:#f3f5f7;--card:#fff;--line:#e6ebf0;--radius:14px;--gap:10px;
-  --shadow:0 1px 2px rgba(20,30,45,.06),0 4px 14px rgba(20,30,45,.05)}
-@media(prefers-color-scheme:dark){body{--bg:#111316;--card:#191c20;--line:#262a2f;
-  --shadow:0 1px 2px rgba(0,0,0,.4)}}
-
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);padding:20px 16px 40px;
-  font:15px/1.5 -apple-system,system-ui,"Segoe UI",sans-serif}
-main{max-width:680px;margin:0 auto}
-h1{font-size:17px;margin:0;letter-spacing:-.2px}
-h2{font-size:16px;margin:0;font-weight:650;letter-spacing:-.1px}
+body{margin:0;background:var(--bg);color:var(--fg);padding:14px 16px 48px;
+  font:15px/1.5 var(--round)}
+.wrap{max-width:640px;margin:0 auto}
+h1{font-size:19px;margin:0;font-weight:800;letter-spacing:-.2px}
+h2{font-size:17px;margin:0;font-weight:750}
 .sub{color:var(--dim);font-size:12.5px}
-.hdr{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:16px}
-.hdr-r{display:flex;align-items:center;gap:10px;flex:none}
-.fresh{font-size:11px;color:var(--dim);white-space:nowrap;display:inline-block;min-width:17ch;text-align:right}
+.k{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:var(--dim);font-weight:700}
+.note{color:var(--dim);font-size:13px;margin:6px 0 0}
+code{font-family:var(--mono);font-size:12.5px;background:var(--soft);padding:1px 6px;border-radius:6px}
+a{color:var(--accent)}
 
-.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
-  padding:14px 16px;margin-bottom:var(--gap);box-shadow:var(--shadow)}
+/* ---- header ---- */
+.hdr{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.hdr .t{flex:1;min-width:0}
+.ib{width:46px;height:46px;flex:none;border-radius:50%;border:2.5px solid var(--ol);background:var(--card);
+  color:var(--fg);display:flex;align-items:center;justify-content:center;cursor:pointer;
+  box-shadow:0 3px 0 var(--ol);position:relative;padding:0}
+.ib:active{transform:translateY(2px);box-shadow:0 1px 0 var(--ol)}
+.ib svg{stroke:var(--fg)}
+.fresh{font-size:11px;color:var(--dim);white-space:nowrap}
+.dot{position:absolute;top:-2px;right:-2px;width:14px;height:14px;border-radius:50%;
+  background:var(--bad);border:2.5px solid var(--card)}
 
-/* ---- status ---- */
-.status{display:flex;gap:12px;align-items:flex-start}
-.status{border-left:4px solid var(--st,var(--dim))}
-.ico{width:30px;height:30px;border-radius:9px;flex:none;display:flex;align-items:center;
-  justify-content:center;background:color-mix(in srgb,var(--st,var(--dim)) 14%,transparent)}
+/* ---- the pals: one per UPS, the switcher ---- */
+[hidden]{display:none!important}   /* a display: rule below must never undo hidden: an empty switcher bar showed on one-UPS boards */
+#pals{display:flex;gap:6px;background:var(--card);border:2.5px solid var(--ol);border-radius:30px;
+  padding:6px;box-shadow:var(--sh);margin-bottom:12px}
+.pal{flex:1 1 0;min-width:0;border:0;background:transparent;border-radius:24px;padding:8px 4px 6px;
+  display:flex;flex-direction:column;align-items:center;gap:2px;cursor:pointer;color:var(--fg);
+  font:inherit;position:relative}
+.pal[aria-pressed=true]{background:var(--pf);box-shadow:inset 0 0 0 2.5px var(--ol)}
+.pal:disabled{cursor:default;opacity:.55}
+.pal b{font-size:12px;font-weight:750;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pal small{font-size:10.5px;font-weight:700;color:var(--dim);white-space:nowrap}
+.pal.alert small{background:var(--fg);color:var(--bg);padding:0 7px;border-radius:99px}
+.pal svg{width:34px;height:44px}
+.bang{position:absolute;top:2px;left:calc(50% + 10px);width:20px;height:20px;border-radius:50%;
+  background:var(--bad);color:#fff;font:800 13px/20px var(--round);font-style:normal;text-align:center;
+  border:2px solid var(--card)}
+.pal.alert svg{animation:wob 1.6s ease-in-out infinite}
+@keyframes wob{0%,100%{transform:rotate(0)}25%{transform:rotate(-6deg)}75%{transform:rotate(6deg)}}
 
-.codes{margin-top:8px}
-.flag{display:inline-block;margin-right:5px;padding:2px 7px;border-radius:99px;font-size:10.5px;
-  font-weight:600;background:var(--line);color:var(--dim);letter-spacing:.3px}
+.crumb{font-size:12.5px;font-weight:700;color:var(--dim);margin:0 4px 10px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crumb b{color:var(--fg)}
 
-/* ---- hero + gauge ---- */
-.k{font-size:10px;letter-spacing:.7px;text-transform:uppercase;color:var(--dim)}
-.heroline{display:flex;align-items:baseline;gap:9px;margin-top:2px}
-.heroline b{font-size:42px;line-height:1;font-weight:600;letter-spacing:-1.6px;
-  font-variant-numeric:tabular-nums}
-.heroline span{color:var(--dim);font-size:13px}
-.gauge{height:8px;border-radius:99px;background:var(--line);margin-top:11px;overflow:hidden}
-.gauge i{display:block;height:100%;width:0;border-radius:99px;background:var(--st,var(--dim));
-  transition:width .6s ease,background .6s ease}
+/* ---- cards ---- */
+.card{background:var(--card);border:2.5px solid var(--ol);border-radius:var(--r);
+  padding:14px 16px;margin-bottom:12px;box-shadow:var(--sh)}
+.sec[hidden]{display:none}
 
-/* ---- stats ---- */
+/* The big pal and what it is saying. */
+.bubble{border-radius:var(--r);border:2.5px solid var(--ol);padding:12px 16px;margin-bottom:12px;
+  background:var(--pf,var(--card));box-shadow:var(--sh);position:relative}
+.bubble::after{content:"";position:absolute;left:46px;bottom:-12px;width:18px;height:18px;
+  background:var(--pf,var(--card));border-right:2.5px solid var(--ol);border-bottom:2.5px solid var(--ol);
+  transform:rotate(45deg)}
+.bubble .kick{font-size:13px;font-weight:700}
+.bubble h2{font-size:21px;line-height:1.2;text-wrap:balance}
+.bubble p{margin:4px 0 0;font-size:13.5px}
+.codes{margin-top:6px;display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+.flag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:10.5px;font-weight:700;
+  background:var(--card);border:1.5px solid var(--ol);letter-spacing:.3px}
+.flag.lbl{border:0;background:none;color:var(--dim)}
+.herobox{display:flex;align-items:center;gap:12px;margin:18px 0 12px}
+.herobox svg{flex:1 1 auto;min-width:0;max-width:240px;height:auto}
+.heroline{display:flex;flex-direction:column}
+.heroline b{font-size:44px;line-height:1;font-weight:850;letter-spacing:-1.5px;font-variant-numeric:tabular-nums}
+.heroline b small{font-size:20px;letter-spacing:0;font-weight:800}
+.heroline span{color:var(--dim);font-size:12.5px;font-weight:600;max-width:12em}
+
+/* ---- readings ---- */
+.items{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px}
+.stat{background:var(--soft);border:2px solid var(--line);border-radius:16px;padding:8px 12px;min-width:0}
+.sk{display:block;font-size:10px;letter-spacing:.5px;text-transform:uppercase;color:var(--dim);font-weight:700}
+.sv{display:block;font-size:20px;font-weight:800;font-variant-numeric:tabular-nums}
+.sv small{font-size:11px;font-weight:600;color:var(--dim)}
+.sv em{font-style:normal;font-size:11px;font-weight:700}
+#tiles{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+#tiles .stat{background:var(--card);border:2.5px solid var(--ol);box-shadow:0 3px 0 var(--ol)}
 .group+.group{margin-top:14px}
 .grp{margin-bottom:6px}
-
-.items{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px}
-.stat{background:var(--bg);border-radius:11px;padding:9px 11px}
-.sk{display:block;font-size:9.5px;letter-spacing:.6px;text-transform:uppercase;color:var(--dim)}
-.sv{display:block;font-size:19px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:1px}
-.sv small{font-size:11px;font-weight:500;color:var(--dim)}
-.sv em{font-style:normal;font-size:11px;font-weight:600}
-
-/* ---- chart ---- */
-svg.chart{width:100%;height:78px;display:block;margin-top:8px;overflow:visible}
-.legend{font-size:11.5px;color:var(--dim);margin-top:5px}
+svg.chart{width:100%;height:110px;display:block;margin-top:8px;overflow:visible}
+.legend{font-size:12px;color:var(--dim);margin-top:6px}
 
 /* ---- controls ---- */
-.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-top:6px;max-width:320px}
-.seg button{flex:1;border:0;background:transparent;color:var(--dim);font:inherit;font-size:12px;
-  padding:7px 0;cursor:pointer}
-.seg button[aria-pressed=true]{background:var(--accent);color:#fff;font-weight:600}
-button.btn{border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:8px;
-  padding:8px 14px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;margin:8px 6px 0 0}
-/* Skin A drops the button fill -- but NOT on the primary or danger buttons,
- * whose text colour is chosen against that fill. Without the :not() they came
- * out white-on-white. */
-
-button.btn.pri{background:var(--fg);color:var(--bg);border-color:var(--fg)}
-/* Password strength: a bar and a word under a new-password box. */
+button.btn,a.btn{border:2.5px solid var(--ol);background:var(--card);color:var(--fg);border-radius:99px;
+  padding:10px 18px;min-height:44px;font:inherit;font-size:14px;font-weight:750;cursor:pointer;
+  margin:8px 6px 0 0;box-shadow:0 3px 0 var(--ol)}
+a.btn{display:inline-block;text-decoration:none;box-sizing:border-box;line-height:20px}
+button.btn:active{transform:translateY(2px);box-shadow:0 1px 0 var(--ol)}
+button.btn.pri{background:var(--mint)}
+button.btn.warm{background:var(--sun)}
+button.btn.danger{background:var(--bad);color:#fff}
+button.btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
+button.link{border:0;background:none;color:var(--dim);font:inherit;font-size:12px;
+  text-decoration:underline;cursor:pointer;padding:0}
+.seg{display:flex;gap:4px;background:var(--soft);border:2px solid var(--line);border-radius:99px;
+  padding:4px;margin-top:8px;max-width:340px}
+.seg button{flex:1;border:0;background:transparent;color:var(--dim);font:inherit;font-size:13px;
+  font-weight:700;padding:8px 0;min-height:40px;border-radius:99px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--fg);color:var(--bg)}
+.row{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}
+label{display:block;font-size:12.5px;color:var(--dim);font-weight:600;margin:10px 0 4px}
+input,select{width:100%;padding:10px 12px;border:2px solid var(--line);border-radius:14px;
+  background:var(--soft);color:var(--fg);font:inherit;font-size:15px}
+input:focus,select:focus{outline:none;border-color:var(--accent)}
+input[type=number]{width:100px}
+hr{border:0;border-top:2px dashed var(--line);margin:16px 0}
+.danger-card{border-color:var(--bad);box-shadow:0 4px 0 var(--bad)}
 .pw-meter{display:flex;align-items:center;gap:8px;margin:4px 0 2px;font-size:12px;color:var(--dim)}
-.pw-meter i{flex:1;height:4px;border-radius:2px;background:var(--line);position:relative;overflow:hidden}
+.pw-meter i{flex:1;height:6px;border-radius:3px;background:var(--line);position:relative;overflow:hidden}
 .pw-meter i::after{content:"";position:absolute;inset:0;width:var(--w,0%);background:var(--c,var(--line));transition:width .2s}
 .pw-meter span{min-width:5.5em;text-align:right}
-button.btn.danger{background:var(--bad);color:#fff;border-color:var(--bad)}
-button.btn:disabled{opacity:.45;cursor:not-allowed}
-button.link{border:0;background:none;color:var(--dim);font:inherit;font-size:11.5px;
-  text-decoration:underline;cursor:pointer;padding:0}
-.note{color:var(--dim);font-size:12.5px;margin:6px 0 0}
-.row{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}
-label{display:block;font-size:12px;color:var(--dim);margin:10px 0 4px}
-input,select{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;
-  background:var(--bg);color:var(--fg);font:inherit;font-size:14px}
-input[type=number]{width:96px}
-hr{border:0;border-top:1px solid var(--line);margin:14px 0}
-.danger-card{border-color:color-mix(in srgb,var(--bad) 35%,var(--line))}
-summary{cursor:pointer;list-style:none;display:flex;align-items:baseline;gap:10px}
-summary::-webkit-details-marker{display:none}
-summary::after{content:"change";margin-left:auto;font-size:11.5px;color:var(--dim);text-decoration:underline}
-details[open] summary::after{content:"close"}
-#wifi-sum,#nut-sum{font-size:13.5px}
+label.chk{display:flex;align-items:center;gap:8px;margin:8px 0;color:var(--fg)}
+label.chk input{width:auto}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 
-/* Wi-Fi has two volumes. With no network it is the only thing on the page
- * that matters, so it moves to the top, opens, and cannot be closed. Once
- * joined, whoever is reading this page is already on that network, so it
- * shrinks to one dim line at the bottom. */
+summary{cursor:pointer;list-style:none;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"change";margin-left:auto;font-size:12px;color:var(--dim);text-decoration:underline}
+details[open] summary::after{content:"close"}
+#wifi-sum,#vars-sum{font-size:13.5px}
+.ipbox{margin:12px 0 4px} .ipbox summary{color:var(--dim);font-size:13px}
+.ipbox summary::after{content:none}
+.dbg{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:8px 0 0;font-size:12.5px}
+.dbg dt{color:var(--dim)} .dbg dd{margin:0;font-variant-numeric:tabular-nums;word-break:break-all}
+#dbg-card summary::after{content:"show"} #dbg-card[open] summary::after{content:"hide"}
+.copyable{cursor:pointer}
+.copyable:active{opacity:.6}
+#nut-fields .sv,#vars-list .sv{font-size:15px;line-height:1.35;overflow-wrap:anywhere}
+#nut-fields{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+#vars-list{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+#vars-list .sk{text-transform:none;letter-spacing:0;font-size:11px}
+
+/* ---- the menu: a bottom sheet ---- */
+#scrim{position:fixed;inset:0;background:rgba(20,16,40,.45);z-index:20}
+#menu{position:fixed;left:0;right:0;bottom:0;z-index:21;max-width:640px;margin:0 auto;
+  background:var(--card);border:2.5px solid var(--ol);border-bottom:0;border-radius:28px 28px 0 0;
+  padding:12px 18px calc(22px + env(safe-area-inset-bottom,0px));max-height:88vh;overflow:auto}
+#menu .grab{width:44px;height:5px;border-radius:3px;background:var(--line);margin:0 auto 6px}
+#menu .ib{position:absolute;top:10px;right:12px}
+#menu .k{margin:14px 0 8px}
+.mg{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.mg button{border:2.5px solid var(--ol);background:var(--card);color:var(--fg);border-radius:99px;
+  min-height:48px;font:inherit;font-size:15px;font-weight:750;cursor:pointer;position:relative}
+.mg button[aria-current=true]{background:var(--fg);color:var(--bg)}
+.mg .dot{top:-4px;right:6px}
+
+/* ---- the firmware card: loud when it has something to say ---- */
+#fw-nudge{display:flex;width:100%;align-items:center;gap:10px;text-align:left;border:2.5px solid var(--ol);
+  background:var(--sun);color:var(--fg);border-radius:99px;padding:10px 16px;min-height:44px;
+  font:inherit;font-size:14px;font-weight:750;cursor:pointer;margin-bottom:12px;box-shadow:0 3px 0 var(--ol)}
+#fw-nudge[hidden]{display:none}
+#fw-nudge span{flex:1}
+#fw .hero-card{border-radius:var(--r);padding:16px 18px;margin-bottom:12px;
+  box-shadow:var(--sh);border:2.5px solid var(--ol)}
+#fw .hero-card.loud{background:var(--fwbg);color:#fff}
+#fw .hero-card.loud .k{color:rgba(255,255,255,.75)}
+#fw .hero-card.loud .note{color:rgba(255,255,255,.9)}
+#fw .hero-card.loud b,#fw .hero-card.loud h2{color:#fff}
+#fw h2{font-size:17px;margin:0 0 2px}
+#fw .row2{display:flex;gap:14px;align-items:flex-start}
+#fw .ico2{width:36px;height:36px;border-radius:50%;flex:none;display:flex;
+  align-items:center;justify-content:center;background:rgba(255,255,255,.18)}
+#fw button.act{background:#fff;color:var(--fwbg);border:0;border-radius:99px;min-height:44px;
+  padding:9px 18px;font:inherit;font-size:14px;font-weight:800;cursor:pointer;margin-top:10px}
+#fw button.ghost2{background:transparent;color:#fff;border:2px solid rgba(255,255,255,.6);
+  border-radius:99px;min-height:44px;padding:9px 16px;font:inherit;font-size:14px;font-weight:700;
+  cursor:pointer;margin-top:10px;margin-left:8px}
+#fw .bar{height:10px;border-radius:99px;background:rgba(255,255,255,.28);margin-top:12px;overflow:hidden}
+#fw .bar i{display:block;height:100%;background:#fff;border-radius:99px;transition:width .5s ease}
+#fw .calm,#fleet .calm{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;font-size:13.5px}
+#fw .calm{background:var(--card);border:2.5px solid var(--ol);border-radius:var(--r);
+  padding:14px 16px;margin-bottom:12px;box-shadow:var(--sh)}
+#fleet .calm{color:var(--dim);padding:2px 4px 12px}
+#fw .calm b{font-weight:800}
+#fw .calm button{border:2px solid var(--ol);background:var(--sky);color:var(--fg);border-radius:99px;
+  min-height:40px;padding:6px 14px;font:inherit;font-size:13px;font-weight:750;cursor:pointer}
+#fw .calm label,#fleet label{display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:var(--fg)}
+#fw .calm input,#fleet input{width:auto}
+#fleet details{flex-basis:100%}
+#fleet summary::after{content:none}
+#fw .fwnotes{margin:10px 0 0;padding-left:18px;font-size:13px;line-height:1.45}
+#fw .fwnotes li+li{margin-top:3px}
+#fw .fwlink{display:inline-block;margin-top:8px;font-size:12.5px;font-weight:700;color:inherit}
+#fw .hero-card.loud .fwnotes{color:rgba(255,255,255,.92)}
+#fw .calm .fwnotes{color:var(--dim);flex-basis:100%;margin-top:2px}
+#fw .fwn{flex-basis:100%}
+#report-card h3{margin:0 0 6px;font-size:15px}
+#report-card ul{margin:8px 0 0;padding-left:18px;font-size:13px;line-height:1.5;color:var(--dim)}
+#report-card .go{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:8px}
+#report-card .res{font-size:13px}
+
+/* ---- Wi-Fi setup ----
+ * With no network it is the only thing on the page that matters: it moves
+ * under the header, opens, and cannot be closed. Once joined it lives in the
+ * Network section like everything else. */
 #setup-banner{display:none}
 body.setup #setup-banner{display:block}
-/* Nothing else competes during setup. The update card in particular: it is
- * red, and the board cannot reach GitHub from its own access point anyway. */
-body.setup #fw{display:none}
-body.setup #wifi-card{border:2px solid var(--accent);border-radius:var(--radius);
-  padding:18px 18px 20px;margin-bottom:18px;background:var(--card);
-  box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 14%,transparent)}
+body.setup .wrap>:not(.hdr):not(#wifi-card),body.setup #menu-btn{display:none}
+body.setup #wifi-card{border-color:var(--accent);box-shadow:0 4px 0 var(--accent);padding:18px 18px 20px}
 body.setup #wifi-card summary{display:none}
-body.setup #wifi-card h2{font-size:21px;letter-spacing:-.3px;color:var(--fg)}
+body.setup #wifi-card h2{font-size:22px}
 body.setup #wifi-card .note{font-size:14px}
-body.setup #wifi-card label{font-size:13px;margin-top:14px}
 body.setup #wifi-card input,body.setup #wifi-card select{font-size:16px;padding:12px}
-body.setup #wifi-card button.btn.pri{width:100%;padding:13px;font-size:15px;margin:18px 0 0;
-  background:var(--accent);border-color:var(--accent);color:#fff}
-/* The join result. The address is the one thing on this page a person must
- * carry away, so it is the biggest type on it and selectable in one tap. */
+body.setup #wifi-card button.btn.pri{width:100%;font-size:16px;margin:18px 0 0}
 #join:empty{display:none}
-#join{margin-top:14px;padding:14px;border-radius:10px;background:var(--bg);font-size:14px}
-#join.ok{background:color-mix(in srgb,var(--ok) 12%,var(--bg))}
-#join.bad{background:color-mix(in srgb,var(--bad) 12%,var(--bg))}
-#join .addr{display:block;font-size:24px;font-weight:700;letter-spacing:-.4px;margin:6px 0 2px;
+#join{margin-top:14px;padding:14px;border-radius:16px;background:var(--soft);font-size:14px}
+#join.ok{background:var(--mint)}
+#join.bad{background:var(--coral)}
+#join .addr{display:block;font-size:24px;font-weight:800;margin:6px 0 2px;
   user-select:all;-webkit-user-select:all;overflow-wrap:anywhere;color:var(--fg);text-decoration:none}
 #join p{margin:8px 0 0}
 #join button.btn.pri{width:100%}
-#wifi-card.quiet:not([open]){background:transparent;border:0;box-shadow:none;padding:4px 2px}
-#wifi-card.quiet:not([open]) summary{font-size:12px;color:var(--dim)}
-#wifi-card.quiet:not([open]) #wifi-sum{font-size:12px}
 
-/* The firmware hero. Loud on purpose when it has something to say, and a
- * single quiet line when it does not -- an update nobody notices may as well
- * not exist, and a permanent banner is one people stop seeing. */
-#fw .hero-card{border-radius:var(--radius);padding:16px 18px;margin-bottom:var(--gap);
-  box-shadow:var(--shadow);border:1px solid transparent}
-#fw .hero-card.loud{background:var(--fwbg);border-color:var(--fwbd);color:#fff}
-#fw .hero-card.loud .k{color:rgba(255,255,255,.72)}
-#fw .hero-card.loud .note{color:rgba(255,255,255,.88)}
-#fw .hero-card.loud b{color:#fff}
-/* The loud card paints its own background, so everything on it is white --
-   including the heading. Skin A colours every h2 with --st, the UPS STATUS
-   colour, which is green while the UPS is on mains: without this the title of
-   a red "update available" card rendered green on red, which reads as a
-   broken page rather than an alert. */
-#fw .hero-card.loud h2{color:#fff}
-#fw h2{font-size:17px;margin:0 0 2px}
-#fw .row2{display:flex;gap:14px;align-items:flex-start}
-#fw .ico2{width:34px;height:34px;border-radius:10px;flex:none;display:flex;
-  align-items:center;justify-content:center;background:rgba(255,255,255,.16)}
-#fw button.act{background:#fff;color:var(--fwbg);border:0;border-radius:8px;
-  padding:9px 16px;font:inherit;font-size:13px;font-weight:700;cursor:pointer;margin-top:10px}
-#fw button.ghost2{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.45);
-  border-radius:8px;padding:9px 14px;font:inherit;font-size:13px;font-weight:600;
-  cursor:pointer;margin-top:10px;margin-left:8px}
-#fw .bar{height:8px;border-radius:99px;background:rgba(255,255,255,.28);margin-top:12px;overflow:hidden}
-#fw .bar i{display:block;height:100%;background:#fff;border-radius:99px;transition:width .5s ease}
-/* Quiet state: one line, no card weight. */
-body.locked main>*:not(.hdr), body.mkauth main>*:not(.hdr){display:none}
-.dbg{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:8px 0 0;font-size:12.5px}
-.dbg dt{color:var(--dim)} .dbg dd{margin:0;font-variant-numeric:tabular-nums;word-break:break-all}
-.ipbox{margin:12px 0 4px} .ipbox summary{cursor:pointer;color:var(--dim);font-size:13px}
-.ipbox summary::after{content:none}
-label.chk{display:flex;align-items:center;gap:8px;margin:8px 0} label.chk input{width:auto}
-#fw .calm{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
-  color:var(--dim);font-size:12.5px;padding:2px 2px 10px}
-#fw .calm b{color:var(--fg);font-weight:600}
-#fw .calm button{border:0;background:none;color:var(--dim);font:inherit;font-size:12.5px;
-  text-decoration:underline;cursor:pointer;padding:0}
-#fw .calm label{display:flex;align-items:center;gap:6px;margin:0;cursor:pointer}
-#fw .calm input{width:auto}
-/* Fleet reporting: the same quiet one-line style as the firmware line. */
-#fleet .calm{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
-  color:var(--dim);font-size:12.5px;padding:0 2px 10px}
-#fleet label{display:flex;align-items:center;gap:6px;margin:0;cursor:pointer}
-#fleet input{width:auto}
-#fleet details{flex-basis:100%}
-#fleet summary{cursor:pointer}
-#fleet summary::after{content:none}
-/* Send my UPS info: a card of its own, because it is how an unsupported UPS
- * gets supported, and a link in the fleet line was too easy to miss. */
-#report-card h3{margin:0 0 6px;font-size:15px}
-#report-card ul{margin:8px 0 0;padding-left:18px;font-size:13px;line-height:1.5;color:var(--dim)}
-#report-card .go{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px}
-#report-card button.btn.pri{padding:11px 18px;font-size:14px;font-weight:600}
-#report-card .res{font-size:13px}
-#dbg-card summary::after{content:"show"} #dbg-card[open] summary::after{content:"hide"}
-/* What changed in the offered release: a few bullets and the way to the rest. */
-#fw .fwnotes{margin:10px 0 0;padding-left:18px;font-size:13px;line-height:1.45}
-#fw .fwnotes li+li{margin-top:3px}
-#fw .fwlink{display:inline-block;margin-top:8px;font-size:12.5px;font-weight:600;color:inherit}
-#fw .hero-card.loud .fwnotes{color:rgba(255,255,255,.92)}
-#fw .calm .fwnotes{color:var(--dim);flex-basis:100%;margin-top:2px}
-#fw .calm .fwlink{margin-top:0;color:var(--dim)}
-#fw .fwn{flex-basis:100%}
-code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;
-  background:var(--line);padding:1px 5px;border-radius:4px}
-.copyable{cursor:pointer}
-.copyable:active{opacity:.6}
-
-/* Addresses and hostnames are longer than a reading and must not clip, so
- * these tiles get their own smaller type and are allowed to wrap. */
-#nut-fields .sv{font-size:14.5px;line-height:1.35;overflow-wrap:anywhere}
-#nut-fields{grid-template-columns:repeat(auto-fit,minmax(124px,1fr))}
-#vars-list{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
-#vars-list .sk{text-transform:none;letter-spacing:0;font-size:11px}
-#vars-list .sv{font-size:14.5px;line-height:1.35;overflow-wrap:anywhere}
-#vars-sum{font-size:13.5px}
+/* Logged out, or no login yet: only the header and the box that fixes it. */
+body.locked .wrap>:not(.hdr),body.mkauth .wrap>:not(.hdr):not(#mkauth),
+body.locked #menu-btn,body.mkauth #menu-btn{display:none}
+#mkauth{max-width:640px;margin:0 auto}
+#login{position:fixed;left:50%;top:12%;transform:translateX(-50%);z-index:30;
+  width:calc(100% - 32px);max-width:380px;box-shadow:0 8px 0 var(--ol)}
+#login .row{display:flex;gap:8px;margin-top:10px}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(14px);
-  background:var(--fg);color:var(--bg);padding:9px 16px;border-radius:99px;font-size:13px;
-  font-weight:600;opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;z-index:9}
+  background:var(--fg);color:var(--bg);padding:10px 18px;border-radius:99px;font-size:13.5px;
+  font-weight:700;opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;z-index:40}
 #toast.show{opacity:1;transform:translateX(-50%)}
-/* The login box: every visit needs it, once a login exists. */
-#login{position:fixed;left:50%;top:14%;transform:translateX(-50%);z-index:10;
-  width:calc(100% - 32px);max-width:360px;box-shadow:0 12px 40px rgba(0,0,0,.35)}
-#login .row{display:flex;gap:8px;margin-top:14px}
-.opt{margin:14px 0 0;padding:10px 12px;border:1px dashed var(--line);border-radius:8px}
-.opt summary{cursor:pointer;font-size:13px}
-@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+/* ---- outage log ---- */
+.ol-row{display:flex;gap:10px;justify-content:space-between;align-items:baseline;padding:8px 0;
+  border-top:1px solid var(--line);cursor:pointer;font-size:13.5px}
+.ol-row:first-child{border-top:0}
+.ol-row .r{color:var(--dim);font-size:12px;text-align:right}
+.ol-row[aria-expanded=true]{font-weight:600}
+.ol-live{color:var(--warn);font-weight:600}
 </style>
 </head>
 <body>
-<main>
-  <div class="hdr">
-    <div><h1>UPS to ESP32 Module</h1><div class="sub" id="sub">connecting…</div></div>
-    <div class="hdr-r">
-      <span class="fresh" id="fresh"></span>
-    </div>
-  </div>
+<div class="wrap">
+  <header class="hdr">
+    <button class="ib" id="menu-btn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="menu">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      <i class="dot" id="fw-dot" hidden></i>
+    </button>
+    <div class="t"><h1 id="ttl">My UPS pal</h1><div class="sub" id="sub">connecting…</div></div>
+    <span class="fresh" id="fresh"></span>
+  </header>
 
-  <section id="fw"></section>
-  <section id="fleet"></section>
+  <nav id="pals" aria-label="Choose a UPS" hidden></nav>
+  <button type="button" id="fw-nudge" hidden></button>
+  <p class="crumb" id="crumb"></p>
 
-  <details class="card" id="nut-card">
-    <summary><span class="k">NUT</span><span id="nut-sum"> </span></summary>
-    <p class="note" style="margin-top:10px">Point Home Assistant, a NAS or <code>upsmon</code>
-      at these. Tap a value to copy it.</p>
-    <div class="items" id="nut-fields"></div>
-    <p class="note" id="nut-example"></p>
-  </details>
-
-  <div class="card status" id="statuscard">
-    <div class="ico" id="ico"></div>
-    <div style="min-width:0">
+  <section class="sec" id="s-overview">
+    <div class="bubble" id="statuscard">
+      <div class="kick" id="kick"></div>
       <h2 id="headline">Looking for the UPS…</h2>
-      <p class="sub" id="detail"></p>
+      <p id="detail"></p>
       <div class="codes" id="codes"></div>
     </div>
-  </div>
-
-  <div class="card">
-    <div class="k" id="herok">Battery</div>
-    <div class="heroline"><b id="hero">--</b><span id="heronote"></span></div>
-    <div class="gauge"><i id="gfill"></i></div>
-  </div>
-
-  <div class="card" id="stats"></div>
-
-  <details class="card" id="vars-card" hidden>
-    <summary><span class="k">More from this UPS</span><span id="vars-sum"> </span></summary>
-    <p class="note" style="margin-top:10px">Everything else this UPS reports, read with the
-      same tables NUT itself uses for this make. Home Assistant and other NUT clients see
-      all of these too.</p>
-    <div class="items" id="vars-list"></div>
-  </details>
-
-  <div class="card" id="report-card" hidden></div>
-
-  <div class="card" id="chart-card" hidden>
-    <div class="k">Last few minutes</div>
-    <svg class="chart" id="chart" viewBox="0 0 300 78" preserveAspectRatio="none"></svg>
-    <div class="legend" id="legend"></div>
-  </div>
-
-  <div class="card" id="controls-card" hidden>
-    <div class="k">UPS controls</div>
-    <div id="controls"></div>
-    <p class="note" id="caps-note"></p>
-  </div>
-
-  <div class="card danger-card" id="danger-card" hidden>
-    <div class="k" style="color:var(--bad)">Danger zone</div>
-    <div id="danger"></div>
-  </div>
-
-  <div class="card">
-    <div class="k">Maintenance</div>
-    <p class="note">If the UPS stops responding, power-cycling its USB interface usually
-      recovers it without unplugging anything.</p>
-    <button class="btn" id="reset">Power-cycle UPS link</button>
-  </div>
-
-  <details class="card" id="addr-card" hidden>
-    <summary><span class="k">Address</span><span id="addr-sum"> </span></summary>
-    <p class="note" id="addr-warn" hidden></p>
-    <p class="note">Automatic (DHCP) lets your router choose. A fixed address never changes,
-      which is what a NAS or Home Assistant pointed at this board's IP needs. If the router does
-      not answer from the fixed address, the board goes back to automatic until it restarts, so a
-      typo cannot lose it.</p>
-    <label class="chk"><input type="radio" name="am" id="a-dhcp"> automatic (DHCP)</label>
-    <label class="chk"><input type="radio" name="am" id="a-static"> fixed address</label>
-      <div class="ipf" id="a-fields">
-        <label for="a-ip">Address</label><input id="a-ip" inputmode="decimal" placeholder="e.g. 192.168.x.50">
-        <label for="a-mask">Subnet mask</label><input id="a-mask" inputmode="decimal" value="255.255.255.0">
-        <label for="a-gw">Gateway (your router)</label><input id="a-gw" inputmode="decimal" placeholder="e.g. 192.168.x.1">
-        <label for="a-dns">DNS server <span class="note">(blank: the gateway)</span></label><input id="a-dns" inputmode="decimal">
-      </div>
-    <button class="btn pri" id="a-save">Save and restart</button>
-  </details>
-
-  <details class="card" id="dbg-card" hidden>
-    <summary><span class="k">Debug</span><span id="dbg-sum"> </span></summary>
-    <p class="note">Shown on the project's test boards, or on any board with <code>?debug</code>
-      after its address. <button class="link" id="dbg-copy" type="button">copy all as JSON</button></p>
-    <dl class="dbg" id="dbg"></dl>
-  </details>
-
-  <i id="wifi-home" hidden></i>
-  <details class="card" id="wifi-card">
-    <summary><span class="k">Wi-Fi</span><span id="wifi-sum"> </span></summary>
-    <div id="setup-banner">
-      <h2>Connect this board to your Wi-Fi</h2>
-      <p class="note" id="setup-intro">It has no network yet. Choose yours and this page will
-        show you the board's address on it. Until then you are connected to
-        <b id="apname">its own access point</b>.</p>
+    <div class="herobox">
+      <svg id="bigpal" viewBox="0 0 222 110" role="img" aria-label="Battery"></svg>
+      <div class="heroline"><span class="k" id="herok">Battery</span><b id="hero">--</b><span id="heronote"></span></div>
     </div>
-    <div id="join"></div>
-    <div id="wifi-form">
-    <label for="nets">Network <button class="link" id="rescan" type="button">rescan</button></label>
-    <select id="nets"><option value="">tap rescan to list networks…</option></select>
-    <label for="ssid">…or type it (hidden networks)</label>
-    <input id="ssid" autocomplete="off" placeholder="SSID">
-    <label for="pass">Password</label>
-    <input id="pass" type="password" autocomplete="off">
-    <details class="ipbox">
-      <summary>Fixed address (advanced)</summary>
-      <p class="note">Leave this alone unless you need the board at an address that never
-        changes -- for a NAS or Home Assistant pointed at its IP. A reservation in your router
-        does the same job. The board checks your router answers from this address before saving it.</p>
-      <label class="chk"><input type="checkbox" id="w-static"> use a fixed address</label>
-      <div class="ipf" id="w-fields">
-        <label for="w-ip">Address</label><input id="w-ip" inputmode="decimal" placeholder="e.g. 192.168.x.50">
-        <label for="w-mask">Subnet mask</label><input id="w-mask" inputmode="decimal" value="255.255.255.0">
-        <label for="w-gw">Gateway (your router)</label><input id="w-gw" inputmode="decimal" placeholder="e.g. 192.168.x.1">
-        <label for="w-dns">DNS server <span class="note">(blank: the gateway)</span></label><input id="w-dns" inputmode="decimal">
+    <div class="items" id="tiles"></div>
+  </section>
+
+  <section class="sec" id="s-power" hidden>
+    <div class="card" id="stats"></div>
+    <details class="card" id="vars-card" hidden>
+      <summary><span class="k">More from this UPS</span><span id="vars-sum"> </span></summary>
+      <p class="note" style="margin-top:10px">Everything else this UPS reports, read with the
+        same tables NUT itself uses for this make. Home Assistant and other NUT clients see
+        all of these too.</p>
+      <div class="items" id="vars-list"></div>
+    </details>
+    <div class="card" id="report-card" hidden></div>
+  </section>
+
+  <section class="sec" id="s-history" hidden>
+    <div class="card" id="chart-card">
+      <div class="k" id="chart-k">Since you opened this page</div>
+      <!-- Shown only by firmware with long history (Rev B), which adds s.history. -->
+      <div class="seg" id="hist-seg" hidden>
+        <button data-span="0" aria-pressed="true">live</button><button data-span="3600">1 h</button><button
+          data-span="86400">24 h</button><button data-span="604800">7 d</button><button data-span="2592000">30 d</button>
+      </div>
+      <svg class="chart" id="chart" viewBox="0 0 300 78" preserveAspectRatio="none"></svg>
+      <div class="legend" id="legend">Collecting readings, one every 3 seconds…</div>
+      <p class="note" id="chart-note">The board keeps no history of its own, so this starts fresh each time
+        the page opens. Home Assistant keeps the long-term record.</p>
+    </div>
+
+    <!-- Shown only by firmware with the outage log (Rev B), which adds s.outagelog. -->
+    <div class="card" id="ol-card" hidden>
+      <div class="k">Power outages</div>
+      <p class="note" id="ol-sum"></p>
+      <div id="ol-list"></div>
+      <div id="ol-detail" hidden>
+        <svg class="chart" id="ol-chart" viewBox="0 0 300 78" preserveAspectRatio="none"></svg>
+        <div class="legend" id="ol-legend"></div>
+      </div>
+      <p class="note"><button class="link" id="ol-more" type="button" hidden>show all</button>
+        <button class="link" id="ol-clear" type="button">clear the log</button></p>
+    </div>
+  </section>
+
+  <section class="sec" id="s-controls" hidden>
+    <div class="card" id="controls-card" hidden>
+      <div class="k">UPS controls</div>
+      <div id="controls"></div>
+      <p class="note" id="caps-note"></p>
+    </div>
+    <div class="card">
+      <div class="k">Maintenance</div>
+      <p class="note" id="reset-note">If the UPS stops responding, power-cycling its USB interface usually
+        recovers it without unplugging anything.</p>
+      <button class="btn warm" id="reset">Power-cycle UPS link</button>
+    </div>
+    <div class="card danger-card" id="danger-card" hidden>
+      <div class="k" style="color:var(--bad)">Danger zone</div>
+      <div id="danger"></div>
+    </div>
+  </section>
+
+  <section class="sec" id="s-connect" hidden>
+    <div class="card" id="nut-card">
+      <div class="k">NUT server</div>
+      <p class="note" id="nut-sum"></p>
+      <p class="note">Point Home Assistant, a NAS or <code>upsmon</code> at these.
+        Tap a value to copy it.</p>
+      <div class="items" id="nut-fields" style="margin-top:10px"></div>
+      <p class="note" id="nut-example"></p>
+    </div>
+  </section>
+
+  <section class="sec" id="s-network" hidden>
+    <i id="wifi-home" hidden></i>
+    <details class="card" id="wifi-card">
+      <summary><span class="k">Wi-Fi</span><span id="wifi-sum"> </span></summary>
+      <div id="setup-banner">
+        <h2>Connect this board to your Wi-Fi</h2>
+        <p class="note" id="setup-intro">It has no network yet. Choose yours and this page will
+          show you the board's address on it. Until then you are connected to
+          <b id="apname">its own access point</b>.</p>
+      </div>
+      <div id="join"></div>
+      <div id="wifi-form">
+      <label for="nets">Network <button class="link" id="rescan" type="button">rescan</button></label>
+      <select id="nets"><option value="">tap rescan to list networks…</option></select>
+      <label for="ssid">…or type it (hidden networks)</label>
+      <input id="ssid" autocomplete="off" placeholder="SSID">
+      <label for="pass">Password</label>
+      <input id="pass" type="password" autocomplete="off">
+      <details class="ipbox">
+        <summary>Fixed address (advanced)</summary>
+        <p class="note">Leave this alone unless you need the board at an address that never
+          changes -- for a NAS or Home Assistant pointed at its IP. A reservation in your router
+          does the same job. The board checks your router answers from this address before saving it.</p>
+        <label class="chk"><input type="checkbox" id="w-static"> use a fixed address</label>
+        <div class="ipf" id="w-fields">
+          <label for="w-ip">Address</label><input id="w-ip" inputmode="decimal" placeholder="e.g. 192.168.x.50">
+          <label for="w-mask">Subnet mask</label><input id="w-mask" inputmode="decimal" value="255.255.255.0">
+          <label for="w-gw">Gateway (your router)</label><input id="w-gw" inputmode="decimal" placeholder="e.g. 192.168.x.1">
+          <label for="w-dns">DNS server <span class="note">(blank: the gateway)</span></label><input id="w-dns" inputmode="decimal">
+        </div>
+      </details>
+      <div id="setup-login" hidden>
+        <div class="k" style="margin-top:14px">A login for this board</div>
+        <p class="note">You will need it to open this page and to change anything, and a NAS
+          or Home Assistant needs it to send the UPS commands. Watching the UPS over NUT
+          never needs it. Password at least 8 characters.</p>
+        <label for="su-user">Username</label>
+        <input id="su-user" autocomplete="username">
+        <label for="su-pass">Password</label>
+        <input id="su-pass" type="password" autocomplete="new-password">
+        <div class="pw-meter" id="su-meter"><i></i><span></span></div>
+        <label for="su-pass2">Password again</label>
+        <input id="su-pass2" type="password" autocomplete="new-password">
+      </div>
+      <button class="btn pri" id="save">Save and connect</button>
       </div>
     </details>
-    <div id="setup-login" hidden>
-      <div class="k" style="margin-top:14px">A login for this board</div>
-      <p class="note">You will need it to open this page and to change anything, and a NAS
-        or Home Assistant needs it to send the UPS commands. Watching the UPS over NUT
-        never needs it. Password at least 8 characters.</p>
-      <label for="su-user">Username</label>
-      <input id="su-user" autocomplete="username">
-      <label for="su-pass">Password</label>
-      <input id="su-pass" type="password" autocomplete="new-password">
-      <div class="pw-meter" id="su-meter"><i></i><span></span></div>
-      <label for="su-pass2">Password again</label>
-      <input id="su-pass2" type="password" autocomplete="new-password">
-    </div>
-    <button class="btn pri" id="save">Save and connect</button>
-    </div>
-  </details>
 
-  <details class="card" id="auth-card">
-    <summary><span class="k">Login</span><span id="auth-sum"> </span></summary>
-    <p class="note" id="auth-explain"></p>
-    <label for="au-user">Username</label>
-    <input id="au-user" autocomplete="username">
-    <label for="au-pass">Password</label>
-    <input id="au-pass" type="password" autocomplete="new-password">
-    <div class="pw-meter" id="au-meter"><i></i><span></span></div>
-    <label for="au-pass2">Password again</label>
-    <input id="au-pass2" type="password" autocomplete="new-password">
-    <p class="note">1-32 and 8-64 characters, no spaces or quotes.</p>
-    <button class="btn pri" id="au-save">Turn on login</button>
-    <span id="auth-on" hidden>
-      <button class="btn" id="au-logout">Log out</button>
-    </span>
-  </details>
-</main>
+    <details class="card" id="addr-card" hidden>
+      <summary><span class="k">Address</span><span id="addr-sum"> </span></summary>
+      <p class="note" id="addr-warn" hidden></p>
+      <p class="note">Automatic (DHCP) lets your router choose. A fixed address never changes,
+        which is what a NAS or Home Assistant pointed at this board's IP needs. If the router does
+        not answer from the fixed address, the board goes back to automatic until it restarts, so a
+        typo cannot lose it.</p>
+      <label class="chk"><input type="radio" name="am" id="a-dhcp"> automatic (DHCP)</label>
+      <label class="chk"><input type="radio" name="am" id="a-static"> fixed address</label>
+        <div class="ipf" id="a-fields">
+          <label for="a-ip">Address</label><input id="a-ip" inputmode="decimal" placeholder="e.g. 192.168.x.50">
+          <label for="a-mask">Subnet mask</label><input id="a-mask" inputmode="decimal" value="255.255.255.0">
+          <label for="a-gw">Gateway (your router)</label><input id="a-gw" inputmode="decimal" placeholder="e.g. 192.168.x.1">
+          <label for="a-dns">DNS server <span class="note">(blank: the gateway)</span></label><input id="a-dns" inputmode="decimal">
+        </div>
+      <button class="btn pri" id="a-save">Save and restart</button>
+    </details>
+    <!-- Shown only by firmware built with Tailscale, which adds s.tailscale. -->
+    <details class="card" id="ts-card" hidden>
+      <summary><span class="k">Tailscale</span><span id="ts-sum"> </span></summary>
+      <p class="note" style="margin-top:10px">Puts this board on your tailnet, so NUT and this
+        page answer on its tailnet address from anywhere on it. Make an auth key in the Tailscale
+        admin console under Settings, Keys. The board keeps it and never shows it again.</p>
+      <label><input type="checkbox" id="ts-on" style="width:auto"> Tailscale on</label>
+      <label for="ts-key">Auth key <span id="ts-keynote"></span></label>
+      <input id="ts-key" type="password" autocomplete="off" placeholder="tskey-auth-…">
+      <button class="btn pri" id="ts-save">Save</button>
+      <button class="btn" id="ts-forget">Forget key</button>
+    </details>
+    <!-- Shown only by firmware with HTTPS (Rev B), which adds s.tls. -->
+    <details class="card" id="tls-card" hidden>
+      <summary><span class="k">HTTPS</span><span id="tls-sum"> </span></summary>
+      <p class="note" style="margin-top:10px">This page also answers over HTTPS on
+        <a id="tls-link" href="#"></a>. The board makes its own certificate, so a browser warns
+        the first time. To stop the warning, download the board's certificate authority and trust
+        it on your computer or phone. Before you do, check its SHA-256 against this one:</p>
+      <p class="note"><code id="tls-sha" style="word-break:break-all"></code></p>
+      <p class="note" id="tls-until"></p>
+      <a class="btn" id="tls-ca" href="/api/tls/ca" download>Download the certificate authority</a>
+      <label><input type="checkbox" id="tls-req" style="width:auto"> Require HTTPS (port 80 redirects to it)</label>
+      <p class="note" id="tls-reqnote"></p>
+      <p class="note">NUT clients can encrypt too: the board answers STARTTLS on port 3493
+        with the same certificate.</p>
+    </details>
+  </section>
+
+  <section class="sec" id="s-firmware" hidden>
+    <div id="fw"></div>
+    <div id="fleet"></div>
+  </section>
+
+  <section class="sec" id="s-settings" hidden>
+    <details class="card" id="auth-card">
+      <summary><span class="k">Login</span><span id="auth-sum"> </span></summary>
+      <p class="note" id="auth-explain"></p>
+      <label for="au-user">Username</label>
+      <input id="au-user" autocomplete="username">
+      <label for="au-pass">Password</label>
+      <input id="au-pass" type="password" autocomplete="new-password">
+      <div class="pw-meter" id="au-meter"><i></i><span></span></div>
+      <label for="au-pass2">Password again</label>
+      <input id="au-pass2" type="password" autocomplete="new-password">
+      <p class="note">1-32 and 8-64 characters, no spaces or quotes.</p>
+      <button class="btn pri" id="au-save">Turn on login</button>
+      <span id="auth-on" hidden>
+        <button class="btn" id="au-logout">Log out</button>
+      </span>
+    </details>
+    <details class="card" id="dbg-card" hidden>
+      <summary><span class="k">Debug</span><span id="dbg-sum"> </span></summary>
+      <p class="note">Shown on the project's test boards, or on any board with <code>?debug</code>
+        after its address. <button class="link" id="dbg-copy" type="button">copy all as JSON</button></p>
+      <dl class="dbg" id="dbg"></dl>
+    </details>
+    <p class="note" id="set-empty">Board details show here: the login once one is set, and the
+      debug panel on test boards or with <code>?debug</code> after the address.</p>
+  </section>
+</div>
+
+<div id="scrim" hidden></div>
+<div id="menu" role="dialog" aria-modal="true" aria-label="Sections" hidden>
+  <div class="grab"></div>
+  <button class="ib" id="menu-x" type="button" aria-label="Close menu">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+  </button>
+  <div class="k" id="m-ups">This UPS</div>
+  <div class="mg">
+    <button type="button" data-s="overview">Overview</button><button type="button" data-s="power">Power</button>
+    <button type="button" data-s="history">History</button><button type="button" data-s="controls">Controls</button>
+  </div>
+  <div class="k" id="m-board">This board</div>
+  <div class="mg">
+    <button type="button" data-s="connect">Connect</button><button type="button" data-s="network">Network</button>
+    <button type="button" data-s="firmware">Firmware<i class="dot" id="fw-dot2" hidden></i></button><button type="button" data-s="settings">Settings</button>
+  </div>
+</div>
+
+<div class="wrap">
 <div class="card" id="mkauth" hidden>
   <div class="k">Create a login for this board</div>
   <p class="note">This firmware requires one. Until it exists nobody can change anything or
@@ -415,6 +538,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;
   <label for="mk-pass2">Password again</label>
   <input id="mk-pass2" type="password" autocomplete="new-password">
   <div class="row"><button class="btn pri" id="mk-go">Create login</button></div>
+</div>
 </div>
 <div class="card" id="login" hidden>
   <div class="k">Log in</div>
@@ -437,17 +561,6 @@ const CAP_TEST=1, CAP_BEEPER=2, CAP_LOWBATT=4, CAP_SHUTDOWN=8;
 const CODES=[[OL,'OL'],[OB,'OB'],[LB,'LB'],[CHRG,'CHRG'],[DISCHRG,'DISCHRG'],[RB,'RB'],[OVER,'OVER']];
 const PROVISIONING = 1;
 
-const ICONS = {
-  ok:   '<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/>',
-  batt: '<rect x="2" y="7" width="16" height="10" rx="2"/><path d="M22 11v2"/>',
-  warn: '<path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
-  off:  '<path d="M18.4 6.6A9 9 0 1 1 5.6 6.6M12 2v10"/>',
-};
-function icon(name, colour) {
-  return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="${colour}"
-          stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
-}
-
 // Worst news first: a low battery matters more than which source feeds the load.
 function explain(u) {
   const s = u.status;
@@ -455,7 +568,7 @@ function explain(u) {
   if (u.guard===2) return ['bad','warn','USB turned off: the UPS kept crashing this board',
     'After five restarts in a row caused by the UPS, the board stopped using USB so it stays online and can be updated. Nothing is being monitored. Press Try again, or restart the board, to retry.'];
   if (u.guard===1) return ['bad','warn','Not reading this UPS: it kept crashing the board',
-    'After three restarts in a row caused by the UPS, the board still identifies it but no longer reads it, so it stays online and can be updated. Please send its info to the developer below. Press Try again, or restart the board, to retry.'];
+    'After three restarts in a row caused by the UPS, the board still identifies it but no longer reads it, so it stays online and can be updated. Please send its info to the developer under Power. Press Try again, or restart the board, to retry.'];
   if (!u.attached) return ['bad','off','No UPS detected',
     'Check the USB cable to the UPS. The board keeps looking.'];
   if (s & OVER) return ['bad','warn','Overloaded',
@@ -479,6 +592,81 @@ function explain(u) {
     (s & CHRG) ? 'Battery is charging.' : 'Battery is charged and ready.'];
   return ['warn','warn','Connected, waiting for a status report',
     'The UPS has not said whether it is on mains or battery yet.'];
+}
+
+/* ---- the pals ----
+ * A mood from the same status bits explain() reads, so a face never says
+ * something the words do not. Slots in the switcher carry only attached,
+ * status and charge, which is all a mood needs. */
+function mood(u){
+  if(u.guard) return 'alarm';
+  if(!u.attached) return 'sleep';
+  const s=u.status;
+  if(s&(OVER|LB)) return 'alarm';
+  if(s&(OB|DISCHRG|RB)) return 'worried';
+  if(s&OL) return (s&CHRG)?'charging':'happy';
+  return 'meh';
+}
+// Fill colour, the bubble's kicker, and a few words for the switcher.
+const MOOD={happy:['mint','All good'],charging:['sky','Topping up'],worried:['coral','Uh-oh!'],
+            alarm:['coral','Help!'],sleep:['lav','Zzz…'],meh:['lav','Hmm…']};
+function word(u){
+  if(!u.attached) return 'No UPS';
+  const s=u.status;
+  return s&LB?'Battery low':s&OVER?'Overloaded':s&OB?'On battery':s&DISCHRG?'Discharging'
+       :s&RB?'Replace battery':s&CHRG?'Charging':s&OL?'On mains':'Waiting';
+}
+// Faces drawn around (0,0), about 24 units across.
+const FACE={
+  happy:   '<circle cx="-6" cy="-3" r="2" class="e"/><circle cx="6" cy="-3" r="2" class="e"/><path d="M-6 4q6 5 12 0"/>',
+  charging:'<path d="M-9-2q3-4 6 0M3-2q3-4 6 0M-6 4q6 5 12 0"/>',
+  worried: '<circle cx="-6" cy="-2" r="2" class="e"/><circle cx="6" cy="-2" r="2" class="e"/><path d="M-10-6l5-3M10-6l-5-3M-6 8q6-5 12 0"/>',
+  alarm:   '<path d="M-9-6l5 5M-4-6l-5 5M4-6l5 5M9-6l-5 5"/><ellipse cx="0" cy="7" rx="3" ry="3.5"/>',
+  sleep:   '<path d="M-9-2h5M4-2h5M-3 6h6"/>',
+  meh:     '<circle cx="-6" cy="-3" r="2" class="e"/><circle cx="6" cy="-3" r="2" class="e"/><path d="M-5 6h10"/>',
+};
+const pct=c=>c==null?0:Math.max(0,Math.min(100,c))/100;
+const SVGST='<style>.o{fill:none;stroke:var(--face);stroke-linecap:round;stroke-linejoin:round}.e{fill:var(--face);stroke:none}</style>';
+// The switcher's pal: standing up, about 34x44.
+function palSvg(m,charge){
+  const p=pct(charge), h=34*p;
+  return `<svg viewBox="0 0 40 52" aria-hidden="true">${SVGST}
+    <rect x="3" y="6" width="34" height="44" rx="10" style="fill:var(--card)"/>
+    <rect x="7" y="${(10+34-h).toFixed(1)}" width="26" height="${h.toFixed(1)}" rx="6" style="fill:var(--${MOOD[m][0]})"/>
+    <g class="o" stroke-width="2.6"><rect x="15" y="1.5" width="10" height="5" rx="2"/><rect x="3" y="6" width="34" height="44" rx="10"/>
+    <g transform="translate(20 29) scale(.8)" stroke-width="3">${FACE[m]}</g></g></svg>`;
+}
+// The hero: lying down, with hazard stripes when it is worried.
+function bigPal(m,charge){
+  const p=pct(charge), w=178*p, stripe=m==='worried'||m==='alarm';
+  return `<defs><pattern id="stp" width="16" height="16" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="7" height="16" style="fill:var(--face);opacity:.13"/></pattern></defs>${SVGST}
+    <rect x="4" y="5" width="196" height="100" rx="26" style="fill:var(--card)"/>
+    <rect x="13" y="14" width="${w.toFixed(1)}" height="82" rx="16" style="fill:var(--${MOOD[m][0]})"/>
+    ${stripe?`<rect x="13" y="14" width="${w.toFixed(1)}" height="82" rx="16" style="fill:url(#stp)"/>`:''}
+    <g class="o" stroke-width="5"><rect x="4" y="5" width="196" height="100" rx="26"/><rect x="200" y="38" width="16" height="34" rx="6"/>
+    <g transform="translate(102 55) scale(2.4)" stroke-width="2.2">${FACE[m]}</g></g>`;
+}
+let palsBuilt='', nPals=1, palName='';
+const short=x=>x.attached?(x.model||'UPS '+x.n):'Empty';
+function pals(u){
+  const el=$('pals');
+  if(!u.slots){ el.hidden=true; nPals=1; palName=u.model||'This UPS'; return; }
+  nPals=u.slots.filter(x=>x.attached).length||1;
+  const cur=u.slots.find(x=>x.n===UPSI); palName=cur?short(cur):'This UPS';
+  const key=JSON.stringify(u.slots)+UPSI;
+  el.hidden=false;
+  if(key===palsBuilt) return;
+  palsBuilt=key;
+  el.innerHTML=u.slots.map(x=>{
+    const m=mood(x), on=x.n===UPSI, alert=m==='worried'||m==='alarm';
+    const w=word(x)+(x.attached&&x.charge!=null?` · ${Math.round(x.charge)}%`:'');
+    return `<button type="button" class="pal${alert?' alert':''}" data-n="${x.n}" aria-pressed="${on}"`+
+      ` style="--pf:var(--${MOOD[m][0]})" aria-label="${esc(short(x))}, ${esc(w)}, NUT name ${esc(x.name)}"`+
+      `${x.attached||on?'':' disabled'}>${palSvg(m,x.charge)}${alert?'<i class="bang">!</i>':''}`+
+      `<b>${esc(short(x))}</b><small>${esc(w)}</small></button>`;
+  }).join('');
+  el.querySelectorAll('button').forEach(b=>b.onclick=()=>pickUps(+b.dataset.n));
 }
 
 /* What tested models really do with a deep test -- measured, see
@@ -510,11 +698,8 @@ function watchDeep(u){
 }
 const TEST_WORDS={0:'no test recorded',1:'passed',2:'passed, with a warning',3:'failed',
                   4:'aborted',5:'running now…',6:'never run'};
-const BEEPER_WORDS={0:'unknown',1:'switched off',2:'on',3:'muted for now'};
 const num=(v,u,d=0)=>v===null||v===undefined?null:v.toFixed(d)+u;
 
-// Grouped by circuit rather than one flat grid. Absent readings are dropped,
-// not shown as a permanent dash.
 // Many UPSes recompute runtime only on battery: on mains the figure can sit
 // unchanged for days. After 20 minutes on mains without it moving, say it is
 // the UPS's last report rather than let it pass for a live estimate.
@@ -524,11 +709,14 @@ function runtimeStale(u){
   if(!u||u.runtime_age_s==null||u.runtime_age_s<1200) return false;
   return !(u.status & (OB|DISCHRG));
 }
+const rt=v=>v>=3600?`${Math.floor(v/3600)} h ${Math.round(v%3600/60)} m`:`${Math.round(v/60)} min`;
+// Grouped by circuit rather than one flat grid. Absent readings are dropped,
+// not shown as a permanent dash.
 const GROUPS = [
   ['Battery', [
-    ['battery_runtime','Runtime', v => (v>=3600 ? `${Math.floor(v/3600)} h ${Math.round(v%3600/60)} m`
-                                               : `${Math.round(v/60)} min`) +
+    ['battery_runtime','Runtime', v => rt(v) +
        (runtimeStale(curU) ? ` <em style="color:var(--dim)" title="Many UPSes only update runtime on battery">as last reported · unchanged ${since(curU.runtime_age_s)}</em>` : '')],
+    ['battery_charge','Charge', v => num(v,'%')],
     ['battery_voltage','Voltage', v => num(v,' V',1)],
     ['lowbatt_limit','Warn below', v => num(v,'%')],
     ['battery_mfr_date','Fitted', v => {
@@ -550,6 +738,9 @@ const GROUPS = [
     ['realpower_nom','UPS rating', v => num(v,' W')],
   ]],
 ];
+// The four the overview shows, from the same table.
+const TILES=[['battery_runtime','Runtime',rt],['load','Load',v=>num(v,'%')],
+             ['realpower','Power',v=>num(v,' W')],['input_voltage','Input',v=>num(v,' V')]];
 
 const HISTORY = 120;                       // 3s a sample: six minutes
 const hist = { batt: [], load: [], vin: [] };
@@ -571,23 +762,213 @@ function path(series, lo, hi, close) {
   return d;
 }
 function draw(){
+  if(histSpan) return;                     // a stored range is on show
   if(hist.batt.length<2) return;
-  $('chart-card').hidden=false;
+  $('chart-k').textContent='Since you opened this page';
   const vin=hist.vin.filter(v=>!isNaN(v));
   const lo=vin.length?Math.min(...vin)-2:0, hi=vin.length?Math.max(...vin)+2:1;
   const mins=Math.round(hist.batt.length*3/60);
   $('chart').innerHTML =
-    `<path d="${path(hist.batt,0,100,true)}" fill="color-mix(in srgb,var(--ok) 12%,transparent)" stroke="none"/>`+
-    `<path d="${path(hist.batt,0,100)}" fill="none" stroke="var(--ok)" stroke-width="1.5"/>`+
-    `<path d="${path(hist.load,0,100)}" fill="none" stroke="var(--accent)" stroke-width="1.5"/>`+
-    `<path d="${path(hist.vin,lo,hi)}" fill="none" stroke="var(--dim)" stroke-width="1" stroke-dasharray="3 2"/>`+
-    `<line x1="0" y1="76" x2="300" y2="76" stroke="var(--line)" stroke-width="1"/>`;
+    `<path d="${path(hist.batt,0,100,true)}" style="fill:var(--mint);stroke:none"/>`+
+    `<path d="${path(hist.batt,0,100)}" style="fill:none;stroke:var(--ok)" stroke-width="2.5"/>`+
+    `<path d="${path(hist.load,0,100)}" style="fill:none;stroke:var(--accent)" stroke-width="2.5"/>`+
+    `<path d="${path(hist.vin,lo,hi)}" style="fill:none;stroke:var(--dim)" stroke-width="1.5" stroke-dasharray="4 3"/>`+
+    `<line x1="0" y1="76" x2="300" y2="76" style="stroke:var(--line)" stroke-width="2"/>`;
   $('legend').innerHTML =
     `<b style="color:var(--ok)">—</b> battery % &nbsp; <b style="color:var(--accent)">—</b> load % &nbsp;`+
     `<b style="color:var(--dim)">- -</b> input${vin.length?' '+lo.toFixed(0)+'–'+hi.toFixed(0)+' V':''}`+
     ` &nbsp;·&nbsp; ${mins} min so far`;
 }
 
+// Long history (Rev B): the board keeps a reading every 10 s on its flash for
+// about 28 days. "live" is this page's own six minutes; the others ask the
+// board, which boils the range down to at most 300 points.
+let histSpan=0, histT=0, histOn=false;
+function histShow(h){
+  if(!h||!h.ready||histOn) return;
+  histOn=true;
+  $('hist-seg').hidden=false;
+  $('chart-note').textContent=`The board keeps a reading every 10 s for about ${h.days} days, `+
+    `across restarts and updates. On a hub build: the first UPS only.`;
+  for(const b of $('hist-seg').querySelectorAll('button')) b.onclick=()=>{
+    histSpan=+b.dataset.span;
+    for(const o of $('hist-seg').querySelectorAll('button')) o.setAttribute('aria-pressed',o===b);
+    if(histSpan) histLoad(); else draw();
+  };
+}
+async function histLoad(){
+  histT=Date.now();
+  let d; try{ d=await (await get(`/api/history?span=${histSpan}&points=300`)).json(); }catch(e){ return; }
+  if(!histSpan||!d.ok) return;
+  const rows=d.rows||[], span=d.span;
+  const label={3600:'Last hour',86400:'Last 24 hours',604800:'Last 7 days',2592000:'Last 30 days'}[span]||'History';
+  $('chart-k').textContent=label;
+  if(!rows.length){
+    $('chart').innerHTML='';
+    $('legend').textContent=d.clock?'Nothing recorded in this range yet.':
+      'Nothing to show yet. Without a clock (no internet?) only readings since the board started can be placed.';
+    return;
+  }
+  const X=a=>((span+a)/span*300).toFixed(1);
+  const vs=rows.flatMap(r=>[r[3],r[4]]).filter(v=>v!==null&&v>0);
+  const lo=vs.length?Math.min(...vs)-2:0, hi=vs.length?Math.max(...vs)+2:1;
+  const Y=(v,l,h)=>(72-((v-l)/((h-l)||1))*64).toFixed(1);
+  const line=(col,l,h)=>{ let d='',pen=false,prev=null;
+    for(const r of rows){ const v=r[col];
+      // a gap of more than three buckets is a gap: the board was off or had no UPS
+      if(v===null||(prev!==null&&r[0]-prev>3*d_step)){ pen=false; }
+      if(v!==null){ d+=(pen?'L':'M')+X(r[0])+' '+Y(v,l,h)+' '; pen=true; }
+      prev=r[0]; }
+    return d; };
+  const d_step=d.step;
+  // on battery: shaded, so an outage stands out at any range
+  const ob=rows.filter(r=>r[6]&4).map(r=>
+    `<rect x="${X(r[0])}" y="4" width="${Math.max(1,d_step/span*300).toFixed(1)}" height="72" fill="color-mix(in srgb,var(--warn) 22%,transparent)"/>`).join('');
+  $('chart').innerHTML=ob+
+    `<path d="${line(1,0,100)}" fill="none" stroke="var(--ok)" stroke-width="1.5"/>`+
+    `<path d="${line(2,0,100)}" fill="none" stroke="var(--accent)" stroke-width="1.5"/>`+
+    `<path d="${line(4,lo,hi)}" fill="none" stroke="var(--dim)" stroke-width="1" stroke-dasharray="3 2"/>`+
+    `<line x1="0" y1="76" x2="300" y2="76" stroke="var(--line)" stroke-width="1"/>`;
+  $('legend').innerHTML=`<b style="color:var(--ok)">—</b> battery % &nbsp; <b style="color:var(--accent)">—</b> load % &nbsp;`+
+    `<b style="color:var(--dim)">- -</b> input${vs.length?' '+lo.toFixed(0)+'–'+hi.toFixed(0)+' V':''}`+
+    (ob?` &nbsp; <b style="color:var(--warn)">▮</b> on battery`:'')+
+    ` &nbsp;·&nbsp; ${d.step>=3600?Math.round(d.step/3600)+' h':Math.round(d.step/60)+' min'} a point`;
+}
+
+// The outage log (Rev B). Every transfer to battery, kept on the board's flash
+// across restarts and updates. Times are the board's clock (SNTP), shown in
+// this browser's time zone; one recorded before the clock was set has none.
+let olSig=null, olData=null, olOpen=null, olAll=false, olT=0;
+function olShow(o){
+  if(!o) return;
+  $('ol-card').hidden=false;
+  $('ol-card').querySelector('.k').textContent='Power outages (first UPS)';
+  // Fetch the list when something changed, and every half-minute during one.
+  const sig=`${o.outages}/${o.records}/${o.active}`;
+  if(sig!==olSig || (o.active && Date.now()-olT>30000)){ olSig=sig; olLoad(); }
+}
+async function olLoad(){
+  olT=Date.now();
+  try{ olData=await (await get('/api/outages')).json(); }catch(e){ return; }
+  olDraw();
+}
+function dur(s){
+  if(s===null||s===undefined) return '--';
+  if(s<60) return `${s} s`;
+  if(s<3600) return `${Math.round(s/60)} min`;
+  return `${Math.floor(s/3600)} h ${Math.round(s%3600/60)} min`;
+}
+function when(t){
+  if(!t) return 'time unknown';
+  const d=new Date(t*1000), now=new Date();
+  const hm=d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+  if(d.toDateString()===now.toDateString()) return `today ${hm}`;
+  const y=new Date(now); y.setDate(now.getDate()-1);
+  if(d.toDateString()===y.toDateString()) return `yesterday ${hm}`;
+  return d.toLocaleDateString([], {month:'short',day:'numeric',
+    year:d.getFullYear()===now.getFullYear()?undefined:'numeric'})+' '+hm;
+}
+const OL_END={mains:'power back', ups_lost:'UPS disconnected', power_lost:'this board lost power',
+  restart:'this board restarted', ongoing:'on battery now', unknown:'end not recorded'};
+// From the charge used: how long a full battery would have lasted at this
+// load. Only from a real outage that used a tenth of the battery or more --
+// a short one, or a self-test, says too little to scale up.
+function measured(o){
+  if(o.test||o.c0===null||o.c1===null||o.c0-o.c1<10||o.dur<120) return '';
+  const full=o.dur*100/(o.c0-o.c1);
+  return `measured: about ${dur(Math.round(full/60)*60)} from full`+(o.lmax!==null?` at ${o.lmax}% load`:'');
+}
+function olDraw(){
+  const d=olData; if(!d) return;
+  const list=d.outages||[];
+  const n=list.length;
+  if(!d.ready){ $('ol-sum').textContent='The log could not be read on this board.'; $('ol-list').innerHTML=''; return; }
+  const longest=list.reduce((m,o)=>Math.max(m,o.dur||0),0);
+  $('ol-sum').innerHTML = n===0
+    ? 'None recorded yet. Every switch to battery is kept here, across restarts and updates.'
+    : `${n} recorded${n>1?`, the longest ${dur(longest)}`:''}.`+
+      (d.clock?'':' <em>The board has no clock yet (no internet?), so new ones are timed from when it started.</em>')+
+      (d.write_errors?` <span style="color:var(--bad)">${d.write_errors} record(s) could not be written.</span>`:'');
+  const show=olAll?list:list.slice(0,8);
+  $('ol-more').hidden=olAll||n<=8;
+  $('ol-list').innerHTML=show.map(o=>{
+    const ch=o.c0!==null&&o.c1!==null?`${o.c0}→${o.c1}%`:'';
+    const tags=[o.test?'self-test':'', o.lb?'low battery':'', o.gap?'board restarted during it':''].filter(Boolean).join(' · ');
+    const m=measured(o);
+    return `<div class="ol-row" data-id="${o.id}" aria-expanded="${olOpen===o.id}">`+
+      `<span>${esc(when(o.start))} · <b>${dur(o.dur)}</b>${o.open?' <span class="ol-live">ongoing</span>':''}</span>`+
+      `<span class="r">${ch}${ch?' · ':''}${esc(OL_END[o.reason]||o.reason)}`+
+      `${tags?`<br>${tags}`:''}${m?`<br>${m}`:''}</span></div>`;
+  }).join('');
+  for(const el of $('ol-list').querySelectorAll('.ol-row')){
+    el.onclick=()=>{ const id=+el.dataset.id; olOpen=olOpen===id?null:id; olDraw(); olDetail(); };
+  }
+}
+async function olDetail(){
+  if(olOpen===null){ $('ol-detail').hidden=true; return; }
+  let d; try{ d=await (await get(`/api/outages/samples?id=${olOpen}`)).json(); }catch(e){ return; }
+  if(!d.ok||!d.rows||d.rows.length<2){ $('ol-detail').hidden=true; return; }
+  const rows=d.rows, T=Math.max(1,rows[rows.length-1][0]);
+  const pts=(col,lo,hi)=>rows.filter(r=>r[col]!==null).map(r=>
+    `${(r[0]/T*300).toFixed(1)},${(72-((r[col]-lo)/((hi-lo)||1))*64).toFixed(1)}`).join(' ');
+  const rt=rows.map(r=>r[3]).filter(v=>v!==null), rtMax=rt.length?Math.max(...rt):0;
+  $('ol-chart').innerHTML=
+    `<polyline points="${pts(1,0,100)}" fill="none" stroke="var(--ok)" stroke-width="1.5"/>`+
+    `<polyline points="${pts(2,0,100)}" fill="none" stroke="var(--accent)" stroke-width="1.5"/>`+
+    (rtMax?`<polyline points="${pts(3,0,rtMax)}" fill="none" stroke="var(--dim)" stroke-width="1" stroke-dasharray="3 2"/>`:'')+
+    `<line x1="0" y1="76" x2="300" y2="76" stroke="var(--line)" stroke-width="1"/>`;
+  $('ol-legend').innerHTML=`<b style="color:var(--ok)">—</b> battery % &nbsp; <b style="color:var(--accent)">—</b> load %`+
+    (rtMax?` &nbsp; <b style="color:var(--dim)">- -</b> UPS's runtime estimate (up to ${dur(rtMax)})`:'')+
+    ` &nbsp;·&nbsp; ${dur(T)}, ${rows.length} readings`;
+  $('ol-detail').hidden=false;
+}
+$('ol-more').onclick=()=>{ olAll=true; olDraw(); };
+$('ol-clear').onclick=async()=>{
+  if(!confirm('Clear the outage log? The outages recorded so far stop being shown.')) return;
+  const r=await api('/api/outages/clear',{});
+  toast(r.ok?'Outage log cleared':(r.error||'failed'));
+  if(r.ok){ olOpen=null; olSig=null; olLoad(); }
+};
+
+// Tailscale. The key goes one way: the board reports only whether it has one.
+function tsShow(t){
+  if(!t) return;
+  $('ts-card').hidden=false;
+  if(document.activeElement!==$('ts-on')) $('ts-on').checked=t.enabled;
+  $('ts-keynote').textContent=t.key_set?'(one is stored; leave blank to keep it)':'(none stored)';
+  $('ts-sum').textContent=t.state==='connected'
+    ? `${t.ip} · ${t.peers} peer${t.peers===1?'':'s'}` : t.state;
+}
+async function tsPost(body){
+  // Through api(), so the login token rides along like every other change.
+  const r=await api('/api/tailscale',body);
+  toast(r.ok?'Saved':(r.error||'failed'));
+  if(r.ok){ $('ts-key').value=''; poll(); }
+}
+$('ts-save').onclick=()=>tsPost({enabled:$('ts-on').checked,key:$('ts-key').value.trim()});
+$('ts-forget').onclick=()=>confirm('Forget the auth key and take this board off the tailnet?')
+  && tsPost({enabled:false,forget:true});
+// HTTPS. Requiring it is offered only from the HTTPS page itself, so whoever
+// turns it on has already seen this browser get through the certificate.
+function tlsShow(t){
+  if(!t) return;
+  $('tls-card').hidden=false;
+  const url=`https://${location.hostname}/`;
+  $('tls-link').textContent=url; $('tls-link').href=url;
+  $('tls-sha').textContent=t.ca_sha256||'(not made yet)';
+  $('tls-until').textContent=t.until?`The board's server certificate runs to ${new Date(t.until*1000)
+    .toLocaleDateString([], {year:'numeric',month:'short',day:'numeric'})}; it renews itself before then.`:'';
+  $('tls-sum').textContent=!t.on?'starting…':t.https?(t.require?'on, required':'on, this page is on it')
+    :(t.require?'on, required':'on, port 443');
+  if(document.activeElement!==$('tls-req')) $('tls-req').checked=t.require;
+  $('tls-req').disabled=!t.on||(!t.https&&!t.require);
+  $('tls-reqnote').textContent=t.https||t.require?'':'Open the HTTPS page to turn this on.';
+}
+$('tls-req').onchange=async()=>{
+  const r=await api('/api/tls',{require:$('tls-req').checked});
+  toast(r.ok?'Saved':(r.error||'failed'));
+  poll();
+};
 let toastT;
 function toast(msg){
   $('toast').textContent=msg; $('toast').classList.add('show');
@@ -658,10 +1039,67 @@ $('lg-go').onclick=async()=>{
 };
 $('lg-pass').onkeydown=e=>{ if(e.key==='Enter') $('lg-go').click(); };
 $('lg-cancel').onclick=()=>loginDone(false);
-/* Every read, with the token: once a login exists the whole page is behind it. */
-const get=url=>fetch(url,{headers:tok?{'X-Auth-Token':tok}:{}});
+
+/* ---- sections and the menu ----
+ * The address keeps the place: #power, or #ups=2/power on a hub build, so a
+ * bookmark or a reload comes back to the same pal and section. */
+const SECS={overview:'Overview',power:'Power',history:'History',controls:'Controls',
+            connect:'Connect',network:'Network',firmware:'Firmware',settings:'Settings'};
+const BOARD_SECS=['connect','network','firmware','settings'];
+let sec=(location.hash.match(/([a-z]+)$/)||[])[1];
+if(!SECS[sec]) sec='overview';
+/* A hub build reads several UPSes; #ups=N picks which one this page shows
+ * (from 1). The per-UPS calls carry it as ?ups=N; a board with one UPS never
+ * sees it. */
+let UPSI=Math.max(1,parseInt((location.hash.match(/ups=(\d+)/)||[])[1]||'1',10));
+const setHash=()=>history.replaceState(null,'','#'+(UPSI>1?`ups=${UPSI}/`:'')+sec);
+function crumb(){
+  const board=BOARD_SECS.includes(sec);
+  $('crumb').innerHTML=`<b>${SECS[sec]}</b> · `+(board
+    ? (nPals>1?`board stuff, shared by all ${nPals} pals`:'this board')
+    : esc(palName||'this UPS'));
+  $('m-ups').textContent=nPals>1?`${palName}'s stuff`:'This UPS';
+  $('m-board').textContent=nPals>1?`Board stuff · all ${nPals} pals`:'This board';
+}
+function show(n,focus){
+  sec=n;
+  document.querySelectorAll('.sec').forEach(s=>s.hidden=s.id!=='s-'+n);
+  document.querySelectorAll('#menu [data-s]').forEach(b=>b.setAttribute('aria-current',String(b.dataset.s===n)));
+  document.body.dataset.sec=n;
+  $('fw-nudge').hidden=!fwNudge||n==='firmware';
+  setHash(); crumb(); menu(false,focus);
+  if(n==='network'&&!document.body.classList.contains('setup')) loadNet();
+  window.scrollTo(0,0);
+}
+function menu(open,focus){
+  $('menu').hidden=$('scrim').hidden=!open;
+  $('menu-btn').setAttribute('aria-expanded',String(open));
+  if(open) ($('menu').querySelector('[aria-current=true]')||$('menu-x')).focus();
+  else if(focus) $('menu-btn').focus();
+}
+$('menu-btn').onclick=()=>menu(true);
+$('menu-x').onclick=$('scrim').onclick=()=>menu(false,true);
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&!$('menu').hidden) menu(false,true); });
+document.querySelectorAll('#menu [data-s]').forEach(b=>b.onclick=()=>show(b.dataset.s,true));
+$('fw-nudge').onclick=()=>show('firmware');
+
+/* Switching UPS happens in place: the chart, the controls and the extra
+ * readings are all cleared first, so nothing from one UPS is shown under
+ * another's name. */
+function pickUps(n){
+  if(n===UPSI) return;
+  UPSI=n;
+  for(const k in hist) hist[k].length=0;
+  $('chart').innerHTML=''; $('legend').textContent='Collecting readings, one every 3 seconds…';
+  builtCaps=-1; deepWatch=null; varsAt=0; palsBuilt='';
+  $('vars-card').open=false; $('vars-card').hidden=true;
+  setHash(); poll();
+}
+
+const forUps=url=>UPSI>1&&/^\/api\/(status|vars|cmd|descriptor|modbus)$/.test(url)?url+'?ups='+UPSI:url;
+const get=url=>fetch(forUps(url),{headers:tok?{'X-Auth-Token':tok}:{}});
 async function api(url,body){
-  const go=()=>fetch(url,{method:'POST',
+  const go=()=>fetch(forUps(url),{method:'POST',
     headers:Object.assign({'Content-Type':'application/json'},tok?{'X-Auth-Token':tok}:{}),
     body:body===undefined?undefined:JSON.stringify(body)});
   const read=readReply;
@@ -685,12 +1123,13 @@ async function cmd(name,arg){
 // Mirrors ota_state_t in ota.h.
 const OTA={IDLE:0,CHECKING:1,AVAILABLE:2,UP_TO_DATE:3,DOWNLOADING:4,INSTALLED:5,FAILED:6,
            INCOMPATIBLE:7};
-let otaBuilt=null;
+let otaBuilt=null, fwNudge='';
 
 // One element, five moods. Red when there is an update to take, blue while it
 // is coming down, green when it is ready to run, amber while a fresh image is
 // still on trial or when the published release is for another board -- and a
-// single grey line the rest of the time.
+// calm card the rest of the time. Whenever it is loud, every other section
+// shows a one-line nudge to it and the menu button carries a dot.
 function ota(s){
   const o=s.ota; if(!o) return;
   const running=s.version;
@@ -706,12 +1145,13 @@ function ota(s){
   const svg=g=>`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff"
       stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${g}</svg>`;
 
-  const loud=(bg,bd,icon,title,body,buttons='')=>
-    `<div class="hero-card loud" style="--fwbg:${bg};--fwbd:${bd}">
+  const loud=(bg,icon,title,body,buttons='')=>
+    `<div class="hero-card loud" style="--fwbg:${bg}">
        <div class="row2"><div class="ico2">${svg(icon)}</div>
        <div style="min-width:0;flex:1"><h2>${title}</h2>${body}${buttons}</div></div></div>`;
 
   let html;
+  fwNudge='';
   if(o.state===OTA.AVAILABLE && o.dev){
     // A local build, stamped with a commit rather than a tag. Every release
     // "differs" from it, and the one offered is usually OLDER -- installing it
@@ -724,19 +1164,22 @@ function ota(s){
         <div id="fw-notes" class="fwn"></div>
       </div>`;
   } else if(o.state===OTA.AVAILABLE){
-    html=loud('#b3261e','#8f1d18',ICO.down,'Firmware update available',
+    fwNudge=`Update ${o.latest} is ready to install`;
+    html=loud('#b3261e',ICO.down,'Firmware update available',
       `<p class="note" style="margin:2px 0 0">Version <b>${o.latest}</b> is published for this
        board. You are running <b>${running}</b>. Nothing installs until you choose to.</p>
        <div id="fw-notes"></div>`,
       `<button class="act" id="fw-install">Install ${o.latest}</button>
        <button class="ghost2" id="fw-check">Check again</button>`);
   } else if(o.state===OTA.DOWNLOADING){
-    html=loud('#1f4e6b','#173b52',ICO.down,'Downloading update',
+    fwNudge=`Downloading ${o.latest}: ${o.progress}%`;
+    html=loud('#1f4e6b',ICO.down,'Downloading update',
       `<p class="note" style="margin:2px 0 0">${o.progress}% of <b>${o.latest}</b>. Leave the
        board powered: it keeps running the current firmware until this finishes.</p>
        <div class="bar"><i style="width:${o.progress}%"></i></div>`);
   } else if(o.state===OTA.INSTALLED){
-    html=loud('#1f7a3d','#165c2e',ICO.tick,'Update installed',
+    fwNudge=`${o.latest} is installed: restart to finish`;
+    html=loud('#1f7a3d',ICO.tick,'Update installed',
       `<p class="note" style="margin:2px 0 0"><b>${o.latest}</b> is written and will run after a
        restart. If it fails to come back, the board returns to <b>${running}</b> by itself.</p>`,
       `<button class="act" id="fw-reboot">Restart now</button>`);
@@ -744,7 +1187,8 @@ function ota(s){
     // No install button on purpose. This is not something the owner can retry
     // their way out of: the file on GitHub is wrong, and the board has
     // already checked it byte for byte and declined it.
-    html=loud('#8a5a00','#6b4600',ICO.warn,'Update not for this board',
+    fwNudge='An update was refused: it is not for this board';
+    html=loud('#8a5a00',ICO.warn,'Update not for this board',
       `<p class="note" style="margin:2px 0 0"><b>${o.latest||'The latest release'}</b> was
        published, but its firmware is not built for this board, so it was refused and
        nothing was written. You are still running <b>${running}</b>${
@@ -752,7 +1196,8 @@ function ota(s){
        A corrected release will be offered here.</p>`,
       `<button class="ghost2" id="fw-check">Check again</button>`);
   } else if(o.pending){
-    html=loud('#8a5a00','#6b4600',ICO.warn,'New firmware on trial',
+    fwNudge='New firmware is on trial';
+    html=loud('#8a5a00',ICO.warn,'New firmware on trial',
       `<p class="note" style="margin:2px 0 0">Running <b>${running}</b>. It reverts to the
        previous version unless it stays up long enough to prove itself, no action needed.</p>`);
   } else {
@@ -771,6 +1216,9 @@ function ota(s){
   }
   $('fw').innerHTML=html;
   if($('fw-notes')) fwNotes(o.latest);
+  $('fw-nudge').innerHTML=`<span>${esc(fwNudge)}</span><b aria-hidden="true">›</b>`;
+  $('fw-nudge').hidden=!fwNudge||sec==='firmware';
+  $('fw-dot').hidden=$('fw-dot2').hidden=!fwNudge;
 
   const post=async(u,msg)=>{const r=await api(u);
                             toast(r.ok?msg:(r.error||'failed')); otaBuilt=null; poll();};
@@ -788,10 +1236,6 @@ function ota(s){
   };
 }
 
-// Fleet reporting. The heartbeat is on unless the owner turns it off, and the
-// extra stats are off unless the owner turns them on; both say, right here,
-// exactly what leaves the board. Rebuilt only when something changes, so a
-// click is never undone by the next poll.
 // "More from this UPS": /api/vars, fetched when the card is shown and then
 // every 30 s while it is open. The values change slowly; the list, never.
 let varsAt=0;
@@ -799,7 +1243,9 @@ async function vars(force){
   const card=$('vars-card');
   if(!force && (card.hidden ? Date.now()-varsAt<60000 : (!card.open || Date.now()-varsAt<30000))) return;
   varsAt=Date.now();
+  const asked=UPSI;
   let j; try{ j=await (await get('/api/vars')).json(); }catch(e){ return; }
+  if(asked!==UPSI) return;
   const v=j.vars||[];
   card.hidden=!v.length;
   $('vars-sum').textContent=v.length?` ${v.length} more values`:'';
@@ -844,6 +1290,10 @@ function report(f,known){
   };
 }
 
+// Fleet reporting. The heartbeat is on unless the owner turns it off, and the
+// extra stats are off unless the owner turns them on; both say, right here,
+// exactly what leaves the board. Rebuilt only when something changes, so a
+// click is never undone by the next poll.
 let fleetBuilt=null;
 function fleet(s){
   const f=s.fleet; if(!f) return;
@@ -855,7 +1305,7 @@ function fleet(s){
                    :f.channel==='debug'?' · <b>debug board</b>: installs vetted release candidates automatically':''}`
            : f.error ? esc(f.error) : 'first check-in a few minutes after start-up';
   const known=!!(s.ups&&s.ups.model);
-  const key=[f.configured,f.enabled,f.stats,f.stats_auto,f.channel,ago&&Math.round(f.last_ok/60),f.error,f.desc,known].join('|');
+  const key=[f.configured,f.enabled,f.stats,f.stats_auto,f.channel,ago&&Math.round(f.last_ok/60),f.error,f.desc,known,UPSI].join('|');
   if(key===fleetBuilt) return;
   fleetBuilt=key;
   $('fleet').innerHTML=`<div class="calm">
@@ -879,7 +1329,7 @@ function fleet(s){
         If the UPS is attached but this board cannot read it for five minutes, and the check-in
         is on, the board also sends the UPS's USB report descriptor once, with its make, model and
         USB id: the description of how that model talks, which is what is needed to fix it. The
-        "Send my UPS info" card further down sends the same thing on request. It holds no readings, no serial number and
+        "Send my UPS info" card under Power sends the same thing on request. It holds no readings, no serial number and
         nothing about your network, except that for an APC Smart-UPS read over Modbus the card also
         sends that conversation, readings included.
         Unticking stats deletes what was kept. The project's own test boards (development and
@@ -930,7 +1380,7 @@ function controls(u){
       `<p class="note" style="margin-top:0">A self-test runs the UPS on its battery for a few
        seconds to prove the battery still works. Anything plugged into it stays powered.</p>
        <button class="btn pri" id="t-quick">Run self-test</button>
-       <button class="btn" id="t-deep">Deep test</button>
+       <button class="btn" id="t-deep" style="background:var(--sky)">Deep test</button>
        <button class="btn" id="t-abort">Stop</button>
        <p class="note">Last result: <b id="t-res">—</b></p>
        <p class="note" id="t-deepnote" hidden></p>`);
@@ -972,8 +1422,8 @@ function controls(u){
   }
   $('caps-note').textContent = u.caps ? '' : 'This UPS exposes no controls over USB, readings only.';
 
+  $('danger-card').hidden=!(u.caps & CAP_SHUTDOWN);
   if(u.caps & CAP_SHUTDOWN){
-    $('danger-card').hidden=false;
     $('danger').innerHTML =
       `<p class="note" style="margin-top:2px"><b>Cuts power to everything the UPS feeds.</b>
        That includes this board, so it goes dark and cannot undo it. This UPS has no
@@ -1004,9 +1454,13 @@ function locked(on){
 }
 async function poll(){
   try{
+    const asked=UPSI;
     const res=await get('/api/status');
     if(res.status===401){ locked(true); return; }
     const s=await res.json();
+    // An answer for the UPS shown before a switch: drop it, the next poll is
+    // already asking about the new one.
+    if(asked!==UPSI) return;
     locked(false);
     // A tab left open across a firmware update keeps the OLD page and script
     // while polling the new firmware. When the version changes, reload.
@@ -1015,6 +1469,8 @@ async function poll(){
     const u=s.ups;
     curU=u;
     last=Date.now();
+    pals(u);
+    $('ttl').textContent=u.slots?'My UPS pals':'My UPS pal';
     // Uptime and the last reset reason sit in the subtitle: a board that has
     // been up nine seconds when you did not just restart it is the single most
     // useful thing this page can tell you, and it is invisible otherwise.
@@ -1039,40 +1495,39 @@ async function poll(){
       (rst ? `<span style="color:var(--bad)">${rst}</span>` : '') +
       (cr  ? `<span style="color:var(--bad)">${cr}</span>` : '') + lc;
 
-    const [tone,ic,head,detail]=explain(u);
-    const colour=tone==='ok'?'var(--ok)':tone==='warn'?'var(--warn)':'var(--bad)';
-    document.documentElement.style.setProperty('--st',colour);
-    $('statuscard').style.setProperty('--st',colour);
-    $('ico').innerHTML=icon(ic,colour);
-    $('ico').style.setProperty('--st',colour);
+    // The big pal and what it is saying.
+    const [,,head,detail]=explain(u), m=mood(u);
+    $('statuscard').style.setProperty('--pf',`var(--${MOOD[m][0]})`);
+    $('kick').textContent=MOOD[m][1];
     $('headline').textContent=head;
-    $('headline').style.setProperty('--st',colour);
     $('detail').textContent = u.attached && u.model ? `${u.mfr} ${u.model} · ${detail}` : detail;
     $('codes').innerHTML = u.guard
       ? '<button class="btn" id="guard-retry">Try again</button>'
       : u.attached
       ? CODES.filter(([b])=>u.status&b).map(([,n])=>`<span class="flag">${n}</span>`).join('')+
-        '<span class="flag" style="background:none">NUT status</span>' : '';
+        '<span class="flag lbl">NUT status</span>' : '';
     if(u.guard) $('guard-retry').onclick=async()=>{
       // A clean restart clears the guard (usb_guard.h) and tries the UPS again.
       const r=await api('/api/reboot',{});
       toast(r.ok?'Restarting, trying the UPS again':(r.error||'failed'));
     };
+    $('bigpal').innerHTML=bigPal(m,u.attached?u.battery_charge:0);
+    $('bigpal').setAttribute('aria-label',`Battery ${u.battery_charge==null?'unknown':Math.round(u.battery_charge)+'%'}`);
 
     // Hero: runtime is the number that matters during an outage; charge otherwise.
     const onbatt = u.attached && (u.status & (OB|DISCHRG));
     if (onbatt && u.battery_runtime !== null) {
-      $('herok').textContent='Runtime remaining';
-      $('hero').textContent=Math.round(u.battery_runtime/60);
-      $('heronote').textContent=`minutes · ${u.battery_charge===null?'--':Math.round(u.battery_charge)}% charge`;
+      $('herok').textContent='Runtime left';
+      $('hero').innerHTML=Math.round(u.battery_runtime/60)+'<small> min</small>';
+      $('heronote').textContent=`${u.battery_charge===null?'--':Math.round(u.battery_charge)}% charge`;
     } else {
-      $('herok').textContent='Battery charge';
+      $('herok').textContent='Battery';
       $('hero').textContent=u.battery_charge===null?'--':Math.round(u.battery_charge)+'%';
       $('heronote').textContent=u.battery_runtime===null?'':`${Math.round(u.battery_runtime/60)} min of runtime`+
-        (runtimeStale(u)?`, as last reported by the UPS (unchanged ${since(u.runtime_age_s)})`:'');
+        (runtimeStale(u)?`, as last reported (unchanged ${since(u.runtime_age_s)})`:'');
     }
-    $('gfill').style.width=(u.battery_charge===null?0:u.battery_charge)+'%';
-    $('gfill').style.background=colour;
+    $('tiles').innerHTML=TILES.filter(([k])=>u[k]!==null&&u[k]!==undefined)
+      .map(([k,label,f])=>`<div class="stat"><span class="sk">${label}</span><span class="sv">${f(u[k])}</span></div>`).join('');
 
     $('stats').innerHTML = GROUPS.map(([name,rows])=>{
       const items=rows.filter(([k])=>u[k]!==null&&u[k]!==undefined)
@@ -1081,16 +1536,18 @@ async function poll(){
     }).join('') || '<div class="note">No readings yet.</div>';
 
     if(u.attached){ push(u); draw(); controls(u); }
+    else { $('controls-card').hidden=$('danger-card').hidden=true; builtCaps=-1; }
     if($('t-res')) $('t-res').textContent=TEST_WORDS[u.test_result]??'—';
     if(u.attached) watchDeep(u);
     document.querySelectorAll('#bseg button').forEach(b=>
       b.setAttribute('aria-pressed',String(+b.dataset.b===u.beeper)));
     if($('lb')&&document.activeElement!==$('lb')&&u.lowbatt_limit!==null)
       $('lb').value=Math.round(u.lowbatt_limit);
+    // On a hub, the USB power switch feeds the hub, so every UPS drops off.
+    $('reset-note').textContent=(u.slots
+      ? 'If a UPS stops responding, power-cycling the USB port usually recovers it without unplugging anything. On this board that port feeds the hub, so every UPS disconnects for a few seconds.'
+      : 'If the UPS stops responding, power-cycling its USB interface usually recovers it without unplugging anything.');
 
-    // Everything a client needs, read off the device rather than guessed at.
-    // mDNS is offered first: it survives a DHCP lease change, which the
-    // address does not.
     ota(s);
     fleet(s);
     vars(false);
@@ -1099,15 +1556,21 @@ async function poll(){
     $('dbg-card').hidden=!dbgOn;
     if(dbgOn&&$('dbg-card').open) loadDebug(s);
 
+    // Everything a client needs, read off the device rather than guessed at.
+    // mDNS is offered first: it survives a DHCP lease change, which the
+    // address does not. A hub lists every UPS's name: one NUT server, one
+    // name per UPS.
     const nut=s.nut||{};
-    const host=(w0=>w0)(s.wifi.ip);
+    const host=s.wifi.ip;
     const fields=[['Host',`${s.wifi.host||'ups-esp32'}.local`],['or address',host],
-                  ['Port',String(nut.port||3493)],['UPS name',nut.name||'ups'],
-                  ['Login','none needed']];
+                  ['Port',String(nut.port||3493)]];
+    if(u.slots) u.slots.filter(x=>x.attached).forEach(x=>fields.push([`UPS name · ${x.model||'UPS '+x.n}`,x.name]));
+    else fields.push(['UPS name',nut.name||'ups']);
+    fields.push(['Login','none needed']);
     $('nut-fields').innerHTML=fields.map(([k,v])=>
-      `<div class="stat copyable" data-copy="${v}"><span class="sk">${k}</span><span class="sv">${v}</span></div>`).join('');
+      `<div class="stat copyable" data-copy="${esc(v)}"><span class="sk">${esc(k)}</span><span class="sv">${esc(v)}</span></div>`).join('');
     $('nut-example').innerHTML=`Test it from any machine with NUT installed: `+
-      `<code>upsc ${nut.name||'ups'}@${host}</code>`;
+      `<code>upsc ${esc(nut.name||'ups')}@${esc(host)}</code>`;
     document.querySelectorAll('#nut-fields .copyable').forEach(el=>el.onclick=async()=>{
       const t=el.dataset.copy;
       // The clipboard API needs a secure context and this is plain HTTP on a
@@ -1121,8 +1584,7 @@ async function poll(){
     });
     const cl=nut.clients||0;
     $('nut-sum').textContent =
-      `${nut.name||'ups'}@${host}:${nut.port||3493} · ` +
-      (cl ? `${cl} client${cl===1?'':'s'} connected` : 'no clients yet');
+      `${host}:${nut.port||3493} · ` + (cl ? `${cl} client${cl===1?'':'s'} connected` : 'no clients yet');
 
     const w=s.wifi;
     const setup=w.state===PROVISIONING, card=$('wifi-card');
@@ -1133,12 +1595,12 @@ async function poll(){
       if(setup) document.querySelector('.hdr').after(card);
       else $('wifi-home').after(card);
     }
-    card.classList.toggle('quiet',w.state===3);
     // The Address card is for a board already on a network; in setup the
     // fixed address goes in with the Wi-Fi details instead.
     $('addr-card').hidden=setup;
     if(setup) $('dbg-card').hidden=true;
-    if(!setup && w.state===3) loadNet();
+    if(!setup && w.state===3 && sec==='network') loadNet();
+    $('set-empty').hidden=!$('auth-card').hidden||!$('dbg-card').hidden;
     if(setup){
       if(w.ap) $('apname').textContent=w.ap;
       // Rescue: it has a network, it just could not join it.
@@ -1160,6 +1622,12 @@ async function poll(){
     } else {
       $('wifi-sum').textContent=w.ssid?`connecting to ${w.ssid}…`:'connecting…';
     }
+    tsShow(s.tailscale);
+    tlsShow(s.tls);
+    olShow(s.outagelog);
+    histShow(s.history);
+    if(histSpan && Date.now()-histT>60000) histLoad();
+    crumb();
   }catch(e){ $('sub').textContent=last?'lost contact with the board':NOREACH(); }
 }
 
@@ -1168,7 +1636,7 @@ async function poll(){
 setInterval(()=>{
   if(!last) return;
   const s=Math.round((Date.now()-last)/1000);
-  $('fresh').textContent = s<3?'updated just now':`updated ${s}s ago`;
+  $('fresh').textContent = s<3?'just now':`${s}s ago`;
   $('fresh').style.color = s>12?'var(--bad)':'var(--dim)';
 },1000);
 
@@ -1370,6 +1838,7 @@ $('au-logout').onclick=async()=>{
   setTok(''); toast('Logged out'); authBuilt=null; poll();
 };
 
+show(sec);
 poll(); setInterval(poll,3000);
 </script>
 </body>

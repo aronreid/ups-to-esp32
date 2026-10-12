@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Shared defaults for both targets. Board choice lives in menuconfig
+# Shared defaults for every target; Rev A as-is. Rev B layers
+# sdkconfig.defaults.revb on top. Board choice lives in menuconfig
 # (ups-adaptor board), not here, so one tree builds both.
 
 CONFIG_IDF_TARGET="esp32s3"
 
-# 4MB flash, dual OTA. N4 has no PSRAM -- do not enable SPIRAM.
+# Rev A: 4MB flash, dual OTA. N4 has no PSRAM -- do not enable SPIRAM here;
+# Rev B turns it on in sdkconfig.defaults.revb.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
@@ -65,3 +67,26 @@ CONFIG_MDNS_TASK_STACK_SIZE=3584
 # be public; the key can only call heartbeat() (telemetry/supabase.sql).
 CONFIG_UPSA_FLEET_URL="https://gffauvhiqmpzkldtmfqn.supabase.co"
 CONFIG_UPSA_FLEET_KEY="sb_publishable_uOtmJ4x81-MDidqRUpT1AA_b9ev9fR0"
+
+# Wi-Fi IRAM speed options off: they pin 10+ KB of Wi-Fi code in IRAM, which
+# on the S3 comes out of the same pool as internal data RAM. Throughput drops
+# a little; a UPS monitor moves a few hundred bytes every few seconds.
+# CONFIG_ESP_WIFI_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_RX_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_EXTRA_IRAM_OPT is not set
+
+# Rev A has no PSRAM, so the 32 KB data cache only holds internal RAM that
+# is never cached; 16 KB hands 16 KB back to the heap. Rev B overrides this.
+CONFIG_ESP32S3_DATA_CACHE_16KB=y
+
+# Non-ISR FreeRTOS, heap and ringbuffer code runs from flash instead of IRAM.
+# Checked: the only IRAM_ATTR in firmware/components is the crash-log panic
+# wrapper, which calls none of them.
+CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
+
+# The peer certificate is not kept after the handshake; nothing in
+# firmware/components or main reads it (no mbedtls_ssl_get_peer_cert, no
+# esp_tls peer-cert calls), and the CA bundle verifies during the handshake.
+# CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE is not set

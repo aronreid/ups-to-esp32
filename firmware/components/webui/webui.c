@@ -15,19 +15,38 @@
 #include "mbedtls/base64.h"
 #include "nvs.h"
 #include "board.h"
+#include "tailnet.h"
+#include "outagelog.h"
+#include "history.h"
+#include "tlscert.h"
+#if CONFIG_UPSA_TLS
+#include "esp_https_server.h"
+#endif
 #include "esp_http_server.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
+#include "esp_attr.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "cJSON.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 static const char *TAG = "webui";
+
+#if CONFIG_UPSA_TLS
+/* The HTTPS server, when it is up; NULL before the certificate is ready, in
+ * setup mode, or if it would not start. Port 80 is never turned away while
+ * this is NULL, whatever s_require says, so a board whose HTTPS has failed
+ * can still be reached. */
+static httpd_handle_t s_https;
+/* Port 80 answers with a redirect to 443 (NVS "tls"/"require"). */
+static bool s_require;
+#endif
 
 /* Defined further down; used by handlers that come first. */
 static bool may_read(httpd_req_t *req);
@@ -153,10 +172,14 @@ static esp_err_t get_status(httpd_req_t *req)
      * and 2 KB is a quarter of that task's stack. Sized with room to spare
      * because snprintf truncates silently and the result is invalid JSON --
      * the page then shows nothing at all rather than one missing field. */
-    static char buf[3072];
+#if CONFIG_UPSA_TAILSCALE || CONFIG_UPSA_OUTAGE_LOG || CONFIG_UPSA_TLS
+    static EXT_RAM_BSS_ATTR char buf[3712];      /* + the tailscale, outagelog, history and tls objects */
+#else
+    static EXT_RAM_BSS_ATTR char buf[3072];
+#endif
     /* Escape scratch, static for the same reason as buf. Two bytes per input
      * byte is the worst case for a quote-heavy string, plus a terminator. */
-    static char e1[200], e2[200], e3[200], e4[200], e5[24];
+    static EXT_RAM_BSS_ATTR char e1[200], e2[200], e3[200], e4[200], e5[24];
     int n = 0;
     /* Each append writes only into what is left. Past the end, sizeof(buf)-n
      * went negative, wrapped to a huge size_t, and the next snprintf wrote
@@ -301,7 +324,7 @@ static esp_err_t get_status(httpd_req_t *req)
                   "\"fleet\":{\"configured\":%s,\"enabled\":%s,\"stats\":%s,\"stats_auto\":%s,"
                   "\"channel\":\"%s\",\"sent\":%u,\"last_ok\":%lld,\"error\":\"%s\","
                   "\"desc\":\"%s\"},"
-                  "\"auth\":{\"enabled\":%s}}",
+                  "\"auth\":{\"enabled\":%s}",
                   f.configured ? "true" : "false", f.enabled ? "true" : "false",
                   f.stats ? "true" : "false", f.stats_auto ? "true" : "false",
                   jesc(f.channel, e2, sizeof(e2)),
@@ -310,6 +333,47 @@ static esp_err_t get_status(httpd_req_t *req)
                   jesc(f.last_error, e1, sizeof(e1)),
                   jesc(desc_res, e3, sizeof(e3)),
                   auth_enabled() ? "true" : "false");
+#if CONFIG_UPSA_TAILSCALE
+    /* Present only in a Tailscale build, so the page can tell "not in this
+     * firmware" from "off". key_set, never the key: this JSON is served to
+     * anyone who can reach the board. */
+    tailnet_status_t ts;
+    tailnet_get(&ts);
+    n += snprintf(AT(n), ROOM(n),
+                  ",\"tailscale\":{\"state\":\"%s\",\"enabled\":%s,"
+                  "\"key_set\":%s,\"ip\":\"%s\",\"peers\":%d}",
+                  jesc(tailnet_state_name(ts.state), e2, sizeof(e2)), ts.enabled ? "true" : "false",
+                  ts.key_set ? "true" : "false", jesc(ts.ip, e1, sizeof(e1)), ts.peers);
+#endif
+#if CONFIG_UPSA_OUTAGE_LOG
+    /* A summary for the page; the outages themselves are /api/outages. */
+    outagelog_status_t ol;
+    outagelog_status(&ol);
+    n += snprintf(AT(n), ROOM(n),
+                  ",\"outagelog\":{\"ready\":%s,\"active\":%s,\"clock\":%s,"
+                  "\"outages\":%u,\"records\":%u,\"capacity\":%u,\"write_errors\":%u}",
+                  ol.ready ? "true" : "false", ol.active ? "true" : "false",
+                  ol.clock ? "true" : "false", (unsigned)ol.outages, (unsigned)ol.records,
+                  (unsigned)ol.capacity, (unsigned)ol.write_errors);
+#endif
+#if CONFIG_UPSA_HISTORY
+    history_status_t hs;
+    history_status(&hs);
+    n += snprintf(AT(n), ROOM(n), ",\"history\":{\"ready\":%s,\"days\":%u,\"write_errors\":%u}",
+                  hs.ready ? "true" : "false", (unsigned)hs.days, (unsigned)hs.write_errors);
+#endif
+#if CONFIG_UPSA_TLS
+    /* "https": whether this request came in over it, so the page can offer
+     * the switch. ca_sha256 is the CA's, to check a download against. */
+    n += snprintf(AT(n), ROOM(n),
+                  ",\"tls\":{\"on\":%s,\"https\":%s,\"require\":%s,\"port\":443,"
+                  "\"ca_sha256\":\"%s\",\"until\":%u}",
+                  s_https ? "true" : "false",
+                  (s_https && req->handle == s_https) ? "true" : "false",
+                  s_require ? "true" : "false", tlscert_ca_sha256(),
+                  (unsigned)tlscert_not_after());
+#endif
+    n += snprintf(AT(n), ROOM(n), "}");
 
 #undef AT
 #undef ROOM
@@ -782,6 +846,7 @@ static esp_err_t post_cmd(httpd_req_t *req)
     else if (err == ESP_ERR_INVALID_STATE) why = "no UPS is attached";
     else if (err == ESP_ERR_INVALID_ARG)   why = "unknown command";
     else if (err == ESP_ERR_TIMEOUT)       why = "the UPS did not answer";
+    else if (err == ESP_ERR_NOT_ALLOWED)   why = "a deep test needs a fully charged battery (100 %)";
 
     char out[128];
     int n = snprintf(out, sizeof(out), "{\"ok\":false,\"error\":\"%s\"}", why);
@@ -845,7 +910,7 @@ static esp_err_t get_modbus(httpd_req_t *req)
 static esp_err_t get_ota_notes(httpd_req_t *req)
 {
     if (!may_read(req)) return ESP_OK;
-    static char tag[48], url[160], notes[1024];
+    static EXT_RAM_BSS_ATTR char tag[48], url[160], notes[1024];
     ota_get_notes(tag, sizeof(tag), url, sizeof(url), notes, sizeof(notes));
 
     cJSON *root = cJSON_CreateObject();
@@ -950,7 +1015,7 @@ static esp_err_t get_network(httpd_req_t *req)
     bool fell_back;
     netmgr_ipcfg_get(&c, &fell_back);
     netmgr_ipcfg_current(&cur);
-    static char out[512];
+    static EXT_RAM_BSS_ATTR char out[512];
     static char a[40], b[40], d[40], e[40], f[40], g[40], h[40], i[40];
     snprintf(out, sizeof(out),
              "{\"static\":%s,\"ip\":\"%s\",\"mask\":\"%s\",\"gw\":\"%s\",\"dns\":\"%s\","
@@ -1035,6 +1100,10 @@ static esp_err_t get_debug(httpd_req_t *req)
     cJSON_AddStringToObject(o, "mac", s);
     cJSON_AddNumberToObject(o, "cpu_mhz", CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
     cJSON_AddNumberToObject(o, "tasks", uxTaskGetNumberOfTasks());
+    /* The least stack this server's task has had left, in bytes: the one
+     * answering, so over HTTPS it is the HTTPS server's. What its size was
+     * set by. */
+    cJSON_AddNumberToObject(o, "stack_left", uxTaskGetStackHighWaterMark(NULL));
     cJSON_AddNumberToObject(o, "uptime_s", (double)(esp_timer_get_time() / 1000000));
     cJSON_AddNumberToObject(o, "reset_reason", esp_reset_reason());
     cJSON_AddStringToObject(o, "last_crash", crashlog_last());
@@ -1096,6 +1165,120 @@ static esp_err_t post_ota_auto(httpd_req_t *req)
                            HTTPD_RESP_USE_STRLEN);
 }
 
+#if CONFIG_UPSA_TAILSCALE
+/* Tailscale settings: {"enabled":bool, "key":"tskey-...", "forget":bool}.
+ * key is optional -- omitted or "" keeps the stored one, so the switch can be
+ * flipped without pasting the key again, and the page never needs it back.
+ * Unauthenticated like every other settings route here (see /api/wifi):
+ * whoever can reach this page can already change the Wi-Fi it is on. */
+/* Behind the login like every other change. Written before the login
+ * existed, this took an auth key from anyone on the LAN -- enough to join the
+ * board to someone else's tailnet. */
+static esp_err_t post_tailscale(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[256];
+    int len = req->content_len;
+    if (len <= 0 || len >= (int)sizeof(body)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too large");
+        return ESP_FAIL;
+    }
+    int got = httpd_req_recv(req, body, len);
+    if (got <= 0) return ESP_FAIL;
+    body[got] = '\0';
+
+    cJSON *root = cJSON_Parse(body);
+    /* The body held the key; it has been parsed and is not needed again. */
+    memset(body, 0, sizeof(body));
+    if (!root) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "not JSON");
+        return ESP_FAIL;
+    }
+    const cJSON *en = cJSON_GetObjectItemCaseSensitive(root, "enabled");
+    const cJSON *key = cJSON_GetObjectItemCaseSensitive(root, "key");
+    const cJSON *forget = cJSON_GetObjectItemCaseSensitive(root, "forget");
+
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (cJSON_IsBool(en)) {
+        err = tailnet_configure(cJSON_IsTrue(en),
+                                cJSON_IsString(key) ? key->valuestring : NULL,
+                                cJSON_IsTrue(forget));
+    }
+    cJSON_Delete(root);
+
+    httpd_resp_set_type(req, "application/json");
+    if (err == ESP_OK) {
+        return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+    }
+    return httpd_resp_send(req,
+        err == ESP_ERR_INVALID_ARG
+          ? "{\"ok\":false,\"error\":\"that does not look like a Tailscale auth key (tskey-...)\"}"
+          : "{\"ok\":false,\"error\":\"could not save the setting\"}",
+        HTTPD_RESP_USE_STRLEN);
+}
+#endif
+
+#if CONFIG_UPSA_OUTAGE_LOG
+static void chunk_emit(void *ctx, const char *text)
+{
+    httpd_resp_sendstr_chunk((httpd_req_t *)ctx, text);
+}
+
+/* The outage log, newest first. Streamed: up to a hundred outages. */
+static esp_err_t get_outages(httpd_req_t *req)
+{
+    if (!may_read(req)) return ESP_OK;
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    outagelog_json_list(chunk_emit, req, 100);
+    return httpd_resp_sendstr_chunk(req, NULL);
+}
+
+/* One outage's readings: /api/outages/samples?id=N. */
+static esp_err_t get_outage_samples(httpd_req_t *req)
+{
+    if (!may_read(req)) return ESP_OK;
+    char q[32], v[12];
+    uint32_t id = 0;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+        httpd_query_key_value(q, "id", v, sizeof(v)) == ESP_OK) {
+        id = (uint32_t)strtoul(v, NULL, 10);
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (!outagelog_json_samples(id, chunk_emit, req)) return send_err(req, "no such outage");
+    return httpd_resp_sendstr_chunk(req, NULL);
+}
+
+#if CONFIG_UPSA_HISTORY
+/* Long history for the chart: /api/history?span=SECONDS&points=N. */
+static esp_err_t get_history(httpd_req_t *req)
+{
+    if (!may_read(req)) return ESP_OK;
+    char q[48], v[12];
+    uint32_t span = 3600, points = 300;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        if (httpd_query_key_value(q, "span", v, sizeof(v)) == ESP_OK) span = (uint32_t)strtoul(v, NULL, 10);
+        if (httpd_query_key_value(q, "points", v, sizeof(v)) == ESP_OK) points = (uint32_t)strtoul(v, NULL, 10);
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    history_json(span, points, chunk_emit, req);
+    return httpd_resp_sendstr_chunk(req, NULL);
+}
+#endif
+
+/* Forget the outages recorded so far. Nothing is erased; see outagelog_clear(). */
+static esp_err_t post_outages_clear(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    esp_err_t err = outagelog_clear();
+    if (err != ESP_OK) return send_err(req, "could not clear the outage log");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+#endif
+
 static esp_err_t post_reboot(httpd_req_t *req)
 {
     if (!may_write(req)) return ESP_OK;
@@ -1109,23 +1292,309 @@ static esp_err_t post_reboot(httpd_req_t *req)
 
 /* Not served here: a factory reset. Clearing the network is what makes a board
  * in a closet unreachable, so the only way to ask for it is to be standing in
- * front of it, pressing BOOT five times -- see factory_gesture_task in main.c. Firmware
+ * front of it, pressing BOOT five times -- see factory_gesture_poll in main.c. Firmware
  * update lives under /api/ota (check, install, auto) and pulls a published
  * release rather than accepting an uploaded image. */
 
 /* One place that knows how many routes there are, used both to size the
  * server's handler table and to walk it. */
-#define ROUTE_COUNT 24
+#if CONFIG_UPSA_TLS
+/* The board's CA, to install so the browser stops warning. No login: it is a
+ * public certificate, and a plain link from the page could not carry the
+ * page's token. */
+static esp_err_t get_tls_ca(httpd_req_t *req)
+{
+    const char *pem = tlscert_ca_pem();
+    if (!pem) {
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "no certificate yet");
+        return ESP_FAIL;
+    }
+    char cd[96];
+    snprintf(cd, sizeof(cd), "attachment; filename=\"%s-ca.crt\"", netmgr_hostname());
+    httpd_resp_set_type(req, "application/x-x509-ca-cert");
+    httpd_resp_set_hdr(req, "Content-Disposition", cd);
+    return httpd_resp_send(req, pem, HTTPD_RESP_USE_STRLEN);
+}
+
+/* {"require":true}: port 80 redirects to 443. Refused while HTTPS is not up,
+ * since that would leave nothing to redirect to. */
+static esp_err_t post_tls(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[64];
+    cJSON *root = read_json(req, body, sizeof(body));
+    if (!root) return ESP_FAIL;
+    const cJSON *rq = cJSON_GetObjectItemCaseSensitive(root, "require");
+    bool want = cJSON_IsTrue(rq);
+    bool valid = cJSON_IsBool(rq);
+    cJSON_Delete(root);
+    httpd_resp_set_type(req, "application/json");
+    if (!valid) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"expected {\\\"require\\\":true|false}\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    if (want && !s_https) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"HTTPS is not running on this board\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("tls", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(h, "require", want ? 1 : 0);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"could not save the setting\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    s_require = want;
+    ESP_LOGI(TAG, "port 80 %s", want ? "now redirects to HTTPS" : "serves the page again");
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
+/* Port 80's answer to everything while HTTPS is required. 302 and 307, not
+ * 301 and 308: a browser keeps a permanent redirect for good, and port 80
+ * would stay unreachable from it after the setting is turned off. */
+static esp_err_t to_https(httpd_req_t *req)
+{
+    char host[96] = "";
+    httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host));
+    char *port = host[0] == '[' ? strstr(host, "]:") : strchr(host, ':');
+    if (port) port[host[0] == '[' ? 1 : 0] = '\0';
+    if (!host[0]) snprintf(host, sizeof(host), "%s", netmgr_ip());
+    char loc[8 + sizeof(host) + CONFIG_HTTPD_MAX_URI_LEN];
+    snprintf(loc, sizeof(loc), "https://%s%s", host, req->uri);
+    httpd_resp_set_status(req, req->method == HTTP_GET || req->method == HTTP_HEAD
+                               ? "302 Found" : "307 Temporary Redirect");
+    httpd_resp_set_hdr(req, "Location", loc);
+    return httpd_resp_send(req, NULL, 0);
+}
+#endif
+
+/* Every route goes through here, with the real handler in user_ctx. Two
+ * servers (80 and, on Rev B, 443) run the same handlers on two tasks, and
+ * several handlers keep their buffers static on the understanding that one
+ * server answers one request at a time: the lock keeps that true across
+ * both. */
+typedef esp_err_t (*handler_fn)(httpd_req_t *req);
+static SemaphoreHandle_t s_req_lock;
+
+static esp_err_t route(httpd_req_t *req)
+{
+    handler_fn h = (handler_fn)req->user_ctx;
+#if CONFIG_UPSA_TLS
+    if (s_require && s_https && req->handle != s_https &&
+        netmgr_state() != NETMGR_AP_PROVISIONING) {
+        return to_https(req);
+    }
+#endif
+    xSemaphoreTake(s_req_lock, portMAX_DELAY);
+    esp_err_t r = h(req);
+    xSemaphoreGive(s_req_lock);
+    return r;
+}
+
+/* The page's routes: how many there are sizes each server's handler table. */
+#if CONFIG_UPSA_TAILSCALE
+#define ROUTES_TAILSCALE 1
+#else
+#define ROUTES_TAILSCALE 0
+#endif
+#if CONFIG_UPSA_OUTAGE_LOG
+#define ROUTES_OUTAGELOG 3
+#else
+#define ROUTES_OUTAGELOG 0
+#endif
+#if CONFIG_UPSA_HISTORY
+#define ROUTES_HISTORY 1
+#else
+#define ROUTES_HISTORY 0
+#endif
+#if CONFIG_UPSA_TLS
+#define ROUTES_TLS 2
+#else
+#define ROUTES_TLS 0
+#endif
+#define ROUTE_COUNT (24 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
+
+/* Order matters: the server tries these in turn and the wildcard route
+ * matches everything, so it has to be last or it swallows the API. */
+static const struct { const char *uri; httpd_method_t method; handler_fn fn; } ROUTES[] = {
+    { "/",                     HTTP_GET,  get_root },
+    { "/api/status",           HTTP_GET,  get_status },
+    { "/metrics",              HTTP_GET,  get_metrics },
+    { "/api/scan",             HTTP_GET,  get_scan },
+    { "/api/descriptor",       HTTP_GET,  get_descriptor },
+    { "/api/modbus",           HTTP_GET,  get_modbus },
+    { "/api/wifi",             HTTP_POST, post_wifi },
+    { "/api/ups/reset",        HTTP_POST, post_ups_reset },
+    { "/api/cmd",              HTTP_POST, post_cmd },
+    { "/api/ota/notes",        HTTP_GET,  get_ota_notes },
+    { "/api/ota/check",        HTTP_POST, post_ota_check },
+    { "/api/ota/install",      HTTP_POST, post_ota_install },
+    { "/api/ota/auto",         HTTP_POST, post_ota_auto },
+    { "/api/fleet",            HTTP_POST, post_fleet },
+    { "/api/fleet/descriptor", HTTP_POST, post_fleet_descriptor },
+    { "/api/network",          HTTP_GET,  get_network },
+    { "/api/network",          HTTP_POST, post_network },
+    { "/api/debug",            HTTP_GET,  get_debug },
+    { "/api/vars",             HTTP_GET,  get_vars },
+    { "/api/reboot",           HTTP_POST, post_reboot },
+    { "/api/auth/login",       HTTP_POST, post_auth_login },
+    { "/api/auth/logout",      HTTP_POST, post_auth_logout },
+    { "/api/auth/set",         HTTP_POST, post_auth_set },
+#if CONFIG_UPSA_TAILSCALE
+    { "/api/tailscale",        HTTP_POST, post_tailscale },
+#endif
+#if CONFIG_UPSA_OUTAGE_LOG
+    { "/api/outages",          HTTP_GET,  get_outages },
+    { "/api/outages/samples",  HTTP_GET,  get_outage_samples },
+    { "/api/outages/clear",    HTTP_POST, post_outages_clear },
+#endif
+#if CONFIG_UPSA_HISTORY
+    { "/api/history",          HTTP_GET,  get_history },
+#endif
+#if CONFIG_UPSA_TLS
+    { "/api/tls/ca",           HTTP_GET,  get_tls_ca },
+    { "/api/tls",              HTTP_POST, post_tls },
+#endif
+    { "/*",                    HTTP_GET,  get_catchall },
+};
+_Static_assert(sizeof(ROUTES) / sizeof(ROUTES[0]) == ROUTE_COUNT,
+               "ROUTE_COUNT sizes the handler table; adding a route without "
+               "updating it is how this boot-looped");
+
+static void register_routes(httpd_handle_t server)
+{
+    for (size_t i = 0; i < ROUTE_COUNT; i++) {
+        httpd_uri_t u = {
+            .uri = ROUTES[i].uri, .method = ROUTES[i].method,
+            .handler = route, .user_ctx = (void *)ROUTES[i].fn,
+        };
+        /* NOT ESP_ERROR_CHECK. A route that will not register is a missing
+         * page; aborting here turns that into a device that never boots, which
+         * is how this shipped as a boot loop. Say which one failed and carry
+         * on -- a web UI short one endpoint still lets someone reach the rest
+         * and reflash. */
+        esp_err_t rerr = httpd_register_uri_handler(server, &u);
+        if (rerr != ESP_OK) {
+            ESP_LOGE(TAG, "could not register %s: %s -- continuing without it",
+                     ROUTES[i].uri, esp_err_to_name(rerr));
+        }
+    }
+}
+
+#if CONFIG_UPSA_TLS
+/* The HTTPS server's task stack. Internal RAM, as the plain server's is:
+ * handlers write NVS, which a PSRAM stack may not. Measured on the first
+ * Rev B board (2026-10-10) at 9 KB: 3.9 KB used at the deepest, through
+ * handshakes, /api/scan and every page route; the plain server's deepest is
+ * 3.3 KB of its 6.5. 7 KB keeps the same 3 KB of margin. /api/debug's
+ * stack_left, asked over HTTPS, reads it. */
+#define HTTPS_STACK 7168
+
+static esp_err_t https_start(void)
+{
+    const uint8_t *crt, *key;
+    size_t crt_len, key_len;
+    if (!tlscert_get(&crt, &crt_len, &key, &key_len)) return ESP_ERR_INVALID_STATE;
+    httpd_ssl_config_t c = HTTPD_SSL_CONFIG_DEFAULT();
+    c.httpd.uri_match_fn = httpd_uri_match_wildcard;
+    c.httpd.max_uri_handlers = ROUTE_COUNT + 4;
+    c.httpd.stack_size = HTTPS_STACK;
+    /* Each open TLS session holds its own buffers (PSRAM, but still); a
+     * page needs one or two. The least recently used goes first. */
+    c.httpd.max_open_sockets = 3;
+    c.httpd.lru_purge_enable = true;
+    c.servercert = crt;
+    c.servercert_len = crt_len;
+    c.prvtkey_pem = key;            /* DER: mbedTLS takes either */
+    c.prvtkey_len = key_len;
+    c.tls_handshake_timeout_ms = 10000;
+    httpd_handle_t h = NULL;
+    esp_err_t err = httpd_ssl_start(&h, &c);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "HTTPS server would not start: %s", esp_err_to_name(err));
+        return err;
+    }
+    register_routes(h);
+    s_https = h;
+    return ESP_OK;
+}
+
+/* Loads (or, the first time, makes) the certificates and starts HTTPS; and
+ * later, when the board's address or name has moved, issues a new server
+ * certificate and restarts HTTPS on it. A task of its own, created for each
+ * job and gone after: key generation wants a stack the main task does not
+ * have, and NVS wants it in internal RAM. */
+static void tls_task(void *arg)
+{
+    bool first = arg != NULL;
+    if (first) {
+        /* The first certificate should name the address the board is on;
+         * a minute, and then without it (a later check adds it). */
+        for (int i = 0; i < 60 && !strcmp(netmgr_ip(), "0.0.0.0"); i++) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+        int64_t t0 = esp_timer_get_time();
+        if (tlscert_load() == ESP_OK && https_start() == ESP_OK) {
+            ESP_LOGI(TAG, "HTTPS on port 443, https://%s.local/ (%lld ms)%s", netmgr_hostname(),
+                     (long long)((esp_timer_get_time() - t0) / 1000),
+                     s_require ? "; port 80 redirects to it" : "");
+        }
+    } else if (tlscert_refresh() && s_https) {
+        httpd_handle_t old = s_https;
+        s_https = NULL;
+        httpd_ssl_stop(old);
+        https_start();
+    }
+    ESP_LOGI(TAG, "tls task stack headroom %u", (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    vTaskDelete(NULL);
+}
+
+/* Every ten minutes: has the address or name moved, or the end come near? */
+static void tls_check(void *arg)
+{
+    (void)arg;
+    if (tlscert_stale()) {
+        xTaskCreate(tls_task, "tls", 8192, NULL, 3, NULL);
+    }
+}
+
+static void tls_begin(void)
+{
+    nvs_handle_t h;
+    uint8_t rq = 0;
+    if (nvs_open("tls", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, "require", &rq);
+        nvs_close(h);
+    }
+    s_require = rq != 0;
+    if (xTaskCreate(tls_task, "tls", 8192, (void *)1, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "no memory to start HTTPS");
+        return;
+    }
+    const esp_timer_create_args_t ta = { .callback = tls_check, .name = "tls_check" };
+    esp_timer_handle_t t;
+    if (esp_timer_create(&ta, &t) == ESP_OK) {
+        esp_timer_start_periodic(t, 10LL * 60 * 1000 * 1000);
+    }
+}
+#endif
 
 esp_err_t webui_start(void)
 {
+    s_req_lock = xSemaphoreCreateMutex();
+    if (!s_req_lock) return ESP_ERR_NO_MEM;
+
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
-    /* The default is 8 and this serves 21. Exceeding it used to abort inside
-     * ESP_ERROR_CHECK below, which boot-looped the device -- it is set from the
-     * table rather than a round number so adding a route cannot reintroduce
-     * that. */
+    /* The default is 8 and this serves more than 24. Exceeding it used to
+     * abort inside ESP_ERROR_CHECK, which boot-looped the device -- it is set
+     * from the table rather than a round number so adding a route cannot
+     * reintroduce that. */
     cfg.max_uri_handlers = ROUTE_COUNT + 4;
     /* The default 4 KB is not enough. get_status alone holds a ups_data_t, an
      * ota_status_t and a 1.5 KB JSON buffer, and get_scan holds sixteen AP
@@ -1146,57 +1615,18 @@ esp_err_t webui_start(void)
         ESP_LOGE(TAG, "httpd_start failed: %s", esp_err_to_name(err));
         return err;
     }
-
-    /* Order matters: the server tries these in turn and the wildcard route
-     * matches everything, so it has to be last or it swallows the API. */
-    static const httpd_uri_t routes[] = {
-        { .uri = "/",              .method = HTTP_GET,  .handler = get_root },
-        { .uri = "/api/status",    .method = HTTP_GET,  .handler = get_status },
-        { .uri = "/metrics",       .method = HTTP_GET,  .handler = get_metrics },
-        { .uri = "/api/scan",      .method = HTTP_GET,  .handler = get_scan },
-        { .uri = "/api/descriptor", .method = HTTP_GET, .handler = get_descriptor },
-        { .uri = "/api/modbus",    .method = HTTP_GET,  .handler = get_modbus },
-        { .uri = "/api/wifi",      .method = HTTP_POST, .handler = post_wifi },
-        { .uri = "/api/ups/reset", .method = HTTP_POST, .handler = post_ups_reset },
-        { .uri = "/api/cmd",       .method = HTTP_POST, .handler = post_cmd },
-        { .uri = "/api/ota/notes",   .method = HTTP_GET,  .handler = get_ota_notes },
-        { .uri = "/api/ota/check",   .method = HTTP_POST, .handler = post_ota_check },
-        { .uri = "/api/ota/install", .method = HTTP_POST, .handler = post_ota_install },
-        { .uri = "/api/ota/auto",    .method = HTTP_POST, .handler = post_ota_auto },
-        { .uri = "/api/fleet",       .method = HTTP_POST, .handler = post_fleet },
-        { .uri = "/api/fleet/descriptor", .method = HTTP_POST, .handler = post_fleet_descriptor },
-        { .uri = "/api/network",     .method = HTTP_GET,  .handler = get_network },
-        { .uri = "/api/network",     .method = HTTP_POST, .handler = post_network },
-        { .uri = "/api/debug",       .method = HTTP_GET,  .handler = get_debug },
-        { .uri = "/api/vars",        .method = HTTP_GET,  .handler = get_vars },
-        { .uri = "/api/reboot",      .method = HTTP_POST, .handler = post_reboot },
-        { .uri = "/api/auth/login",  .method = HTTP_POST, .handler = post_auth_login },
-        { .uri = "/api/auth/logout", .method = HTTP_POST, .handler = post_auth_logout },
-        { .uri = "/api/auth/set",    .method = HTTP_POST, .handler = post_auth_set },
-        { .uri = "/*",             .method = HTTP_GET,  .handler = get_catchall },
-    };
-    _Static_assert(sizeof(routes) / sizeof(routes[0]) == ROUTE_COUNT,
-                   "ROUTE_COUNT sizes the handler table; adding a route without "
-                   "updating it is how this boot-looped");
-
-    for (size_t i = 0; i < ROUTE_COUNT; i++) {
-        /* NOT ESP_ERROR_CHECK. A route that will not register is a missing
-         * page; aborting here turns that into a device that never boots, which
-         * is how this shipped as a boot loop. Say which one failed and carry
-         * on -- a web UI short one endpoint still lets someone reach the rest
-         * and reflash. */
-        esp_err_t rerr = httpd_register_uri_handler(server, &routes[i]);
-        if (rerr != ESP_OK) {
-            ESP_LOGE(TAG, "could not register %s: %s -- continuing without it",
-                     routes[i].uri, esp_err_to_name(rerr));
-        }
-    }
+    register_routes(server);
 
     if (netmgr_state() == NETMGR_AP_PROVISIONING) {
         ESP_LOGI(TAG, "setup page at http://192.168.4.1/ on \"%s\"",
                  netmgr_ap_ssid());
     } else {
         ESP_LOGI(TAG, "web UI on port 80, http://%s.local/", netmgr_hostname());
+#if CONFIG_UPSA_TLS
+        /* Not in setup mode: the setup page is the board's own access
+         * point, and a phone joining it expects plain HTTP. */
+        tls_begin();
+#endif
     }
     return ESP_OK;
 }

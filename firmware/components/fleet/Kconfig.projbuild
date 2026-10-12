@@ -1,4 +1,4 @@
-menu "UPS to ESP32 Module fleet heartbeat"
+menu "My UPS Pal fleet heartbeat"
 
 config UPSA_FLEET_URL
     string "Fleet heartbeat endpoint (Supabase project URL)"

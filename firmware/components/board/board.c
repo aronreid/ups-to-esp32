@@ -3,6 +3,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "sdkconfig.h"
+#if CONFIG_SPIRAM
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
+#endif
 
 static const char *TAG = "board";
 
@@ -122,6 +127,15 @@ esp_err_t board_init(void)
     ESP_ERROR_CHECK(gpio_config(&btn));
 
 #if BOARD_HAS_STATUS_LEDS
+    /* With PSRAM, its stack goes there: led_task only reads s_status and
+     * sets two GPIOs, never touches flash or NVS, and is never deleted (so
+     * no vTaskDeleteWithCaps helper task). Internal RAM otherwise. */
+#if CONFIG_SPIRAM
+    if (xTaskCreatePinnedToCoreWithCaps(led_task, "led", 2048, NULL, 2, NULL, tskNO_AFFINITY,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
+        return ESP_OK;
+    }
+#endif
     if (xTaskCreate(led_task, "led", 2048, NULL, 2, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;   /* not fatal elsewhere, but says so honestly */
     }

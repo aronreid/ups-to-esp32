@@ -4,6 +4,7 @@
 #include "tripplite_legacy.h"
 #include "apc_modbus.h"
 #include "status_hold.h"
+#include "test_guard.h"
 #include "report_io.h"
 #include "usb_guard.h"
 #include "ups_vartab.h"
@@ -55,7 +56,7 @@ _Static_assert(STATUS_HOLD_UNKNOWN == (uint32_t)UPS_STATUS_UNKNOWN,
 #define RECOVERY_BACKOFF_MAX_US (300LL * 1000 * 1000)
 
 static ups_data_t       s_data;
-static hid_report_map_t s_map;
+static EXT_RAM_BSS_ATTR hid_report_map_t s_map;   /* PSRAM where there is some: see s_report_desc */
 static SemaphoreHandle_t s_lock;
 
 /* Kept outside ups_data_t because ups_hid_recover() resets that wholesale. */
@@ -140,7 +141,13 @@ static bool                     s_mb;
 static uint8_t                  s_mb_to, s_mb_from;
 static SemaphoreHandle_t        s_intr_done;
 static tl_config_t              s_tl;
-static uint8_t                  s_report_desc[REPORT_DESC_MAX];
+/* EXT_RAM_BSS_ATTR: in PSRAM on a board that has it (it is a no-op without
+ * CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY, so Rev A keeps them internal).
+ * Safe for this and the other ups_hid statics marked so: no ISR touches
+ * them, no USB transfer reads or writes them directly (ctrl_in() and
+ * intr_in() copy out of the transfer's own buffer), and they are not used
+ * while the cache is off. */
+static EXT_RAM_BSS_ATTR uint8_t s_report_desc[REPORT_DESC_MAX];
 
 /* Worked out at enumeration; defined with the M1 polling code below. */
 static void build_poll_plan(void);
@@ -172,6 +179,9 @@ typedef struct {
 } cmd_req_t;
 static QueueHandle_t s_cmd_q;
 static QueueHandle_t s_cmd_done;
+/* call_task(): one request to ups_task at a time. ups_hid_quiet(): quiet
+ * spells nest. */
+static SemaphoreHandle_t s_call_lock, s_quiet_lock;
 /* No USB traffic to the UPS: no interrupt pipe, no polls, no enumeration, no
  * commands. Set and cleared only in ups_task, by ups_hid_quiet(). */
 static bool s_quiet;
@@ -1111,7 +1121,7 @@ static int get_feature(uint8_t report_id, uint8_t *out, uint8_t want)
  * and status rows on the same reports use them rather than lag behind on the
  * slower rotation. A BE600M1's input.voltage stayed at 122 V through a whole
  * outage before this: the table's copy was minutes stale, the fixed one not. */
-static uint8_t s_qpay[MAX_POLL_REPORTS][REPORT_BYTES_MAX];
+static EXT_RAM_BSS_ATTR uint8_t s_qpay[MAX_POLL_REPORTS][REPORT_BYTES_MAX];
 static int     s_qgot[MAX_POLL_REPORTS];
 
 /* This poll's bytes for report `rid`, if the every-poll set read at least
@@ -1148,7 +1158,7 @@ typedef struct {
     const hid_field_t      *fin;   /* its Input twin (same path), for events */
 } var_slot_t;
 
-static var_slot_t  s_vars[MAX_VARS];
+static EXT_RAM_BSS_ATTR var_slot_t s_vars[MAX_VARS];
 static size_t      s_var_count;             /* readers take s_lock */
 static uint8_t     s_var_rid[MAX_VAR_REPORTS];
 static uint8_t     s_var_bytes[MAX_VAR_REPORTS];
@@ -1180,7 +1190,7 @@ typedef struct {
     uint8_t  len;                   /* bytes of frame below */
     uint8_t  frame[3 + 2 * APCMB_DYN_COUNT];
 } mb_trace_t;
-static mb_trace_t s_mbt[MB_TRACE];
+static EXT_RAM_BSS_ATTR mb_trace_t s_mbt[MB_TRACE];
 static size_t     s_mbt_next, s_mbt_n;
 static struct { uint32_t req, ok, timeout, send_failed, exception, foreign; } s_mbc;
 static uint16_t   s_mb_nom_raw[APCMB_NOM_COUNT], s_mb_dyn_raw[APCMB_DYN_COUNT];
@@ -2156,7 +2166,10 @@ static void ups_task(void *arg)
              * one command already known to correlate with a stale one. The
              * caller still gets the test-start result in res; do_recover()'s
              * own outcome is a bonus, not something it asked about. */
-            if (res == ESP_OK && !req.recover &&
+            /* Only a real command: a quiet or recover request leaves .cmd
+             * at 0, which is UPS_CMD_TEST_QUICK, and every quiet spell used
+             * to power-cycle the UPS link here, twice per update. */
+            if (res == ESP_OK && !req.recover && !req.quiet &&
                 (req.cmd == UPS_CMD_TEST_QUICK || req.cmd == UPS_CMD_TEST_DEEP)) {
                 do_recover();
             }
@@ -2371,6 +2384,9 @@ esp_err_t ups_hid_start(void)
     s_ctrl_done = xSemaphoreCreateBinary();
     if (!s_ctrl_done) return ESP_ERR_NO_MEM;
 
+    s_quiet_lock = xSemaphoreCreateMutex();
+    s_call_lock  = xSemaphoreCreateMutex();
+    if (!s_quiet_lock || !s_call_lock) return ESP_ERR_NO_MEM;
     s_cmd_q    = xQueueCreate(4, sizeof(cmd_req_t));
     s_cmd_done = xQueueCreate(1, sizeof(esp_err_t));
     if (!s_cmd_q || !s_cmd_done) return ESP_ERR_NO_MEM;
@@ -2400,8 +2416,11 @@ esp_err_t ups_hid_start(void)
         return err;
     }
 
-    /* Measured deepest ~1 KB (v0.08, memdiag, a UPS attached and polled):
-     * it only pumps usb_host_lib_handle_events. */
+    /* 3 KB. 2 KB held for a UPS plugged in directly (~1 KB deepest, v0.08
+     * memdiag), but overflowed on every boot of the hub build: enumerating a
+     * hub and low-speed devices behind it runs deeper on this task
+     * (2026-10-11, rig board, "stack overflow in task usb_lib"). Rev B
+     * supports a UPS behind a hub too, so every board keeps 3 KB. */
     if (xTaskCreate(usb_lib_task, "usb_lib", 3072, NULL, 6, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
@@ -2548,6 +2567,22 @@ static bool arg_is_sane(ups_cmd_t cmd, int32_t arg)
     }
 }
 
+/* Hand a request to ups_task and wait for its answer. One caller at a time:
+ * every request shares s_cmd_done, so a web command, a NUT INSTCMD and a quiet
+ * spell for a flash write could otherwise take one another's answers. A late
+ * answer to a request that timed out is thrown away by the next one. */
+static esp_err_t call_task(const cmd_req_t *r, TickType_t send_wait, TickType_t answer_wait)
+{
+    xSemaphoreTake(s_call_lock, portMAX_DELAY);
+    esp_err_t res = ESP_ERR_TIMEOUT;
+    xQueueReset(s_cmd_done);
+    if (xQueueSend(s_cmd_q, r, send_wait) == pdTRUE) {
+        xQueueReceive(s_cmd_done, &res, answer_wait);
+    }
+    xSemaphoreGive(s_call_lock);
+    return res;
+}
+
 esp_err_t ups_hid_command(ups_cmd_t cmd, int32_t arg)
 {
     if (!s_cmd_q) return ESP_ERR_INVALID_STATE;
@@ -2556,18 +2591,17 @@ esp_err_t ups_hid_command(ups_cmd_t cmd, int32_t arg)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool attached = s_data.attached;
     uint32_t caps = s_data.caps;
+    float charge = s_data.battery_charge;
     xSemaphoreGive(s_lock);
 
     if (!attached) return ESP_ERR_INVALID_STATE;
     if (!(caps & cap_for_cmd(cmd))) return ESP_ERR_NOT_SUPPORTED;
+    /* ESP_ERR_NOT_ALLOWED: the UPS could do it, but not now. */
+    if (cmd == UPS_CMD_TEST_DEEP && !deep_test_allowed(ups_valid(charge), charge))
+        return ESP_ERR_NOT_ALLOWED;
 
     cmd_req_t r = { .cmd = cmd, .arg = arg };
-    xQueueReset(s_cmd_done);
-    if (xQueueSend(s_cmd_q, &r, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
-
-    esp_err_t res = ESP_ERR_TIMEOUT;
-    xQueueReceive(s_cmd_done, &res, pdMS_TO_TICKS(5000));
-    return res;
+    return call_task(&r, pdMS_TO_TICKS(100), pdMS_TO_TICKS(5000));
 }
 
 size_t ups_hid_report_descriptor(const uint8_t **out)
@@ -2667,12 +2701,48 @@ esp_err_t ups_hid_recover(void)
      * written by its owner. The timeout allows for the VBUS off-time plus
      * whatever transfer the task has to finish before it picks this up. */
     cmd_req_t r = { .recover = true };
-    xQueueReset(s_cmd_done);
-    if (xQueueSend(s_cmd_q, &r, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    return call_task(&r, pdMS_TO_TICKS(100), pdMS_TO_TICKS(CONFIG_UPSA_VBUS_CYCLE_MS + 8000));
+}
 
+/* Quiet spells nest. An update holds one for minutes, and something else
+ * that writes flash meanwhile (the Rev B outage log) asks for its own: its
+ * "quiet over" must not turn USB back on in the middle of the update. Only
+ * the first request starts a spell and only the last one ends it. */
+static int s_quiet_depth;            /* under s_quiet_lock */
+
+/* How long ups_task may take to pick up and answer a quiet request before it
+ * is taken to be hung. Generous: a poll in progress can legitimately run 16
+ * reports at CTRL_TIMEOUT_MS each, per UPS, before the queue is read.
+ *
+ * Hung is not hypothetical. On the rig (2026-10-11) ups_task logged "quiet:
+ * UPS USB traffic paused" and never ran again: ipipe_stop()'s
+ * usb_host_endpoint_halt() waits in ESP-IDF's hcd_dwc.c with portMAX_DELAY
+ * for a channel-halted interrupt, and that one never came. Every UPS went
+ * stale for good, the command queue filled, and nothing noticed. Nothing in
+ * this firmware can unblock that task, so restart: history and the outage
+ * log ask for quiet every few minutes, so a hang anywhere in ups_task is
+ * caught within minutes rather than never. */
+#define QUIET_HUNG_MS 60000
+
+static esp_err_t quiet_send(bool quiet)
+{
+    cmd_req_t r = { .quiet = true, .quiet_on = quiet };
+    /* Not call_task(): its ESP_ERR_TIMEOUT cannot tell "never answered" from
+     * set_quiet()'s own ESP_ERR_TIMEOUT (a cancelled transfer slow to come
+     * back), and only the first means ups_task is gone. */
     esp_err_t res = ESP_ERR_TIMEOUT;
-    xQueueReceive(s_cmd_done, &res,
-                  pdMS_TO_TICKS(CONFIG_UPSA_VBUS_CYCLE_MS + 8000));
+    bool answered = false;
+    xSemaphoreTake(s_call_lock, portMAX_DELAY);
+    xQueueReset(s_cmd_done);
+    if (xQueueSend(s_cmd_q, &r, pdMS_TO_TICKS(QUIET_HUNG_MS)) == pdTRUE) {
+        answered = xQueueReceive(s_cmd_done, &res, pdMS_TO_TICKS(QUIET_HUNG_MS)) == pdTRUE;
+    }
+    xSemaphoreGive(s_call_lock);
+    if (!answered) {
+        ESP_LOGE(TAG, "USB task did not answer a quiet request in %d s: hung, restarting",
+                 QUIET_HUNG_MS / 1000);
+        esp_restart();
+    }
     return res;
 }
 
@@ -2681,14 +2751,14 @@ esp_err_t ups_hid_quiet(bool quiet)
     if (!s_cmd_q) return ESP_ERR_INVALID_STATE;
     if (s_guard_level == USB_GUARD_USB_OFF) return ESP_OK;   /* already silent */
 
-    cmd_req_t r = { .quiet = true, .quiet_on = quiet };
-    xQueueReset(s_cmd_done);
-    if (xQueueSend(s_cmd_q, &r, pdMS_TO_TICKS(1000)) != pdTRUE) return ESP_ERR_TIMEOUT;
-
-    /* Long enough for a poll in progress to finish, plus ipipe_stop()'s own
-     * wait for a cancelled transfer to come back. */
-    esp_err_t res = ESP_ERR_TIMEOUT;
-    xQueueReceive(s_cmd_done, &res, pdMS_TO_TICKS(8000));
+    xSemaphoreTake(s_quiet_lock, portMAX_DELAY);
+    esp_err_t res = ESP_OK;
+    if (quiet) {
+        if (s_quiet_depth++ == 0) res = quiet_send(true);
+    } else if (s_quiet_depth > 0 && --s_quiet_depth == 0) {
+        res = quiet_send(false);
+    }
+    xSemaphoreGive(s_quiet_lock);
     return res;
 }
 

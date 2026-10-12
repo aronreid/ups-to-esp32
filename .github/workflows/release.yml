@@ -8,8 +8,10 @@
 # OLED shares Rev A's PCB and pin map but is a separate identity on purpose,
 # so a plain Rev A board is never offered a build that assumes a display is
 # fitted and a board running that build is never silently offered a plain
-# release that leaves its screen dark. Renaming any of these silently breaks
-# updates, or worse, installs the wrong one.
+# release that leaves its screen dark. Rev B's pin map differs outright -- a
+# Rev A image on it drives a VBUS enable that is not there, and a Rev B image
+# on Rev A never raises VBUS, so the UPS never enumerates. Renaming any of
+# these silently breaks updates, or worse, installs the wrong one.
 #
 # Devices follow releases, not branches: publishing one is the only thing that
 # moves them, so a push that was never meant for hardware cannot reach any.
@@ -24,93 +26,10 @@ permissions:
   contents: write
 
 jobs:
-  # The P4-PoE board is a different chip (RISC-V ESP32-P4, silicon v1.x) and
-  # needs ESP-IDF 5.5, where the S3 boards are built on 5.4, so it is its own
-  # job in its own container. It does not publish: the build job below
-  # downloads what this one made and publishes everything together, because
-  # two jobs creating the same release race each other.
-  #
-  # Its own build directory, SDKCONFIG, SDKCONFIG_DEFAULTS and dependency lock,
-  # for the reason the S3 builds spell out: ESP-IDF reads SDKCONFIG_DEFAULTS
-  # only when generating sdkconfig, and the tracked dependencies.lock belongs
-  # to the 5.4 builds.
-  build-p4poe:
-    name: build P4-PoE
-    runs-on: ubuntu-latest
-    container: espressif/idf:v5.5.5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: let git read the checkout
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: build P4-PoE
-        shell: bash
-        run: |
-          . $IDF_PATH/export.sh
-          idf.py -C firmware -B firmware/build-p4poe \
-                 -DIDF_TARGET=esp32p4 \
-                 -DSDKCONFIG="$PWD/firmware/build-p4poe/sdkconfig" \
-                 -DSDKCONFIG_DEFAULTS="sdkconfig.defaults.p4poe" \
-                 -DDEPENDENCIES_LOCK=dependencies.lock.p4poe \
-                 -DUPSA_IMAGE_NAME=ups-adaptor-p4poe \
-                 -DPROJECT_VER="${GITHUB_REF_NAME}" build
-          cp firmware/build-p4poe/ups-adaptor-p4poe.bin ups-adaptor-p4poe.bin
-          cp firmware/build-p4poe/ups-adaptor-p4poe.elf ups-adaptor-p4poe.elf
-          # A single-file image for a first flash over USB. The P4's
-          # bootloader sits at 0x2000, not 0x0 as on the S3.
-          python -m esptool --chip esp32p4 merge_bin \
-            -o ups-adaptor-p4poe-full.bin \
-            --flash_mode dio --flash_size 32MB --flash_freq 80m \
-            0x2000  firmware/build-p4poe/bootloader/bootloader.bin \
-            0x8000  firmware/build-p4poe/partition_table/partition-table.bin \
-            0xf000  firmware/build-p4poe/ota_data_initial.bin \
-            0x20000 firmware/build-p4poe/ups-adaptor-p4poe.bin
-
-      - name: gates -- P4-PoE
-        shell: bash
-        run: |
-          c=firmware/build-p4poe/sdkconfig
-          grep -q "^CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y" "$c" \
-            || { echo "::error::rollback is NOT enabled in $c"; exit 1; }
-          if grep -q "^CONFIG_UPSA_CRASH_TEST=y" "$c"; then
-            echo "::error::a release image has the crash-test switch on"; exit 1
-          fi
-          # The silicon this image is built for. A board is v1.x; the default
-          # for ESP-IDF 5.5 is v3.x, whose bootloader refuses to run on it.
-          grep -q "^CONFIG_ESP32P4_REV_MIN_100=y" "$c" \
-            || { echo "::error::the image is not built for ESP32-P4 v1.x silicon"; exit 1; }
-          slot=$((0x300000))
-          sz=$(stat -c%s ups-adaptor-p4poe.bin)
-          pct=$((sz * 100 / slot))
-          echo "ups-adaptor-p4poe.bin: $sz bytes, ${pct}% of the $slot-byte slot"
-          [ "$pct" -lt 80 ] || { echo "::error::the image fills ${pct}% of its partition"; exit 1; }
-          name=$(python3 -c "import sys;d=open(sys.argv[1],'rb').read();print(d[0x50:0x70].split(b'\0')[0].decode())" ups-adaptor-p4poe.bin)
-          echo "project_name=$name"
-          [ "$name" = "ups-adaptor-p4poe" ] \
-            || { echo "::error::the image declares '$name', expected 'ups-adaptor-p4poe'"; exit 1; }
-          grep -qa "UPS to ESP32 Module P4-PoE" ups-adaptor-p4poe.bin \
-            || { echo "::error::the image does not contain its board name"; exit 1; }
-          # No S3 board name may be in it: it would be the wrong build.
-          ! grep -qa "UPS to ESP32 Module Rev A" ups-adaptor-p4poe.bin \
-            || { echo "::error::the P4 image contains a Rev A board name"; exit 1; }
-          echo "the P4-PoE image is what it claims to be"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: p4poe
-          path: |
-            ups-adaptor-p4poe.bin
-            ups-adaptor-p4poe-full.bin
-            ups-adaptor-p4poe.elf
-          if-no-files-found: error
-
   build:
     name: build and publish
-    needs: build-p4poe
     runs-on: ubuntu-latest
-    container: espressif/idf:v5.4
+    container: espressif/idf:v5.5.5
     steps:
       - uses: actions/checkout@v4
         with:
@@ -123,12 +42,6 @@ jobs:
       # forever.
       - name: let git read the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      # What the P4-PoE job built. Downloaded here so its files are published
-      # in the same release, and checksummed and version-checked with the rest.
-      - uses: actions/download-artifact@v4
-        with:
-          name: p4poe
 
       # Each target gets its OWN build directory, and names its SDKCONFIG_DEFAULTS
       # explicitly. Both matter. ESP-IDF reads SDKCONFIG_DEFAULTS only when
@@ -196,13 +109,40 @@ jobs:
             0xf000  firmware/build-reva-oled/ota_data_initial.bin \
             0x20000 firmware/build-reva-oled/ups-adaptor-reva-oled.bin
 
+      # Rev B: the same tree with sdkconfig.defaults.revb layered on -- 16 MB
+      # flash, octal PSRAM, its own partition table -- and Tailscale, which every
+      # Rev B release includes (owner, 2026-10-11; off on a board until a key is
+      # entered on its page). Its own build directory and sdkconfig, for the
+      # reason above. board.h refuses a Rev B build that did not load the overlay.
+      - name: build Rev B
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          idf.py -C firmware -B firmware/build-revb \
+                 -DSDKCONFIG="$PWD/firmware/build-revb/sdkconfig" \
+                 -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.tailscale" \
+                 -DUPSA_IMAGE_NAME=ups-adaptor-revb \
+                 -DPROJECT_VER="${GITHUB_REF_NAME}" build
+          grep -qa "Tailscale starting as" firmware/build-revb/ups-adaptor-revb.bin || {
+            echo "::error::the Rev B image has no Tailscale; every Rev B release carries it"; exit 1; }
+          cp firmware/build-revb/ups-adaptor-revb.bin ups-adaptor-revb.bin
+          # the ELF too: a crash on a Rev B board decodes against exactly this build
+          cp firmware/build-revb/ups-adaptor-revb.elf ups-adaptor-revb.elf
+          python -m esptool --chip esp32s3 merge_bin \
+            -o ups-adaptor-revb-full.bin \
+            --flash_mode dio --flash_size 16MB --flash_freq 80m \
+            0x0     firmware/build-revb/bootloader/bootloader.bin \
+            0x8000  firmware/build-revb/partition_table/partition-table.bin \
+            0xf000  firmware/build-revb/ota_data_initial.bin \
+            0x20000 firmware/build-revb/ups-adaptor-revb.bin
+
       # Gates. Each one exists because its absence shipped something that would
       # have needed a person and a cable to recover. They FAIL the release
       # rather than warn: a warning in a log nobody reads is not a gate.
       - name: gate -- rollback must be compiled in
         shell: bash
         run: |
-          for c in firmware/sdkconfig firmware/build-reva-oled/sdkconfig; do
+          for c in firmware/sdkconfig firmware/build-reva-oled/sdkconfig firmware/build-revb/sdkconfig; do
             if ! grep -q "^CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y" "$c"; then
               echo "::error::rollback is NOT enabled in $c."
               echo "::error::Without it a bad image cannot revert, and this project"
@@ -215,7 +155,7 @@ jobs:
       - name: gate -- no bench-only options in a release
         shell: bash
         run: |
-          if grep -q "^CONFIG_UPSA_CRASH_TEST=y" firmware/sdkconfig firmware/build-reva-oled/sdkconfig; then
+          if grep -q "^CONFIG_UPSA_CRASH_TEST=y" firmware/sdkconfig firmware/build-reva-oled/sdkconfig firmware/build-revb/sdkconfig; then
             echo "::error::a release image has the crash-test switch on: it would crash every board"
             exit 1
           fi
@@ -225,17 +165,31 @@ jobs:
           # backwards. Deliberately NOT checked against build-reva-oled: that
           # target exists precisely to carry this set, under its own board
           # identity, which is what makes it safe.
-          if grep -q "^CONFIG_UPSA_REVA_OLED_VCC_FIRST=y" firmware/sdkconfig; then
+          if grep -q "^CONFIG_UPSA_REVA_OLED_VCC_FIRST=y" firmware/sdkconfig firmware/build-revb/sdkconfig; then
             echo "::error::a release image has the Rev A OLED display option set outside the reva-oled target"
             exit 1
           fi
+          # A hub build reads several UPSes through a USB hub. It is a bench and
+          # internal test build ONLY: on the ESP32-S3 it needs a USB-host workaround and has
+          # had very little testing. A release image reads exactly one UPS.
+          for c in firmware/sdkconfig firmware/build-reva-oled/sdkconfig firmware/build-revb/sdkconfig; do
+            n=$(sed -n 's/^CONFIG_UPSA_MAX_UPS=//p' "$c")
+            if [ -n "$n" ] && [ "$n" != "1" ]; then
+              echo "::error::$c reads $n UPSes (CONFIG_UPSA_MAX_UPS): a hub build is never a release"
+              exit 1
+            fi
+          done
           echo "no bench-only options"
 
       - name: gate -- the image must fit with room to grow
         shell: bash
         run: |
-          slot=$((0x1F0000))
-          for f in ups-adaptor-reva.bin ups-adaptor-reva-oled.bin; do
+          # Slot sizes from partitions.csv (Rev A, and Rev A OLED which shares
+          # it) and partitions-revb.csv.
+          for pair in ups-adaptor-reva.bin:$((0x1F0000)) \
+                      ups-adaptor-reva-oled.bin:$((0x1F0000)) \
+                      ups-adaptor-revb.bin:$((0x300000)); do
+            f="${pair%%:*}"; slot="${pair#*:}"
             sz=$(stat -c%s "$f")
             pct=$((sz * 100 / slot))
             echo "$f: $sz bytes, ${pct}% of the $slot-byte slot"
@@ -251,22 +205,25 @@ jobs:
         shell: bash
         run: |
           # v0.02c shipped one board's build under the other's name when there
-          # were two, and now there are two again. A plain Rev A board must
-          # never install the OLED image, and a board running the OLED image
+          # were two, and now there are three. A plain Rev A board must never
+          # install a Rev B image: its N4 has a quarter of the flash that
+          # image's partition table describes. A plain Rev A board must never
+          # install the OLED image either, and a board running the OLED image
           # must never be silently downgraded to a plain Rev A build that
           # leaves its screen dark. Identity is checked from two independent
           # places -- the app descriptor's project name, which the OTA client
           # also enforces on-device, and the BOARD_NAME string the firmware
           # prints.
           fail=0
-          for pair in "ups-adaptor-reva.bin:ups-adaptor-reva:UPS to ESP32 Module Rev A" \
-                      "ups-adaptor-reva-oled.bin:ups-adaptor-reva-oled:UPS to ESP32 Module Rev A (OLED)"; do
+          for pair in "ups-adaptor-reva.bin:ups-adaptor-reva:My UPS Pal Rev A" \
+                      "ups-adaptor-reva-oled.bin:ups-adaptor-reva-oled:My UPS Pal Rev A (OLED)" \
+                      "ups-adaptor-revb.bin:ups-adaptor-revb:My UPS Pal Rev B"; do
             f="${pair%%:*}"; rest="${pair#*:}"; want="${rest%%:*}"; board="${rest#*:}"
             name=$(python3 -c "import sys;d=open(sys.argv[1],'rb').read();print(d[0x50:0x70].split(b'\0')[0].decode())" "$f")
             echo "  $f: project_name=$name"
             [ "$name" = "$want" ] || { echo "::error::$f declares '$name', expected '$want'"; fail=1; }
             grep -qa "$board" "$f" || { echo "::error::$f does not contain '$board'"; fail=1; }
-            for other in "UPS to ESP32 Module Rev A" "UPS to ESP32 Module Rev A (OLED)"; do
+            for other in "My UPS Pal Rev A" "My UPS Pal Rev A (OLED)" "My UPS Pal Rev B"; do
               # "Rev A" is a substring of "Rev A (OLED)"'s own correct name, so
               # skip whenever $other is contained IN $board, not just equal to
               # it -- otherwise the OLED image would always fail against its
@@ -297,7 +254,7 @@ jobs:
       - name: check each image's version matches the tag
         shell: bash
         run: |
-          python3 - "${GITHUB_REF_NAME}" ups-adaptor-reva.bin ups-adaptor-reva-oled.bin ups-adaptor-p4poe.bin <<'PY'
+          python3 - "${GITHUB_REF_NAME}" ups-adaptor-reva.bin ups-adaptor-reva-oled.bin ups-adaptor-revb.bin <<'PY'
           import struct, sys
           tag, bad = sys.argv[1], 0
           for f in sys.argv[2:]:
@@ -357,48 +314,36 @@ jobs:
             exit 1
           fi
           {
-            printf '## What changed\n\n%s\n\n---\n\n' "$notes"
+            # A tag message that brings its own "## What changed" heading (an
+            # introduction above it) is used as written; otherwise it goes
+            # under one. The board abridges the bullets after that heading.
+            if printf '%s' "$notes" | grep -q '^## What changed'; then
+              printf '%s\n\n---\n\n' "$notes"
+            else
+              printf '## What changed\n\n%s\n\n---\n\n' "$notes"
+            fi
             cat <<'STATIC'
-          Firmware for the UPS to ESP32 Module.
+          **Updating a board that is running:** open its web page, go to
+          Firmware, and press Check for updates. The board installs the file
+          for its own target into the spare slot and runs it after a restart.
+          If the new image does not come back, the bootloader reverts to the
+          previous one by itself.
 
-          **Updating a board already running:** open its web UI, go to
-          Firmware, and press Check for updates. The board installs the asset
-          for its own target, writes it to the spare slot, and runs it after a
-          restart. If the new image does not come back, the bootloader reverts
-          to the previous one by itself.
-
-          **First flash, over USB: use the `-full` image.** It contains the
-          bootloader, partition table, OTA selector and the application, and
-          goes to offset 0 with nothing to get wrong:
+          **First flash, over USB: use the `-full` image.** It holds the
+          bootloader, partition table, OTA selector and application, and goes
+          to offset 0:
 
           ```
           esptool.py --chip esp32s3 write_flash 0x0 ups-adaptor-reva-full.bin
           ```
 
-          (`ups-adaptor-reva-oled-full.bin` on a Rev A board with the OLED
-          display fitted; read "OLED module compatibility" in the hardware
-          docs before wiring one.)
+          The plain `.bin` files are the application only, at offset `0x20000`.
+          They are what the board downloads when it updates itself.
 
-          A board fresh from the fab has none of those things, so the plain
-          application binary is not enough on its own.
-
-          **The plain `.bin` files are the application only**, at offset
-          `0x20000`. They are what the OTA client downloads, and what to use
-          if you are replacing the application on a board that is already
-          running.
-
-          `ups-adaptor-reva*` is for the Rev A board, `ups-adaptor-reva-oled*`
-          for a Rev A board with the OLED display fitted. Every image
-          declares its board in its app descriptor, and a device refuses
-          anything that is not its own.
-
-          `ups-adaptor-p4poe*` is for the Waveshare ESP32-P4-ETH board on PoE,
-          a different chip with no Wi-Fi. Its first flash is
-          `esptool.py --chip esp32p4 write_flash 0x0 ups-adaptor-p4poe-full.bin`.
-          It is for ESP32-P4 silicon v1.x; the bootloader refuses a newer chip
-          revision.
-
-          `SHA256SUMS.txt` covers every binary here.
+          `ups-adaptor-reva*` is Rev A, `ups-adaptor-reva-oled*` is Rev A with
+          the OLED fitted, `ups-adaptor-revb*` is Rev B. Every image names its
+          board, and a board refuses anything that is not its own.
+          `SHA256SUMS.txt` covers every binary.
           STATIC
           } > release-notes.md
           # Boards on v0.06 and earlier read GitHub's whole release response
@@ -407,10 +352,26 @@ jobs:
           # The rest of the response is about 8 KB; the notes must leave room.
           sz=$(wc -c < release-notes.md)
           echo "release notes: $sz bytes"
-          if [ "$sz" -gt 5000 ]; then
-            echo "::error::release notes are $sz bytes; keep them under 5000 so older boards can still read the release"
+          if [ "$sz" -gt 3600 ]; then
+            echo "::error::release notes are $sz bytes; keep them under 3600 so older boards can still read the release"
             exit 1
           fi
+
+      # The ELFs decode a crash a board records (components/crashlog), so they
+      # are kept, but NOT as release assets: every asset adds ~2.4 KB to the
+      # release JSON a board reads into a 24 KB buffer. v0.16-rc2 had 13 assets,
+      # served 31 KB, and no board could read it (dev boards said "the release
+      # information is too large to read"; production boards on v0.15.x would
+      # have been stranded the same way). Nine assets is about 22 KB.
+      - name: keep the ELFs
+        uses: actions/upload-artifact@v4
+        with:
+          name: elfs-${{ github.ref_name }}
+          retention-days: 365
+          path: |
+            ups-adaptor-reva.elf
+            ups-adaptor-reva-oled.elf
+            ups-adaptor-revb.elf
 
       - name: publish
         uses: softprops/action-gh-release@v2
@@ -421,10 +382,23 @@ jobs:
             ups-adaptor-reva-full.bin
             ups-adaptor-reva-oled.bin
             ups-adaptor-reva-oled-full.bin
-            ups-adaptor-reva.elf
-            ups-adaptor-reva-oled.elf
-            ups-adaptor-p4poe.bin
-            ups-adaptor-p4poe-full.bin
-            ups-adaptor-p4poe.elf
+            ups-adaptor-revb.bin
+            ups-adaptor-revb-full.bin
             SHA256SUMS.txt
           body_path: release-notes.md
+
+      # What a board will actually receive. Boards cap the response at 24 KB
+      # (v0.15.x and later). Nine assets and the usual notes measured 22621 on
+      # v0.16-rc3; 24000 keeps about 0.5 KB in hand.
+      - name: gate -- the release JSON must fit a board's buffer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sz=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+               "https://api.github.com/repos/${{ github.repository }}/releases/tags/${{ github.ref_name }}" | wc -c)
+          echo "release JSON as a board reads it: $sz bytes (limit 24000)"
+          if [ "$sz" -gt 24000 ]; then
+            echo "::error::the release JSON is $sz bytes; boards read at most 24576, so some would see no update. Remove an asset."
+            exit 1
+          fi

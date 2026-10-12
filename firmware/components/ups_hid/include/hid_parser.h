@@ -46,24 +46,27 @@ typedef enum {
 #define HID_COLL_POWER_SUMMARY   0x24
 #define HID_COLL_NONE            0x00
 
+/* Ordered widest first so it packs to 32 bytes with no holes (it was 40 with
+ * item_type as an enum among the narrow fields): 256 of them are the bulk of
+ * hid_report_map_t. */
 typedef struct {
-    uint16_t        usage_page;
-    uint16_t        usage;
-    uint16_t        collection;   /* nearest significant enclosing collection */
-    uint8_t         report_id;
-    hid_item_type_t item_type;
-    uint16_t        bit_offset;   /* within its own report ID + type */
-    uint16_t        bit_size;
-    int8_t          unit_exponent;
     uint32_t        unit;         /* raw HID Unit field, needed for scaling */
-    int8_t          decimal_shift;/* precomputed: value = raw * 10^shift */
     /* Physical Minimum/Maximum, when the descriptor declares a range that is
      * not the logical one: physical = raw * phys_scale + phys_offset, before
      * decimal_shift. CyberPowers declare their shutdown and startup delays in
      * minutes logically and seconds physically (x60). */
-    bool            has_phys;
     float           phys_scale;
     float           phys_offset;
+    uint16_t        usage_page;
+    uint16_t        usage;
+    uint16_t        collection;   /* nearest significant enclosing collection */
+    uint16_t        bit_offset;   /* within its own report ID + type */
+    uint16_t        bit_size;
+    uint8_t         report_id;
+    uint8_t         item_type;    /* a hid_item_type_t, one byte */
+    int8_t          unit_exponent;
+    int8_t          decimal_shift;/* precomputed: value = raw * 10^shift */
+    bool            has_phys;
     bool            is_signed;
     bool            found;
     /* The full collection path above this field, as NUT writes it:
@@ -73,6 +76,7 @@ typedef struct {
      * utility) from Input.[2] (the bypass). */
     uint8_t         path;
 } hid_field_t;
+_Static_assert(sizeof(hid_field_t) == 32, "hid_field_t should pack to 32 bytes");
 
 /* A collection path: page << 16 | usage per level, outermost first. An
  * indexed collection (data byte >= 0x80, as Eaton uses) adds a node
@@ -88,7 +92,7 @@ typedef struct {
 /* A real APC Back-UPS RS 1000G yields 86 power/battery fields across 44 report
  * IDs, so 48 silently truncated. A PowerCOM (0d9f:0004) yields 189 once
  * Constant-flagged readings are kept (hid_parser.c), so 160 truncated too.
- * About 24 bytes a field: 256 is ~6 KB of static RAM, once. */
+ * 32 bytes a field: 256 is 8 KB of static RAM, once (PSRAM where there is some). */
 #define HID_MAX_FIELDS 256
 
 typedef struct {

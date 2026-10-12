@@ -60,7 +60,11 @@ static void (*s_gw_done)(bool ok);
 
 static void offline_watchdog_cb(void *arg)
 {
-    if (s_state == NETMGR_STA_CONNECTED) return;
+    /* Still online: restart the offline clock from now (see netmgr.c). */
+    if (s_state == NETMGR_STA_CONNECTED) {
+        s_last_online_us = esp_timer_get_time();
+        return;
+    }
     int64_t off = esp_timer_get_time() - s_last_online_us;
     if (off < OFFLINE_REBOOT_US) {
         ESP_LOGW(TAG, "off the network for %llds", (long long)(off / 1000000));

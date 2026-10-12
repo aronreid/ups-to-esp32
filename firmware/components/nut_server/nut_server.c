@@ -7,6 +7,9 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
 #include "lwip/sockets.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -17,6 +20,11 @@
 #include <errno.h>
 #include <ctype.h>
 #include <stdatomic.h>
+#include "sdkconfig.h"
+#if CONFIG_UPSA_TLS
+#include "esp_tls.h"
+#include "tlscert.h"
+#endif
 
 static const char *TAG = "nut";
 
@@ -28,6 +36,61 @@ static _Atomic int s_clients;
 
 #define NUT_MAX_CLIENTS 4           /* the listen() backlog, not a cap */
 #define NUT_UPS_NAME    "ups"
+
+/* Every board serves NUT from a pool of workers, one client each. A worker is
+ * made the first time that many clients are connected at once and is never
+ * deleted; the pool is also the cap, and a client beyond it is refused.
+ *
+ * Why not a task per client, as Rev A had: measured on Rev B (2026-10-11), a
+ * task per client cost about 12 KB of internal RAM per STARTTLS client (a
+ * 5 KB stack, then a 6 KB one for TLS, and the reply buffers). Ten clients
+ * took a single-UPS board to 4.6 KB free; on the three-UPS Tailscale bench
+ * build the third STARTTLS client found no 6 KB block at all ("no memory for
+ * a TLS client"). Anyone on the LAN can open connections, so with no cap that
+ * was also a way to starve the board. And a task with a PSRAM stack that
+ * deletes itself goes through vTaskDeleteWithCaps(), which makes a helper
+ * task in internal RAM and abort()s if it cannot: a client hanging up could
+ * then crash a board short of memory. Workers never delete themselves.
+ *
+ * With PSRAM the stacks and each client's buffers are there. That is safe
+ * because nothing a client reaches writes or reads flash (a task with a
+ * PSRAM stack must not run while the cache is off): auth checks an in-memory
+ * hash, INSTCMD and SET VAR are queued to ups_task (ups_hid_command ->
+ * call_task), readings come from ups_hid's in-RAM snapshot, the certificate
+ * is read from RAM (tlscert_get), and OTA only counts the request
+ * (ota_note_request_served). Without PSRAM (Rev A) there are fewer workers,
+ * in internal RAM, made only as clients arrive. */
+#if CONFIG_SPIRAM
+#define NUT_WORKERS      6
+#define NUT_STACK_CAPS   (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#else
+#define NUT_WORKERS      3
+#define NUT_STACK_CAPS   (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#endif
+#if CONFIG_UPSA_TLS
+/* A TLS session runs on top of the plain one on the same worker: measured
+ * on the first Rev B board (2026-10-10), 3.2 KB used through the handshake
+ * and LIST VAR, LIST CMD, on top of the plain path's frames. The disconnect
+ * line logs what is left. */
+#define NUT_WORKER_STACK 8192
+#else
+/* 5 KB, not 4: two clients listing every variable took a 4 KB stack to
+ * within 64 bytes of overflowing (memdiag, v0.08) -- a 1.4 KB reply buffer,
+ * the UPS snapshot, and newlib formatting floats, which is stack-hungry. */
+#define NUT_WORKER_STACK 5120
+#endif
+static QueueHandle_t s_accepted;
+static int s_workers;               /* made so far; only nut_listen touches it */
+
+/* A client's buffers: PSRAM where there is some, internal RAM otherwise. */
+static void *conn_calloc(size_t n, size_t size)
+{
+#if CONFIG_SPIRAM
+    void *p = heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) return p;
+#endif
+    return calloc(n, size);
+}
 
 /* A client that has gone without closing (a NAS that lost power, a Wi-Fi drop
  * that ate its FIN) is found by keepalive: first probe after a minute idle,
@@ -189,7 +252,6 @@ static const char *test_word(uint8_t t)
     return (t < sizeof(w) / sizeof(w[0])) ? w[t] : NULL;
 }
 
-static void sendall(int sock, const char *s) { send(sock, s, strlen(s), 0); }
 
 static int emit_str(char *buf, size_t cap, const char *name, const char *val)
 {
@@ -311,8 +373,41 @@ typedef struct {
      * heap below the stack and asserted in malloc a moment later. */
     char *buf;
     char *all;
+    nut_linebuf_t *lb;      /* the part-line carried between reads */
+#if CONFIG_UPSA_TLS
+    esp_tls_t *tls;         /* after STARTTLS; NULL in the clear */
+    bool upgrade;           /* STARTTLS accepted: hand over to a TLS task */
+#endif
 } nut_conn_t;
 #define NUT_BUF 1400
+
+/* Every reply goes out through these, in the clear or, after STARTTLS, over
+ * TLS. */
+static void sendn(nut_conn_t *c, const char *s, size_t n)
+{
+#if CONFIG_UPSA_TLS
+    if (c->tls) {
+        while (n) {
+            ssize_t w = esp_tls_conn_write(c->tls, s, n);
+            if (w <= 0) return;
+            s += w;
+            n -= (size_t)w;
+        }
+        return;
+    }
+#endif
+    send(c->sock, s, n, 0);
+}
+
+static void sendall(nut_conn_t *c, const char *s) { sendn(c, s, strlen(s)); }
+
+static int conn_recv(nut_conn_t *c, char *rx, size_t cap)
+{
+#if CONFIG_UPSA_TLS
+    if (c->tls) return (int)esp_tls_conn_read(c->tls, rx, cap);
+#endif
+    return recv(c->sock, rx, cap, 0);
+}
 
 /* INSTCMD and SET VAR go through here. With the optional login off (the
  * default) everything is allowed, as before; with it on, the connection's
@@ -321,9 +416,9 @@ static bool nut_may_write(nut_conn_t *c)
 {
     switch (auth_nut_write(c->have_user ? c->user : NULL, c->have_pass ? c->pass : NULL)) {
     case AUTHC_NUT_ALLOW:             return true;
-    case AUTHC_NUT_USERNAME_REQUIRED: sendall(c->sock, "ERR USERNAME-REQUIRED\n"); break;
-    case AUTHC_NUT_PASSWORD_REQUIRED: sendall(c->sock, "ERR PASSWORD-REQUIRED\n"); break;
-    default:                          sendall(c->sock, "ERR ACCESS-DENIED\n"); break;
+    case AUTHC_NUT_USERNAME_REQUIRED: sendall(c, "ERR USERNAME-REQUIRED\n"); break;
+    case AUTHC_NUT_PASSWORD_REQUIRED: sendall(c, "ERR PASSWORD-REQUIRED\n"); break;
+    default:                          sendall(c, "ERR ACCESS-DENIED\n"); break;
     }
     return false;
 }
@@ -331,7 +426,6 @@ static bool nut_may_write(nut_conn_t *c)
 /* Returns false when the connection should close (LOGOUT). */
 static bool handle_line(nut_conn_t *c, char *line)
 {
-    int sock = c->sock;
     /* A NUT client being answered is evidence a fresh image works, for the
      * OTA confirm gate, exactly as a page view is. */
     ota_note_request_served();
@@ -352,21 +446,39 @@ static bool handle_line(nut_conn_t *c, char *line)
     if (!strcmp(a[0], "VER")) {
         const esp_app_desc_t *app = esp_app_get_description();
         snprintf(buf, NUT_BUF,
-                 "UPS to ESP32 Module %s - NUT compatible - http://networkupstools.org/\n",
+                 "My UPS Pal %s - NUT compatible - http://networkupstools.org/\n",
                  app->version);
-        sendall(sock, buf);
+        sendall(c, buf);
 
     } else if (!strcmp(a[0], "NETVER") || !strcmp(a[0], "PROTVER")) {
-        sendall(sock, "1.3\n");
+        sendall(c, "1.3\n");
 
     } else if (!strcmp(a[0], "HELP")) {
-        sendall(sock, "Commands: HELP VER NETVER LIST GET SET INSTCMD "
+        sendall(c, "Commands: HELP VER NETVER LIST GET SET INSTCMD "
                       "LOGIN LOGOUT USERNAME PASSWORD STARTTLS\n");
 
     } else if (!strcmp(a[0], "STARTTLS")) {
+#if CONFIG_UPSA_TLS
+        /* As upsd: OK STARTTLS, then the TLS handshake on the same socket,
+         * with the board's own certificate (components/tlscert). The rest
+         * of the connection runs on a task with the stack a handshake
+         * needs; connections that never ask for TLS keep the small one. */
+        const uint8_t *crt, *key;
+        size_t crt_len, key_len;
+        if (c->tls) {
+            sendall(c, "ERR ALREADY-SSL-MODE\n");
+        } else if (!tlscert_get(&crt, &crt_len, &key, &key_len)) {
+            sendall(c, "ERR FEATURE-NOT-CONFIGURED\n");
+        } else {
+            sendall(c, "OK STARTTLS\n");
+            c->upgrade = true;
+            return false;
+        }
+#else
         /* upsd's answer when it has no certificate: clients carry on in
          * the clear, as they would with real upsd. */
-        sendall(sock, "ERR FEATURE-NOT-CONFIGURED\n");
+        sendall(c, "ERR FEATURE-NOT-CONFIGURED\n");
+#endif
 
     } else if (!strcmp(a[0], "USERNAME") || !strcmp(a[0], "PASSWORD")) {
         /* Always OK, as upsd answers: the check happens at INSTCMD or SET VAR
@@ -378,18 +490,18 @@ static bool handle_line(nut_conn_t *c, char *line)
         char *dst = is_user ? c->user : c->pass;
         bool *have = is_user ? &c->have_user : &c->have_pass;
         if (argc < 2) {
-            sendall(sock, "ERR INVALID-ARGUMENT\n");
+            sendall(c, "ERR INVALID-ARGUMENT\n");
         } else if (*have) {
-            sendall(sock, is_user ? "ERR ALREADY-SET-USERNAME\n" : "ERR ALREADY-SET-PASSWORD\n");
+            sendall(c, is_user ? "ERR ALREADY-SET-USERNAME\n" : "ERR ALREADY-SET-PASSWORD\n");
         } else {
             strncpy(dst, a[1], cap - 1);
             dst[cap - 1] = '\0';
             *have = true;
-            sendall(sock, "OK\n");
+            sendall(c, "OK\n");
         }
 
     } else if (!strcmp(a[0], "LOGIN")) {
-        sendall(sock, argc >= 2 && !strcmp(a[1], NUT_UPS_NAME)
+        sendall(c, argc >= 2 && !strcmp(a[1], NUT_UPS_NAME)
                       ? "OK\n" : "ERR UNKNOWN-UPS\n");
 
     } else if (!strcmp(a[0], "PRIMARY") || !strcmp(a[0], "MASTER")) {
@@ -397,12 +509,12 @@ static bool handle_line(nut_conn_t *c, char *line)
          * refused as an unknown command, which upsmon logs as an alert and
          * answers by skipping that poll. Nothing here is granted that a read
          * could not already do; INSTCMD still asks for the login. */
-        if (argc < 2 || strcmp(a[1], NUT_UPS_NAME)) sendall(sock, "ERR UNKNOWN-UPS\n");
-        else sendall(sock, a[0][0] == 'P' ? "OK PRIMARY-GRANTED\n" : "OK MASTER-GRANTED\n");
+        if (argc < 2 || strcmp(a[1], NUT_UPS_NAME)) sendall(c, "ERR UNKNOWN-UPS\n");
+        else sendall(c, a[0][0] == 'P' ? "OK PRIMARY-GRANTED\n" : "OK MASTER-GRANTED\n");
 
     } else if (!strcmp(a[0], "LOGOUT")) {
         /* upsd closes the connection after this, and clients expect it to. */
-        sendall(sock, "OK Goodbye\n");
+        sendall(c, "OK Goodbye\n");
         return false;
 
     } else if (!strcmp(a[0], "LIST") && argc >= 2 && !strcmp(a[1], "UPS")) {
@@ -410,15 +522,15 @@ static bool handle_line(nut_conn_t *c, char *line)
         ups_desc(&d, desc, sizeof(desc));
         snprintf(buf, NUT_BUF, "BEGIN LIST UPS\nUPS %s \"%s\"\nEND LIST UPS\n",
                  NUT_UPS_NAME, desc);
-        sendall(sock, buf);
+        sendall(c, buf);
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "VAR")) {
-        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
-        if (stale(&d)) { sendall(sock, "ERR DATA-STALE\n"); return true; }
+        if (!named_ok) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
+        if (stale(&d)) { sendall(c, "ERR DATA-STALE\n"); return true; }
         snprintf(buf, NUT_BUF, "BEGIN LIST VAR %s\n", NUT_UPS_NAME);
-        sendall(sock, buf);
+        sendall(c, buf);
         build_vars(&d, buf, NUT_BUF);
-        sendall(sock, buf);
+        sendall(c, buf);
         /* Then everything NUT's own table for this UPS found (ups_vartab.h),
          * a line at a time so the list costs no stack however long it is.
          * The fixed set above wins where both have a name. */
@@ -431,43 +543,43 @@ static bool handle_line(nut_conn_t *c, char *line)
             if (strstr(buf, key)) continue;
             nut_quote(q, sizeof(q), vv);
             snprintf(line, sizeof(line), "VAR %s %s \"%s\"\n", NUT_UPS_NAME, vn, q);
-            sendall(sock, line);
+            sendall(c, line);
         }
         snprintf(buf, NUT_BUF, "END LIST VAR %s\n", NUT_UPS_NAME);
-        sendall(sock, buf);
+        sendall(c, buf);
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "CMD")) {
-        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
+        if (!named_ok) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
         snprintf(buf, NUT_BUF, "BEGIN LIST CMD %s\n", NUT_UPS_NAME);
-        sendall(sock, buf);
+        sendall(c, buf);
         for (size_t i = 0; i < sizeof(NUT_CMDS) / sizeof(NUT_CMDS[0]); i++) {
             if (!(d.caps & NUT_CMDS[i].cap)) continue;   /* only what it can do */
             snprintf(buf, NUT_BUF, "CMD %s %s\n", NUT_UPS_NAME, NUT_CMDS[i].name);
-            sendall(sock, buf);
+            sendall(c, buf);
         }
         snprintf(buf, NUT_BUF, "END LIST CMD %s\n", NUT_UPS_NAME);
-        sendall(sock, buf);
+        sendall(c, buf);
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "RW")) {
-        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
+        if (!named_ok) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
         snprintf(buf, NUT_BUF, "BEGIN LIST RW %s\n", NUT_UPS_NAME);
-        sendall(sock, buf);
+        sendall(c, buf);
         if ((d.caps & UPS_CAP_LOWBATT) && ups_valid(d.lowbatt_limit)) {
             snprintf(buf, NUT_BUF, "RW %s battery.charge.low \"%.0f\"\n",
                      NUT_UPS_NAME, d.lowbatt_limit);
-            sendall(sock, buf);
+            sendall(c, buf);
         }
         snprintf(buf, NUT_BUF, "END LIST RW %s\n", NUT_UPS_NAME);
-        sendall(sock, buf);
+        sendall(c, buf);
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "CLIENT")) {
         snprintf(buf, NUT_BUF, "BEGIN LIST CLIENT %s\nEND LIST CLIENT %s\n",
                  NUT_UPS_NAME, NUT_UPS_NAME);
-        sendall(sock, buf);
+        sendall(c, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "VAR")) {
-        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
-        if (stale(&d)) { sendall(sock, "ERR DATA-STALE\n"); return true; }
+        if (!named_ok) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
+        if (stale(&d)) { sendall(c, "ERR DATA-STALE\n"); return true; }
         /* Built from the same function as LIST VAR, so a variable can never
          * appear in one and not the other. */
         char *all = c->all;
@@ -480,16 +592,16 @@ static bool handle_line(nut_conn_t *c, char *line)
             if (ups_hid_var_find(a[3], vv, sizeof(vv))) {
                 nut_quote(q, sizeof(q), vv);
                 snprintf(buf, NUT_BUF, "VAR %s %s \"%s\"\n", NUT_UPS_NAME, a[3], q);
-                sendall(sock, buf);
+                sendall(c, buf);
             } else {
-                sendall(sock, "ERR VAR-NOT-SUPPORTED\n");
+                sendall(c, "ERR VAR-NOT-SUPPORTED\n");
             }
             return true;
         }
         char *end = strchr(hit, '\n');
         size_t len = end ? (size_t)(end - hit + 1) : strlen(hit);
         (void)wn;
-        send(sock, hit, len, 0);
+        sendn(c, hit, len);
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "TYPE")) {
         /* PeaNUT asks this of every variable LIST VAR gives it, on the same
@@ -497,11 +609,11 @@ static bool handle_line(nut_conn_t *c, char *line)
          * whole UPS showed "Device Unreachable" until this was answered.
          * As upsd does (netget.c): RW for a writable one, then STRING:n for
          * text, NUMBER otherwise. */
-        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
-        if (stale(&d)) { sendall(sock, "ERR DATA-STALE\n"); return true; }
+        if (!named_ok) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
+        if (stale(&d)) { sendall(c, "ERR DATA-STALE\n"); return true; }
         char v[64];
         if (!var_value(&d, a[3], c->all, NUT_BUF, v, sizeof(v))) {
-            sendall(sock, "ERR VAR-NOT-SUPPORTED\n");
+            sendall(c, "ERR VAR-NOT-SUPPORTED\n");
             return true;
         }
         char *end;
@@ -510,16 +622,16 @@ static bool handle_line(nut_conn_t *c, char *line)
         bool rw = !strcmp(a[3], "battery.charge.low") && (d.caps & UPS_CAP_LOWBATT);
         snprintf(buf, NUT_BUF, "TYPE %s %s%s %s\n", NUT_UPS_NAME, a[3],
                  rw ? " RW" : "", num ? "NUMBER" : "STRING:64");
-        sendall(sock, buf);
+        sendall(c, buf);
 
     } else if (!strcmp(a[0], "LIST") && argc >= 4 &&
                (!strcmp(a[1], "ENUM") || !strcmp(a[1], "RANGE"))) {
         /* No variable here has a list of allowed values or a range: an empty
          * list, as upsd gives for one without, not an error. */
-        if (!named_ok) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
+        if (!named_ok) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
         snprintf(buf, NUT_BUF, "BEGIN LIST %s %s %s\nEND LIST %s %s %s\n",
                  a[1], NUT_UPS_NAME, a[3], a[1], NUT_UPS_NAME, a[3]);
-        sendall(sock, buf);
+        sendall(c, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "DESC")) {
         const char *desc = "Description unavailable";
@@ -527,30 +639,30 @@ static bool handle_line(nut_conn_t *c, char *line)
             if (!strcmp(NUT_DESCS[i].name, a[3])) { desc = NUT_DESCS[i].desc; break; }
         }
         snprintf(buf, NUT_BUF, "DESC %s %s \"%s\"\n", NUT_UPS_NAME, a[3], desc);
-        sendall(sock, buf);
+        sendall(c, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 3 && !strcmp(a[1], "UPSDESC")) {
         char desc[160];
         ups_desc(&d, desc, sizeof(desc));
         snprintf(buf, NUT_BUF, "UPSDESC %s \"%s\"\n", NUT_UPS_NAME, desc);
-        sendall(sock, buf);
+        sendall(c, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 3 && !strcmp(a[1], "NUMLOGINS")) {
         snprintf(buf, NUT_BUF, "NUMLOGINS %s 1\n", NUT_UPS_NAME);
-        sendall(sock, buf);
+        sendall(c, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "CMDDESC")) {
         snprintf(buf, NUT_BUF, "CMDDESC %s %s \"%s\"\n",
                  NUT_UPS_NAME, a[3], a[3]);
-        sendall(sock, buf);
+        sendall(c, buf);
 
     } else if (!strcmp(a[0], "INSTCMD") && argc >= 3) {
         const nut_cmd_t *cmd = NULL;
         for (size_t i = 0; i < sizeof(NUT_CMDS) / sizeof(NUT_CMDS[0]); i++) {
             if (!strcmp(NUT_CMDS[i].name, a[2])) { cmd = &NUT_CMDS[i]; break; }
         }
-        if (strcmp(a[1], NUT_UPS_NAME)) sendall(sock, "ERR UNKNOWN-UPS\n");
-        else if (!cmd)                  sendall(sock, "ERR CMD-NOT-SUPPORTED\n");
+        if (strcmp(a[1], NUT_UPS_NAME)) sendall(c, "ERR UNKNOWN-UPS\n");
+        else if (!cmd)                  sendall(c, "ERR CMD-NOT-SUPPORTED\n");
         else if (!nut_may_write(c))     { /* refusal already sent */ }
         else {
             /* No INSTCMD here takes an argument. load.off carries an optional
@@ -560,25 +672,25 @@ static bool handle_line(nut_conn_t *c, char *line)
              * same value in both branches, which looked like it handled the
              * delay and did nothing at all.) */
             esp_err_t err = ups_hid_command(cmd->cmd, 0);
-            sendall(sock, err == ESP_OK ? "OK\n"
+            sendall(c, err == ESP_OK ? "OK\n"
                         : err == ESP_ERR_NOT_SUPPORTED ? "ERR CMD-NOT-SUPPORTED\n"
                         : "ERR INSTCMD-FAILED\n");
         }
 
     } else if (!strcmp(a[0], "SET") && argc >= 5 && !strcmp(a[1], "VAR")) {
-        if (strcmp(a[2], NUT_UPS_NAME)) { sendall(sock, "ERR UNKNOWN-UPS\n"); return true; }
+        if (strcmp(a[2], NUT_UPS_NAME)) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
         if (strcmp(a[3], "battery.charge.low")) {
-            sendall(sock, "ERR VAR-NOT-SUPPORTED\n");
+            sendall(c, "ERR VAR-NOT-SUPPORTED\n");
             return true;
         }
         if (!nut_may_write(c)) return true;
         esp_err_t err = ups_hid_command(UPS_CMD_LOWBATT_LIMIT, atoi(a[4]));
-        sendall(sock, err == ESP_OK              ? "OK\n"
+        sendall(c, err == ESP_OK              ? "OK\n"
                     : err == ESP_ERR_INVALID_ARG ? "ERR INVALID-ARGUMENT\n"
                                                  : "ERR SET-FAILED\n");
 
     } else {
-        sendall(sock, "ERR UNKNOWN-COMMAND\n");
+        sendall(c, "ERR UNKNOWN-COMMAND\n");
     }
     return true;
 }
@@ -588,53 +700,136 @@ static bool on_line(void *ctx, char *line, bool overlong)
 {
     nut_conn_t *c = ctx;
     if (overlong) {
-        sendall(c->sock, "ERR INVALID-ARGUMENT\n");
+        sendall(c, "ERR INVALID-ARGUMENT\n");
         return true;
     }
     ESP_LOGD(TAG, "<- %s", strncasecmp(line, "PASSWORD", 8) ? line : "PASSWORD (hidden)");
     return handle_line(c, line);
 }
 
-static void nut_client_task(void *arg)
+/* The connection's end, whichever task it is on. */
+static void conn_end(nut_conn_t *c)
 {
-    int sock = (int)(intptr_t)arg;
-    char rx[128];
-    nut_conn_t conn = { .sock = sock };
-    conn.buf = malloc(NUT_BUF);
-    conn.all = malloc(NUT_BUF);
-    /* The part-line carried between reads: on the heap with the reply
-     * buffers, not on this task's stack, which has overflowed before. */
-    nut_linebuf_t *lb = calloc(1, sizeof(*lb));
-    if (!conn.buf || !conn.all || !lb) {
-        ESP_LOGE(TAG, "no memory for a client; closing it");
-        free(conn.buf);
-        free(conn.all);
-        free(lb);
-        s_clients--;
-        close(sock);
-        vTaskDelete(NULL);
-        return;
-    }
-
-    for (;;) {
-        int n = recv(sock, rx, sizeof(rx), 0);
-        if (n <= 0) break;                  /* closed, reset, or idle too long */
-        if (!nut_line_feed(lb, rx, (size_t)n, on_line, &conn)) break;
-    }
-
-    free(conn.buf);
-    free(conn.all);
-    memset(lb, 0, sizeof(*lb));             /* may hold a PASSWORD line */
-    free(lb);
-    memset(rx, 0, sizeof(rx));
-    memset(&conn, 0, sizeof(conn));        /* the password was on this stack */
+#if CONFIG_UPSA_TLS
+    if (c->tls) esp_tls_server_session_delete(c->tls);
+#endif
+    if (c->sock >= 0) close(c->sock);
+    free(c->buf);
+    free(c->all);
+    if (c->lb) memset(c->lb, 0, sizeof(*c->lb));    /* may hold a PASSWORD line */
+    free(c->lb);
+    memset(c, 0, sizeof(*c));                       /* and the password itself */
+    free(c);
     s_clients--;
     /* Headroom left on this task's stack at its deepest, in bytes: a real
      * number to size it by, after it overflowed once. */
     ESP_LOGI(TAG, "client disconnected (%d left, stack headroom %u)", (int)s_clients,
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
-    close(sock);
-    vTaskDelete(NULL);
+}
+
+/* Read and answer lines until the client goes. */
+static void serve(nut_conn_t *c)
+{
+    char rx[128];
+    for (;;) {
+        int n = conn_recv(c, rx, sizeof(rx));
+        if (n <= 0) break;                  /* closed, reset, or idle too long */
+        if (!nut_line_feed(c->lb, rx, (size_t)n, on_line, c)) break;
+    }
+    memset(rx, 0, sizeof(rx));
+}
+
+#if CONFIG_UPSA_TLS
+/* A client that says STARTTLS and then never starts the handshake. */
+#define NUT_HANDSHAKE_S 10
+
+/* The TLS part of a connection, on whichever task has it. Ends the
+ * connection. */
+static void tls_run(nut_conn_t *c)
+{
+    const uint8_t *crt, *key;
+    size_t crt_len, key_len;
+    struct timeval hs = { .tv_sec = NUT_HANDSHAKE_S }, idle = { .tv_sec = NUT_IDLE_S };
+    setsockopt(c->sock, SOL_SOCKET, SO_RCVTIMEO, &hs, sizeof(hs));
+    c->tls = tlscert_get(&crt, &crt_len, &key, &key_len) ? esp_tls_init() : NULL;
+    if (c->tls) {
+        esp_tls_cfg_server_t cfg = {
+            .servercert_buf = crt, .servercert_bytes = crt_len,
+            .serverkey_buf = key,  .serverkey_bytes = key_len,
+            .tls_handshake_timeout_ms = NUT_HANDSHAKE_S * 1000,
+        };
+        if (esp_tls_server_session_create(&cfg, c->sock, c->tls) != 0) {
+            ESP_LOGW(TAG, "STARTTLS handshake failed");
+            esp_tls_server_session_delete(c->tls);
+            c->tls = NULL;
+            conn_end(c);
+            return;
+        }
+        setsockopt(c->sock, SOL_SOCKET, SO_RCVTIMEO, &idle, sizeof(idle));
+        ESP_LOGI(TAG, "client is on TLS");
+        serve(c);
+    }
+    conn_end(c);
+}
+
+#endif
+
+/* One client, start to finish, on whichever task has it. */
+static void client_run(int sock)
+{
+    nut_conn_t *c = conn_calloc(1, sizeof(*c));
+    if (c) {
+        c->sock = sock;
+        c->buf = conn_calloc(1, NUT_BUF);
+        c->all = conn_calloc(1, NUT_BUF);
+        /* On the heap with the reply buffers, not on this task's stack,
+         * which has overflowed before. */
+        c->lb = conn_calloc(1, sizeof(*c->lb));
+    }
+    if (!c || !c->buf || !c->all || !c->lb) {
+        ESP_LOGE(TAG, "no memory for a client; closing it");
+        if (c) conn_end(c);
+        else { s_clients--; close(sock); }
+        return;
+    }
+
+    serve(c);
+#if CONFIG_UPSA_TLS
+    if (c->upgrade) {
+        c->upgrade = false;
+        /* Anything after STARTTLS in the same read came in the clear and is
+         * not part of the TLS stream. */
+        memset(c->lb, 0, sizeof(*c->lb));
+        tls_run(c);                     /* a worker's stack has room for it */
+        return;
+    }
+#endif
+    conn_end(c);
+}
+
+/* Never returns and is never deleted (see NUT_WORKERS). */
+static void nut_worker_task(void *arg)
+{
+    for (;;) {
+        int sock;
+        if (xQueueReceive(s_accepted, &sock, portMAX_DELAY) == pdTRUE) client_run(sock);
+    }
+}
+
+/* Make one more worker. Only nut_listen calls it. */
+static bool add_worker(void)
+{
+    char name[] = "nut_w0";
+    name[5] = (char)('0' + s_workers);
+#if CONFIG_SPIRAM
+    BaseType_t r = xTaskCreatePinnedToCoreWithCaps(nut_worker_task, name, NUT_WORKER_STACK, NULL,
+                                                   4, NULL, tskNO_AFFINITY, NUT_STACK_CAPS);
+#else
+    BaseType_t r = xTaskCreate(nut_worker_task, name, NUT_WORKER_STACK, NULL, 4, NULL);
+#endif
+    if (r != pdPASS) return false;
+    s_workers++;
+    return true;
 }
 
 static void nut_listen_task(void *arg)
@@ -681,18 +876,26 @@ static void nut_listen_task(void *arg)
         struct timeval idle = { .tv_sec = NUT_IDLE_S };
         setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &idle, sizeof(idle));
 
+        if (s_clients >= NUT_WORKERS) {
+            ESP_LOGW(TAG, "%d clients already, refusing %s", NUT_WORKERS,
+                     inet_ntoa(peer.sin_addr));
+            close(sock);
+            continue;
+        }
+        /* Every worker busy: make the next one. s_clients only falls
+         * meanwhile (a worker finishing), so at worst one is made a moment
+         * early; it is kept either way. */
+        if (s_clients >= s_workers && !add_worker()) {
+            ESP_LOGW(TAG, "no memory for a NUT worker, refusing %s",
+                     inet_ntoa(peer.sin_addr));
+            close(sock);
+            continue;
+        }
         ESP_LOGI(TAG, "client from %s", inet_ntoa(peer.sin_addr));
         s_clients++;
-        /* 5 KB, not 4: two clients listing every variable took a 4 KB stack
-         * to within 64 bytes of overflowing (memdiag, v0.08) -- a 1.4 KB reply
-         * buffer, the UPS snapshot, and newlib formatting floats, which is
-         * stack-hungry. One more nested call would have crashed the board. */
-        if (xTaskCreate(nut_client_task, "nut_cli", 5120,
-                        (void *)(intptr_t)sock, 4, NULL) != pdPASS) {
-            ESP_LOGW(TAG, "out of memory for client, dropping");
-            s_clients--;
-            close(sock);
-        }
+        /* Never blocks: at most NUT_WORKERS sockets are connected, queued or
+         * served, and the queue holds that many. */
+        xQueueSend(s_accepted, &sock, portMAX_DELAY);
     }
 }
 
@@ -702,7 +905,12 @@ const char *nut_server_ups_name(void) { return NUT_UPS_NAME; }
 
 esp_err_t nut_server_start(uint16_t port)
 {
-    if (xTaskCreate(nut_listen_task, "nut_listen", 4096,
+    /* Workers are made as clients arrive (nut_listen), not here. */
+    s_accepted = xQueueCreate(NUT_WORKERS, sizeof(int));
+    if (!s_accepted) return ESP_ERR_NO_MEM;
+    /* 3 KB: accept, setsockopt, a log line with inet_ntoa, and making a
+     * worker. No client is served on it. */
+    if (xTaskCreate(nut_listen_task, "nut_listen", 3072,
                     (void *)(uintptr_t)port, 5, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }

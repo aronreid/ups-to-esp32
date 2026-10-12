@@ -1,4 +1,4 @@
-# UPS to ESP32 Module <img src="docs/img/flag-ca.svg" height="22" alt="Canadian flag">
+# My UPS Pal <img src="docs/img/flag-ca.svg" height="22" alt="Canadian flag">
 
 [![Licence: GPL-3.0-or-later](https://img.shields.io/badge/firmware-GPL--3.0--or--later-blue)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/aronreid/ups-to-esp32?include_prereleases&label=latest%20release)](../../releases)
@@ -6,6 +6,9 @@
 
 **Put a USB-only UPS on your network for the cost of a $6 board: no Pi, no SD card to
 corrupt, no vendor network card that costs more than the UPS.**
+
+My UPS Pal was called the UPS to ESP32 Module until October 2026. Boards on the old name
+keep updating as before.
 
 Plug it into your UPS's USB port and it speaks the real Network UPS Tools protocol on
 TCP 3493, so Home Assistant, Synology, TrueNAS, unraid and `upsmon` see a normal `upsd`
@@ -108,12 +111,14 @@ to drop, so there is no `-noname` variant.
 
 | File | What it is |
 |---|---|
-| `ups-adaptor-tray.stl` | the tray, for sitting on a shelf |
-| `ups-adaptor-tray-wall.stl` | **wall-mount tray**: two countersunk holes for #6 / 3.5 mm flat-head wood screws, 23 mm apart on the centreline. Screw the empty tray to the wall, drop the board in, snap the cover on: the screws end up hidden inside |
-| `ups-adaptor-cover.stl` | the cover, with light pipes over the LEDs and pinholes for RESET and BOOT |
-| `ups-adaptor-lightpipes.stl` | two 3 mm light pipes for the plain STL covers above, printed in clear PETG and pressed into the light pipe guides |
-| `ups-adaptor-cover-3color.3mf` | the plain cover as a three-colour Bambu Studio / Orca project: STATUS, FAULT, RESET and BOOT inlaid into the top in filament 2, and the light pipes printed straight into the case in filament 3, no rod to press in. Just a thin plug right inside each light pipe's chamfered opening, printed in the first layers against the bed; the guide tube stays open below it down to the LED, so it reads as a lit window rather than a full clear rod |
-| `ups-adaptor-cover-blank.stl`, `ups-adaptor-cover-oled-blank.stl` | the same covers with no words at all |
+| `ups-adaptor-reva-tray.stl` | the tray, for sitting on a shelf |
+| `ups-adaptor-reva-tray-wall.stl` | **wall-mount tray**: two countersunk holes for #6 / 3.5 mm flat-head wood screws, 23 mm apart on the centreline. Screw the empty tray to the wall, drop the board in, snap the cover on: the screws end up hidden inside |
+| `ups-adaptor-reva-cover.stl` | the cover, with light pipes over the LEDs and pinholes for RESET and BOOT |
+| `ups-adaptor-reva-lightpipes.stl` | two 3 mm light pipes for the plain STL covers above, printed in clear PETG and pressed into the light pipe guides |
+| `ups-adaptor-reva-cover-3color.3mf` | the plain cover as a three-colour Bambu Studio / Orca project: STATUS, FAULT, RESET and BOOT inlaid into the top in filament 2, and the light pipes printed straight into the case in filament 3, no rod to press in. Just a thin plug right inside each light pipe's chamfered opening, printed in the first layers against the bed; the guide tube stays open below it down to the LED, so it reads as a lit window rather than a full clear rod |
+| `ups-adaptor-reva-cover-blank.stl`, `ups-adaptor-reva-cover-oled-blank.stl` | the same covers with no words at all |
+
+There is also an OLED cover, with a window for a display on J3, but it isn't published here. The display is disabled in firmware on every board shipped so far (wired to the wrong pins), so there is nothing to fit it to yet.
 
 There is also an OLED cover, with a window for a display on J3, but it isn't published here. The display is disabled in firmware on every board shipped so far (wired to the wrong pins), so there is nothing to fit it to yet.
 
@@ -175,24 +180,6 @@ silkscreen and fab outputs all come from source, not a hand-edited `.kicad_pcb`.
 esptool.py --chip esp32s3 write_flash 0x0 ups-adaptor-reva-full.bin
 ```
 
-**ESP32-P4 on PoE (test build).** A second target runs on the Waveshare
-ESP32-P4-ETH development board, which is a bought board rather than ours. One
-Ethernet cable from a PoE switch powers it and carries the network. It has no
-Wi-Fi, so there is no setup step: it takes an address by DHCP and answers at
-`http://ups-esp32-XXXX.local/`, with the same web page and NUT server. Download
-`ups-adaptor-p4poe-full.bin` and write it to offset 0:
-
-```sh
-esptool.py --chip esp32p4 write_flash 0x0 ups-adaptor-p4poe-full.bin
-```
-
-It needs ESP32-P4 silicon v1.x, which is what these boards carry. The UPS
-plugs into the board's small 4-pin USB header (1.25mm pitch, marked V, D-, D+,
-G) through a cable to a USB-A socket. The USB-C port on the board is only the
-serial port for flashing and cannot talk to a UPS. That header's 5V is always
-on, so unlike Rev A this target cannot power-cycle the UPS's USB. It has been
-run on the bench with no UPS attached so far, so treat it as a test build and
-tell us what you see.
 
 **Then, with no cable at all:** join the `ups-esp32-XXXX` access point, open
 `http://192.168.4.1/`, pick your network. The board joins it while the setup page
@@ -214,7 +201,7 @@ in the setup page's "Fixed address (advanced)" or later on the board's Address c
 checks that your router answers from it; if not, it goes back to an automatic address until it
 restarts and says so on its page, so a typo cannot lose it.
 
-**Build the firmware from source**, ESP-IDF v5.4:
+**Build the firmware from source**, ESP-IDF v5.5.5:
 
 ```sh
 cd firmware && idf.py build
@@ -283,11 +270,24 @@ Rev A boards are built, running, and reading real UPSes today.
 ## Licence
 
 **Firmware and tools: GPL-3.0-or-later** ([`LICENSE`](LICENSE)); every source file
-carries an SPDX header. Copyleft on purpose: it keeps derivatives open, and it is what
+carries an SPDX header. Vendored third-party code keeps its own licence: see
+[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Copyleft on purpose: it keeps derivatives open, and it is what
 allows reusing logic from NUT, whose `usbhid-ups` is GPL-2.0-or-later.
 
-**Hardware: CERN-OHL-S v2** ([`hardware/LICENSE`](hardware/LICENSE)). Make and sell the
-board freely; publish your sources if you distribute a modified version.
+**Hardware: the Rev A design is CERN-OHL-S v2** ([`hardware/LICENSE`](hardware/LICENSE)),
+and stays so. Make and sell Rev A boards freely; publish your sources if you distribute
+a modified version. The firmware here also builds for Rev B, a second board with more
+memory. Rev B's hardware design is not published. If it is, it will be licensed
+CC BY-NC-SA 4.0: free to study, change and build for yourself, with a commercial licence
+needed to sell boards made from them.
+
+**The name and logo are not covered by any of these licences.** "My UPS Pal" identifies
+boards made and tested by its maker: see [`TRADEMARKS.md`](TRADEMARKS.md) for what you
+can and cannot do with it. Photos of real boards are all rights reserved
+([`docs/img/README.md`](docs/img/README.md)).
+
+**Contributing:** see [`CONTRIBUTING.md`](CONTRIBUTING.md). A pull request needs a
+sign-off, which also lets the project offer the commercial licence above.
 
 One third-party file is redistributed: `tools/test/jlc_cpl_rotations.csv`, a verbatim
 copy of the reel-rotation table from

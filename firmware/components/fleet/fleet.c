@@ -52,8 +52,20 @@ static const char *TAG = "fleet";
 #define UNREADABLE_SEND_S   300
 /* Skipped, not waited for: below these the board keeps its memory for its job.
  * A TLS handshake to the server needs roughly 40 KB in one piece. */
+#if CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC
+/* Except where mbedTLS allocates in PSRAM (Rev B): the record buffers and the
+ * handshake's working memory are there, and what a check-in still takes from
+ * internal RAM is the esp_tls_t (~1.8 KB), the HTTP client's small buffers
+ * and a socket. This task's own stack was allocated at start. The margin is
+ * for everything else the board does meanwhile; demanding 60 KB here only
+ * kept a busy Rev B, which seldom has that much internal RAM free, from ever
+ * checking in. */
+#define MIN_FREE_INTERNAL   (20 * 1024)
+#define MIN_LARGEST_BLOCK   (6 * 1024)
+#else
 #define MIN_FREE_INTERNAL   (60 * 1024)
 #define MIN_LARGEST_BLOCK   (40 * 1024)
+#endif
 #define HTTP_TIMEOUT_MS     10000
 #define REPLY_MAX           512
 

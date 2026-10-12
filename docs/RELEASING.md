@@ -148,6 +148,10 @@ On a board, with a UPS attached, before promoting:
 - [ ] Speaks NUT. `LIST VAR ups` returns readings.
 - [ ] **Updates itself.** Install another release over the air end to end.
 - [ ] Recovers. Unplug and replug the UPS; readings come back.
+- [ ] Survives a Wi-Fi drop. Pin the board to one access point, restart that
+      access point, and the board must reconnect without restarting (uptime
+      keeps counting). Restarting an AP the board can roam away from proves
+      nothing. The board must have been up for more than fifteen minutes.
 - [ ] Reports honestly. `last_reset` and uptime are right after a deliberate
       reset.
 - [ ] Refuses honestly. Point it at a release built for the other board; the

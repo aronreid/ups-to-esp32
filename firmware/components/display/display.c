@@ -22,6 +22,9 @@ void display_line(int row, const char *text) { (void)row; (void)text; }
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_attr.h"
+#include "esp_heap_caps.h"
+#include "freertos/idf_additions.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -47,7 +50,9 @@ static const char *TAG = "display";
 
 static i2c_master_bus_handle_t s_bus;
 static i2c_master_dev_handle_t s_dev;
-static uint8_t s_fb[OLED_W * OLED_PAGES];   /* 1KB, page-major */
+/* 1KB, page-major. In PSRAM where there is some: oled_flush() copies it to a
+ * stack chunk before each I2C transfer, so the driver never reads it. */
+static EXT_RAM_BSS_ATTR uint8_t s_fb[OLED_W * OLED_PAGES];
 static bool s_ready;
 static int s_xshift;                        /* burn-in walk, 0..3 px */
 
@@ -416,6 +421,18 @@ esp_err_t display_init(void)
 esp_err_t display_start(void)
 {
     if (!s_ready) return ESP_OK;   /* nothing to refresh */
+    /* With PSRAM, its stack goes there. display_task never touches flash or
+     * NVS (it reads ups_hid, netmgr, nut_server, ota and board state from
+     * RAM and writes I2C), and is never deleted. The I2C ISR that reads a
+     * chunk from this stack is not IRAM-safe (CONFIG_I2C_ISR_IRAM_SAFE is
+     * off), so it is held off while the cache is, like this task. */
+#if CONFIG_SPIRAM
+    if (xTaskCreatePinnedToCoreWithCaps(display_task, "display", 3072, NULL, 3, NULL,
+                                        tskNO_AFFINITY,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
+        return ESP_OK;
+    }
+#endif
     if (xTaskCreate(display_task, "display", 3072, NULL, 3, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }

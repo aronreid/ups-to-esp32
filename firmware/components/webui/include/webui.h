@@ -9,6 +9,7 @@
  *   GET  /api/scan    JSON list of visible APs, for the setup form
  *   POST /api/wifi    {ssid, pass} -> store and reconnect
  *   POST /api/ups/reset  power-cycle the UPS USB interface
+ *   POST /api/tailscale  {enabled, key?, forget?} (CONFIG_UPSA_TAILSCALE only)
  *   POST /api/factory factory reset
  *   POST /api/ota     firmware image upload
  */

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  *
- * UPS to ESP32 Module: bridges a USB-only UPS to Wi-Fi as a NUT server.
+ * My UPS Pal: bridges a USB-only UPS to Wi-Fi as a NUT server.
  *
  * Startup order matters:
  *   board   -> GPIO sane, VBUS held off
@@ -9,6 +9,9 @@
  *   display -> optional OLED, so bring-up messages have somewhere to go
  *   ups_hid -> raises VBUS and starts polling
  *   nut     -> last, so it never serves a snapshot that was never populated
+ *   outagelog -> Rev B only; after ups_hid, which it reads, and its quiet hook
+ *   history -> Rev B only; after outagelog, whose boot number and clock it uses
+ *   tailnet -> Rev B with CONFIG_UPSA_TAILSCALE only; waits for Wi-Fi itself
  */
 #include <string.h>
 #include "board.h"
@@ -19,6 +22,9 @@
 #include "webui.h"
 #include "ota.h"
 #include "display.h"
+#include "tailnet.h"
+#include "outagelog.h"
+#include "history.h"
 #include "fleet.h"
 #include "crashlog.h"
 #include "freertos/FreeRTOS.h"
@@ -26,6 +32,7 @@
 #include "nvs_flash.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_attr.h"
 #include "esp_ota_ops.h"
 #include "driver/uart.h"
 
@@ -94,32 +101,35 @@ static void status_supervisor(void)
 #define FACTORY_PRESSES   5
 #define FACTORY_WINDOW_MS 4000
 
-static void factory_gesture_task(void *arg)
-{
-    bool stable = false, prev = false;
-    int count = 0;
-    TickType_t first = 0;
-    for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(25));
-        bool raw = board_factory_button_pressed();
-        if (raw != prev) { prev = raw; continue; }   /* same reading twice */
-        if (raw == stable) continue;
-        stable = raw;
-        if (!stable) continue;                        /* presses, not releases */
+#define FACTORY_POLL_MS   25
 
-        TickType_t now = xTaskGetTickCount();
-        if (count == 0 || now - first > pdMS_TO_TICKS(FACTORY_WINDOW_MS)) {
-            count = 0;
-            first = now;
-        }
-        if (++count >= 2) {
-            ESP_LOGI(TAG, "BOOT pressed %d of %d for a Wi-Fi and login reset", count, FACTORY_PRESSES);
-        }
-        if (count >= FACTORY_PRESSES) {
-            ESP_LOGW(TAG, "BOOT pressed %d times: clearing Wi-Fi and login, restarting into setup",
-                     FACTORY_PRESSES);
-            netmgr_factory_reset();                   /* restarts */
-        }
+typedef struct {
+    bool stable, prev;
+    int count;
+    TickType_t first;
+} factory_gesture_t;
+
+/* One sample of the button, every FACTORY_POLL_MS. */
+static void factory_gesture_poll(factory_gesture_t *g)
+{
+    bool raw = board_factory_button_pressed();
+    if (raw != g->prev) { g->prev = raw; return; }   /* same reading twice */
+    if (raw == g->stable) return;
+    g->stable = raw;
+    if (!g->stable) return;                           /* presses, not releases */
+
+    TickType_t now = xTaskGetTickCount();
+    if (g->count == 0 || now - g->first > pdMS_TO_TICKS(FACTORY_WINDOW_MS)) {
+        g->count = 0;
+        g->first = now;
+    }
+    if (++g->count >= 2) {
+        ESP_LOGI(TAG, "BOOT pressed %d of %d for a Wi-Fi and login reset", g->count, FACTORY_PRESSES);
+    }
+    if (g->count >= FACTORY_PRESSES) {
+        ESP_LOGW(TAG, "BOOT pressed %d times: clearing Wi-Fi and login, restarting into setup",
+                 FACTORY_PRESSES);
+        netmgr_factory_reset();                       /* restarts */
     }
 }
 
@@ -129,31 +139,53 @@ static void factory_gesture_task(void *arg)
  * board's cable in hand -- without opening a case or losing the network,
  * which is what a forgotten password on a board in a closet otherwise costs.
  * A whole line must match, so log noise or a terminal's echo cannot trip it. */
-static void serial_cmd_task(void *arg)
+typedef struct {
+    char line[32];
+    size_t n;
+} serial_cmd_t;
+
+static void serial_cmd_feed(serial_cmd_t *s, uint8_t c)
+{
+    if (c != '\r' && c != '\n') {
+        if (s->n < sizeof(s->line) - 1) s->line[s->n++] = (char)c;
+        else s->n = sizeof(s->line);                  /* too long: never matches */
+        return;
+    }
+    if (s->n < sizeof(s->line)) {
+        s->line[s->n] = 0;
+        if (strcmp(s->line, "clear-login") == 0) {
+            esp_err_t err = auth_set_credentials(NULL, NULL);
+            ESP_LOGW(TAG, "serial: login %s", err == ESP_OK ? "cleared; set a new one on the web page"
+                                                             : esp_err_to_name(err));
+        } else if (s->n) {
+            ESP_LOGI(TAG, "serial: unknown command (try clear-login)");
+        }
+    }
+    s->n = 0;
+}
+
+/* The BOOT gesture and the serial command share one task (they were two,
+ * 2.5 KB of internal stack each): it waits for a console byte until the next
+ * button sample is due. Both end in NVS writes (netmgr_factory_reset,
+ * auth_set_credentials), so its stack stays in internal RAM. */
+static void local_cmd_task(void *arg)
 {
     const uart_port_t port = CONFIG_ESP_CONSOLE_UART_NUM;
-    if (uart_driver_install(port, 256, 0, 0, NULL, 0) != ESP_OK) vTaskDelete(NULL);
-    char line[32];
-    size_t n = 0;
+    bool serial = uart_driver_install(port, 256, 0, 0, NULL, 0) == ESP_OK;
+    if (!serial) ESP_LOGW(TAG, "serial console commands unavailable");
+    factory_gesture_t g = { 0 };
+    serial_cmd_t s = { 0 };
+    TickType_t next = xTaskGetTickCount() + pdMS_TO_TICKS(FACTORY_POLL_MS);
     for (;;) {
-        uint8_t c;
-        if (uart_read_bytes(port, &c, 1, portMAX_DELAY) != 1) continue;
-        if (c != '\r' && c != '\n') {
-            if (n < sizeof(line) - 1) line[n++] = (char)c;
-            else n = sizeof(line);                    /* too long: never matches */
+        TickType_t now = xTaskGetTickCount();
+        if ((int32_t)(next - now) <= 0) {
+            factory_gesture_poll(&g);
+            next = now + pdMS_TO_TICKS(FACTORY_POLL_MS);
             continue;
         }
-        if (n < sizeof(line)) {
-            line[n] = 0;
-            if (strcmp(line, "clear-login") == 0) {
-                esp_err_t err = auth_set_credentials(NULL, NULL);
-                ESP_LOGW(TAG, "serial: login %s", err == ESP_OK ? "cleared; set a new one on the web page"
-                                                                 : esp_err_to_name(err));
-            } else if (n) {
-                ESP_LOGI(TAG, "serial: unknown command (try clear-login)");
-            }
-        }
-        n = 0;
+        uint8_t c;
+        if (!serial) vTaskDelay(next - now);
+        else if (uart_read_bytes(port, &c, 1, next - now) == 1) serial_cmd_feed(&s, c);
     }
 }
 
@@ -163,7 +195,10 @@ static void serial_cmd_task(void *arg)
  * memory given back by shrinking its stack. */
 static void mem_diag_task(void *arg)
 {
-    static TaskStatus_t st[24];
+    /* Room for every task: with fewer slots than tasks, uxTaskGetSystemState
+     * returns 0 and nothing is printed. Rev B has 31-37. In PSRAM where
+     * there is some; only this task touches it. */
+    static EXT_RAM_BSS_ATTR TaskStatus_t st[48];
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(10000));
         ESP_LOGI("memdiag", "heap internal free %u, lowest %u, largest block %u",
@@ -243,12 +278,30 @@ void app_main(void)
     if ((err = nut_server_start(NUT_DEFAULT_PORT)) != ESP_OK) start_failed("NUT server", err);
     ota_set_quiet_hook(ups_hid_quiet);   /* no UPS USB traffic while an update writes */
     if ((err = ota_start()) != ESP_OK) start_failed("updates", err);
+#if CONFIG_UPSA_OUTAGE_LOG
+    /* Not start_failed()'s business: a board without its log still serves NUT. */
+    if ((err = outagelog_start()) != ESP_OK) {
+        ESP_LOGE(TAG, "outage log did not start: %s", esp_err_to_name(err));
+    }
+#endif
+#if CONFIG_UPSA_HISTORY
+    if ((err = history_start()) != ESP_OK) {
+        ESP_LOGE(TAG, "history did not start: %s", esp_err_to_name(err));
+    }
+#endif
+#if CONFIG_UPSA_TAILSCALE
+    /* Not start_failed()'s business either way: Tailscale is an extra way in;
+     * a board that fails to start it must still serve NUT on the LAN. */
+    esp_err_t terr = tailnet_start();
+    if (terr != ESP_OK) {
+        ESP_LOGE(TAG, "Tailscale did not start: %s", esp_err_to_name(terr));
+    }
+#endif
     /* NOT ESP_ERROR_CHECK. The heartbeat is an extra; a board that cannot
      * start it must still serve NUT, not boot-loop. */
     if (fleet_start() != ESP_OK) ESP_LOGE(TAG, "fleet heartbeat did not start");
 
-    xTaskCreate(factory_gesture_task, "factory_btn", 2560, NULL, 2, NULL);
-    xTaskCreate(serial_cmd_task, "serial_cmd", 2560, NULL, 1, NULL);
+    xTaskCreate(local_cmd_task, "local_cmd", 2560, NULL, 2, NULL);
 #if CONFIG_UPSA_CRASH_TEST
     xTaskCreate(crash_test_task, "crashtest", 2048, NULL, 1, NULL);
 #endif

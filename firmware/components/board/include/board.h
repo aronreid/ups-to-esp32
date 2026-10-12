@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Board abstraction for the UPS to ESP32 Module.
+ * Board abstraction for My UPS Pal.
  *
- * Rev A is the only board that is made. Firmware was brought up on a Freenove
- * devkit before Rev A existed; that target has been removed. Rev A OLED is a
- * second firmware IDENTITY on the same PCB, for a VCC-first display module;
- * it is not a second board.
+ * Rev A is the board that is made; Rev B (docs/rev-b.md) is its respin. Firmware
+ * was brought up on a Freenove devkit before Rev A existed; that target has
+ * been removed. Rev A OLED is a second firmware IDENTITY on the same PCB, for a
+ * VCC-first display module; it is not a second board.
  *
  * Every pin the application touches is named here. Application code must not
  * contain GPIO numbers, so that a future board is a new block below and
@@ -25,7 +25,7 @@
 
 #if defined(CONFIG_UPSA_BOARD_REV_A)
 
-#define BOARD_NAME              "UPS to ESP32 Module Rev A"
+#define BOARD_NAME              "My UPS Pal Rev A"
 /* Picks the OTA asset: ups-adaptor-reva.bin. The two targets have different
  * pin maps, so installing the wrong one is not a cosmetic mistake. */
 #define BOARD_OTA_TARGET        "reva"
@@ -56,7 +56,7 @@
 
 #elif defined(CONFIG_UPSA_BOARD_REVA_OLED)
 
-#define BOARD_NAME              "UPS to ESP32 Module Rev A (OLED)"
+#define BOARD_NAME              "My UPS Pal Rev A (OLED)"
 /* Same PCB and pin map as plain Rev A -- a second firmware IDENTITY, not a
  * second board. That is what makes it safe to hand to someone else: the OTA
  * client's own-board check keeps a plain Rev A board from ever being offered
@@ -82,45 +82,35 @@
 #error "UPSA_BOARD_REVA_OLED without UPSA_REVA_OLED_VCC_FIRST: Kconfig should have set both together"
 #endif
 
-#elif defined(CONFIG_UPSA_BOARD_P4_POE)
+#elif defined(CONFIG_UPSA_BOARD_REV_B)
 
-/* Waveshare ESP32-P4-ETH on PoE. Not our PCB: a bought development board, so
- * there is no load switch, no fault line and no LEDs of ours. The UPS is
- * plugged into the board's 4-pin native-USB header (V D- D+ G) through a
- * USB-A pigtail, and VBUS on that header is the board's own 5V rail, so the
- * UPS is powered whenever the board is. Recovery by power-cycling the UPS's
- * USB interface is therefore NOT available on this target. */
-#define BOARD_NAME              "UPS to ESP32 Module P4-PoE"
-/* Its own OTA identity, so no S3 board can take this image and this board can
- * never be offered an S3 one. */
-#define BOARD_OTA_TARGET        "p4poe"
-#define BOARD_IMAGE_NAME        "ups-adaptor-p4poe"
-/* No load switch, fault line or LEDs of ours: the macros stay defined, as
- * "no pin", so the rest of the code can name them without a #if. */
-#define BOARD_PIN_VBUS_EN       GPIO_NUM_NC
-#define BOARD_PIN_VBUS_FAULT    GPIO_NUM_NC
-#define BOARD_PIN_LED_STATUS    GPIO_NUM_NC
-#define BOARD_PIN_LED_FAULT     GPIO_NUM_NC
-#define BOARD_PIN_I2C_SDA       GPIO_NUM_7   /* the board's I2C header, unused  */
-#define BOARD_PIN_I2C_SCL       GPIO_NUM_8
-#define BOARD_PIN_FACTORY_BTN   GPIO_NUM_35  /* BOOT button, a strapping pin    */
-#define BOARD_HAS_VBUS_SWITCH   0
-#define BOARD_HAS_VBUS_FAULT    0
-#define BOARD_HAS_STATUS_LEDS   0
-/* Ethernet: IP101 PHY on RMII, 50 MHz reference clock supplied by the PHY and
- * read in on GPIO50. Waveshare's schematic and example, and ESPHome's page for
- * this board, agree on these. */
-#define BOARD_ETH_PHY_ADDR      1
-#define BOARD_ETH_PIN_MDC       31
-#define BOARD_ETH_PIN_MDIO      52
-#define BOARD_ETH_PIN_RESET     51
-#define BOARD_ETH_PIN_REFCLK    50
-#if !defined(CONFIG_UPSA_NET_ETHERNET)
-#error "P4-PoE has no Wi-Fi radio: UPSA_NET_ETHERNET must be set (Kconfig does)"
+#define BOARD_NAME              "My UPS Pal Rev B"
+/* Picks the OTA asset: ups-adaptor-revb.bin. A Rev A board must never take a
+ * Rev B image -- its N4 has a quarter of the flash the 16 MB partition table
+ * describes -- and the image-name check below is what guarantees that. */
+#define BOARD_OTA_TARGET        "revb"
+#define BOARD_IMAGE_NAME        "ups-adaptor-revb"
+/* Rev B keeps Rev A's pin map. The N16R8's octal PSRAM takes GPIO35-37, which
+ * Rev A never used; D3/D4 moved on the board, not in the netlist. */
+#define BOARD_PIN_VBUS_EN       GPIO_NUM_4   /* AP2171W EN, active high        */
+#define BOARD_PIN_VBUS_FAULT    GPIO_NUM_5   /* AP2171W FLG, open drain, active low */
+#define BOARD_PIN_LED_STATUS    GPIO_NUM_48  /* yellow, plain LED, 1k series   */
+#define BOARD_PIN_LED_FAULT     GPIO_NUM_47  /* red, plain LED, 1k series      */
+#define BOARD_PIN_I2C_SDA       GPIO_NUM_8
+#define BOARD_PIN_I2C_SCL       GPIO_NUM_9
+#define BOARD_PIN_FACTORY_BTN   GPIO_NUM_0   /* BOOT button, doubles as reset  */
+#define BOARD_HAS_VBUS_SWITCH   1
+#define BOARD_HAS_VBUS_FAULT    1
+#define BOARD_HAS_STATUS_LEDS   1
+/* The Rev B build is only right with sdkconfig.defaults.revb loaded. Without
+ * it the image is laid out for 4 MB and no PSRAM: it would boot, and never see
+ * the flash or memory Rev B exists for. */
+#if !defined(CONFIG_ESPTOOLPY_FLASHSIZE_16MB) || !defined(CONFIG_SPIRAM_MODE_OCT)
+#error "Rev B needs sdkconfig.defaults.revb: 16 MB flash and octal PSRAM (see that file)"
 #endif
 
 #else
-#error "No target board selected. Run idf.py menuconfig -> UPS to ESP32 Module board."
+#error "No target board selected. Run idf.py menuconfig -> My UPS Pal board."
 #endif
 
 #if defined(CONFIG_UPSA_REVA_OLED_VCC_FIRST)

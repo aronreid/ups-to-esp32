@@ -67,7 +67,7 @@ void IRAM_ATTR __wrap_esp_panic_handler(panic_info_t *info)
         s_rec.pc[s_rec.depth++] = (uint32_t)info->addr;
     }
 #else
-    /* RISC-V (ESP32-P4): no windowed-register backtrace to walk, so the
+    /* RISC-V: no windowed-register backtrace to walk, so the
      * faulting PC and the return address, which is where the caller is. */
     const RvExcFrame *f = (const RvExcFrame *)info->frame;
     if (f) {

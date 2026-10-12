@@ -23,7 +23,7 @@ exactly what is needed to fix it.
 | UPS | USB ID | Descriptor | Fields | Status |
 |---|---|---|---|---|
 | APC Back-UPS RS 1000G | `051d:0002` | 1133 B | 86 | **Working**: full read, 16 plug cycles, a real transfer to battery and back |
-| CyberPower EC850LCD | `0764:0501` | 496 B | 36 | **Working**: full read, all four control groups, the project's primary target |
+| CyberPower EC850LCD | `0764:0501` | 496 B | 36 | **Working**: full read, all four control groups, the project's primary target; `LB` asserted on a real run-down (2026-10-05, at 15 % charge / 295 s runtime) |
 | APC Back-UPS ES 600M1 (BE600M1) | `051d:0002` | 1049 B | 86 | **Working from v0.12**: full read, a load change, a real transfer to battery and back. Before v0.12 it restarted the board every 1.5 s (it answers a feature request with a longer packet than asked for) |
 
 All three are read by the same generic code path, with no model-specific code.
@@ -35,7 +35,7 @@ All three are read by the same generic code path, with no model-specific code.
 | `battery.charge` | yes | yes |
 | `battery.runtime` | yes | yes |
 | `battery.charge.low` | yes | yes (writable) |
-| `battery.voltage` | yes | **from v0.14.3**: read from `UPS.PowerSummary.Voltage`, as NUT does; not yet re-checked on this unit |
+| `battery.voltage` | yes | **from v0.14.3**: read from `UPS.PowerSummary.Voltage`, as NUT does; re-checked 2026-10-05: 12.4 V (12 V nominal) while recharging |
 | `input.voltage` | yes | yes |
 | `output.voltage` | - | yes |
 | `input.frequency` | - | **no**: `Frequency` absent from the descriptor |
@@ -62,6 +62,14 @@ measured on the real unit rather than read off the descriptor.
 | `test.battery.start.quick` | **works**: starts ~10 s after the command, ~8 s on battery, "Done and passed" | **works**: ~4 s on battery, then "Done and passed" |
 | `test.battery.start.deep` | **works, but hides**: ran 40 min, 100 → 22 %, then passed; its USB reports froze at "on mains, 100 %, no test" until the USB was power-cycled | **runs the quick test instead**: ~4 s, "Done and passed", charge 100 → 99 % |
 | `test.battery.stop` | **no visible effect**: sent mid quick test, which still ran its full ~8 s and passed | not yet measured |
+
+The same holds on the APC Back-UPS ES 600M1 (2026-10-05, over NUT with the
+login): `test.battery.stop` was accepted ("OK") about 12 s after the start,
+while the status read `OL OFF` just before the transfer, and the unit still
+went `OL DISCHRG` for about 5 s and finished "Done and passed". A start sent
+right after a finished test (within about 90 s) did nothing at all in one run:
+no `OFF`, no `DISCHRG`, and the result fell back to "No test initiated". The
+EC850LCD's stop is still unmeasured: its quick test is about 4 s long.
 
 The EC850LCD has a single test control (Output → Test, `0x84:0x58`) and no
 runtime-calibration usage anywhere in its descriptor. Writing 2 ("deep") is

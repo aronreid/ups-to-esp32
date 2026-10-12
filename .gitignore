@@ -70,3 +70,14 @@ hardware/fab/ups-adaptor-cpl.csv
 # Freerouting is a ~67MB binary, fetched not committed. See docs/TOOLCHAIN.md.
 tools/freerouting.jar
 hardware/tools/freerouting.jar
+
+# OLED cover: tracked for Rev B, whose display works (confirmed on built boards,
+# 2026-10-10). Not tracked for Rev A, whose display is disabled in firmware
+# (wired to the wrong pins): tools/gen-case.py still builds it there.
+hardware/enclosure/reva/*-cover-oled*
+
+
+
+# Tool output: Freerouting's log and the slicer's CLI result.
+logs/
+result.json

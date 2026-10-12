@@ -1,4 +1,4 @@
-# UPS to ESP32 Module firmware architecture
+# My UPS Pal firmware architecture
 
 ## Design rules
 
@@ -230,8 +230,15 @@ it decides `OL` against `OB`, and inverted it reports "on battery" to Home
 Assistant while the mains is fine. It is the right way round. See
 `captures/051d-0002-m1-values-20260919/`.
 
-Still unproven: `LB`. It is mapped from `BelowRemainingCapacityLimit` but no run
-has taken the battery low enough to assert it.
+`LB` is proven on a CyberPower EC850LCD (2026-10-05): at about 20 % load, mains
+pulled at 16:37, `OB DISCHRG` within 10 s, then `OB DISCHRG LB` at 16:55:40, with
+`battery.charge` 15 % and `battery.runtime` 295 s, and still set on the next
+read. The firmware only passes the UPS's own `BelowRemainingCapacityLimit` flag
+through; the UPS raised it when its runtime estimate dropped under
+`battery.runtime.low` (300 s), not at `battery.charge.low` (10 %). Its runtime
+estimate wanders under a fluctuating load (864, 558, 687, 594 s in successive
+minutes), so `LB` can arrive at a charge well above the limit. Not yet run on
+the APC units.
 
 ## Power and runtime reporting
 
@@ -299,7 +306,7 @@ Read-only. No `INSTCMD`, no `SET`, no shutdown control in Rev A firmware.
 
 | Command | Behaviour |
 |---|---|
-| `VER` | `UPS to ESP32 Module <version>` |
+| `VER` | `My UPS Pal <version>` |
 | `NETVER` | `1.2` |
 | `LIST UPS` | one entry, `ups`, with a description |
 | `LIST VAR ups` | every populated variable |
@@ -514,11 +521,16 @@ reported as a short self-test, no sign of starting within 75 s as possibly
 hidden, with Power-cycle UPS link as the check. NUT clients are not told --
 `test.battery.start.deep` stays in `LIST CMD`, as `usbhid-ups` offers it.
 
-**Planned, not yet built:** hold the last status through a brief
-all-zero status while the UPS is attached and live, power-cycling its USB if it
-persists; after a test command, expect "In progress" or a moving charge within
-a minute, and re-enumerate if neither comes; clear the previous result before a
-test (abort, then 0, as apcupsd does) and refuse a deep test below 100 %.
+**Built:** the last status is held through a brief all-zero status while the UPS
+is attached and live, and the UPS's USB is power-cycled if it persists past five
+minutes (`status_hold.h`); a deep test is refused unless the battery reads 100 %
+(`test_guard.h`; the web page says why, NUT clients get `ERR INSTCMD-FAILED`).
+
+**Planned, not yet built:** after a test command, expect "In progress" or a
+moving charge within a minute and re-enumerate if neither comes (note that an APC
+ES 600M1 never showed "In progress" during a quick test, and ignored a start sent
+within about 90 s of a finished test, so this needs care); clear the previous
+result before a test (abort, then 0, as apcupsd does).
 
 **`load.off` is not like the others.** It cuts power to everything the UPS
 feeds, and on a finished board that includes this adaptor, it goes dark and
@@ -634,11 +646,12 @@ in Kconfig pulls in `UPSA_REVA_OLED_VCC_FIRST`, which swaps the display's
 SDA/SCL to suit (`BOARD_OLED_SDA`/`_SCL` in `board.h`) and turns the display on,
 both automatically -- neither is set independently, so the pin swap and the
 board identity that advertises it cannot drift apart. `release.yml` refuses a
-plain Rev A image with the swap set, but builds and ships `reva-oled` as its
-own target, with its own `BOARD_OTA_TARGET` so a plain Rev A board can never
-be offered it. When disabled the whole component is `#if`'d out to no-op
-stubs, so `main.c` calls it unconditionally with no `#ifdef` at the call site
-and a board without the module pays nothing.
+plain Rev A or Rev B image with the swap set, but builds and ships `reva-oled`
+as its own target, with its own `BOARD_OTA_TARGET` so a plain Rev A board can
+never be offered it. Rev B takes a standard module and enables the display
+normally, under its own board choice. When disabled the whole component is
+`#if`'d out to no-op stubs, so `main.c` calls it unconditionally with no
+`#ifdef` at the call site and a board without the module pays nothing.
 
 When enabled it probes the bus first; an absent or unresponsive panel logs a
 warning and the device carries on serving NUT. The font is a 43-glyph 5x7 subset
