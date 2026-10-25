@@ -69,6 +69,10 @@ typedef struct __attribute__((packed)) {
 static nvs_handle_t s_nvs = 0;
 static bool s_initialized = false;
 static peer_nvs_table_t *s_table = NULL;  /* PSRAM-allocated working copy */
+/* local patch (T6): save/remove only mark the table dirty; the wg_mgr task
+ * calls ml_peer_nvs_flush() once after a batch of peer updates. Was one
+ * whole-blob NVS write per peer, N writes per MapResponse. */
+static bool s_dirty = false;
 
 static void load_table(void) {
     if (!s_table) {
@@ -77,9 +81,15 @@ static void load_table(void) {
     }
 
     size_t len = sizeof(peer_nvs_table_t);
+    /* The count and the blob length must agree and fit the table: flash that
+     * was written by another build, or damaged, must not make later code walk
+     * past ML_NVS_MAX_PEERS entries. */
+    size_t header_size = sizeof(uint32_t) + sizeof(uint16_t) * 4;
     if (nvs_get_blob(s_nvs, PEER_NVS_BLOB_KEY, s_table, &len) != ESP_OK ||
         s_table->magic != PEER_NVS_MAGIC ||
-        s_table->version != PEER_NVS_VERSION) {
+        s_table->version != PEER_NVS_VERSION ||
+        s_table->count > ML_NVS_MAX_PEERS ||
+        len != header_size + s_table->count * sizeof(peer_nvs_entry_t)) {
         if (s_table->magic != 0) {
             ESP_LOGW(TAG, "Peer cache magic/version mismatch (magic=0x%lx v=%u), discarding",
                      (unsigned long)s_table->magic, (unsigned)s_table->version);
@@ -128,6 +138,7 @@ esp_err_t ml_peer_nvs_init(void) {
 
 void ml_peer_nvs_deinit(void) {
     if (!s_initialized) return;
+    ml_peer_nvs_flush();   /* local patch (T6): nothing marked dirty is lost */
     nvs_close(s_nvs);
     s_initialized = false;
     if (s_table) {
@@ -187,8 +198,14 @@ esp_err_t ml_peer_nvs_save(const ml_peer_t *peer) {
     }
 
     if (slot >= 0) {
-        /* Update existing entry */
+        /* local patch (T6): a peer re-sent unchanged (every full netmap)
+         * only bumps its LRU stamp in RAM; that alone is not worth a flash
+         * write. Anything else that changed is. */
+        entry.lru_counter = s_table->entries[slot].lru_counter;
+        bool same = memcmp(&s_table->entries[slot], &entry, sizeof(entry)) == 0;
+        entry.lru_counter = s_table->lru_clock;
         s_table->entries[slot] = entry;
+        if (same) return ESP_OK;
     } else if (s_table->count < ML_NVS_MAX_PEERS) {
         /* Append new entry */
         slot = s_table->count;
@@ -210,12 +227,18 @@ esp_err_t ml_peer_nvs_save(const ml_peer_t *peer) {
         slot = lru_idx;
     }
 
-    esp_err_t err = flush_table();
-    if (err == ESP_OK) {
-        ESP_LOGD(TAG, "Saved peer %s (slot=%d/%d)",
-                 entry.hostname_short, slot, s_table->count);
-    }
+    s_dirty = true;   /* local patch (T6): written by ml_peer_nvs_flush() */
+    ESP_LOGD(TAG, "Saved peer %s (slot=%d/%d)",
+             entry.hostname_short, slot, s_table->count);
+    return ESP_OK;
+}
 
+/* local patch (T6): write the table once if any save/remove changed it. */
+esp_err_t ml_peer_nvs_flush(void) {
+    if (!s_initialized || !s_table) return ESP_ERR_INVALID_STATE;
+    if (!s_dirty) return ESP_OK;
+    esp_err_t err = flush_table();
+    if (err == ESP_OK) s_dirty = false;
     return err;
 }
 
@@ -286,7 +309,8 @@ esp_err_t ml_peer_nvs_remove(const uint8_t public_key[32]) {
     s_table->count--;
     memset(&s_table->entries[s_table->count], 0, sizeof(peer_nvs_entry_t));
 
-    return flush_table();
+    s_dirty = true;   /* local patch (T6): written by ml_peer_nvs_flush() */
+    return ESP_OK;
 }
 
 esp_err_t ml_peer_nvs_clear(void) {
@@ -296,6 +320,7 @@ esp_err_t ml_peer_nvs_clear(void) {
     if (err == ESP_OK) {
         nvs_commit(s_nvs);
         if (s_table) memset(s_table, 0, sizeof(peer_nvs_table_t));
+        s_dirty = false;
         ESP_LOGI(TAG, "Peer NVS cleared");
     }
     return err;

@@ -16,6 +16,7 @@
  * "no address yet", CONNECTED is "has one", RETRYING is "lost the link".
  */
 #include "netmgr.h"
+#include "netmgr_wipe.h"
 #include "board.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -321,6 +322,7 @@ esp_err_t netmgr_start(void)
 
 netmgr_state_t netmgr_state(void) { return s_state; }
 bool netmgr_rescue(void) { return false; }
+bool netmgr_local_is_ap(uint32_t local_addr) { (void)local_addr; return false; }
 const char *netmgr_ip(void) { return s_ip; }
 const char *netmgr_hostname(void) { return s_host; }
 
@@ -375,12 +377,18 @@ esp_err_t netmgr_ipcfg_set(const netmgr_ipcfg_t *c, char *why, size_t n)
 
 esp_err_t netmgr_factory_reset(void)
 {
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
-        nvs_erase_all(h);
-        nvs_commit(h);
-        nvs_close(h);
+    /* Everything a previous owner left: settings, and the HTTPS CA and server
+     * keys, which would otherwise stay trusted by that owner's browsers. */
+    static const char *const spaces[] = { NVS_NS, "tls" };
+    for (size_t i = 0; i < sizeof(spaces) / sizeof(spaces[0]); i++) {
+        nvs_handle_t h;
+        if (nvs_open(spaces[i], NVS_READWRITE, &h) == ESP_OK) {
+            nvs_erase_all(h);
+            nvs_commit(h);
+            nvs_close(h);
+        }
     }
+    netmgr_wipe_logs();
     esp_restart();
     return ESP_OK;
 }

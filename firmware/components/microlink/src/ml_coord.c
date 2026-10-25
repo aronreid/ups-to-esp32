@@ -24,6 +24,8 @@
 #include <ctype.h>
 #include "microlink_internal.h"
 #include "ml_x25519.h"
+#include "ml_time.h"
+#include "ml_routes.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_random.h"
@@ -159,6 +161,25 @@ static int hex_to_bytes(const char *hex, uint8_t *bytes, size_t max_len) {
         bytes[i] = (uint8_t)val;
     }
     return hex_len / 2;
+}
+
+/* A key the control plane named in text: an optional "nodekey:" or "discokey:"
+ * prefix, then exactly 32 bytes of hex. The return of hex_to_bytes() used to
+ * be ignored, so a short or garbled key was installed zero-padded. */
+static bool parse_key32(const char *s, const char *prefix, uint8_t out[32]) {
+    if (!s) return false;
+    size_t pl = strlen(prefix);
+    if (strncmp(s, prefix, pl) == 0) s += pl;
+    return hex_to_bytes(s, out, 32) == 32;
+}
+
+/* One line per 10 s however many peers in a netmap are malformed. */
+static void warn_bad_key(const char *what) {
+    static uint64_t last_ms;
+    uint64_t now_ms = esp_timer_get_time() / 1000;
+    if (last_ms && now_ms - last_ms < 10000) return;
+    last_ms = now_ms;
+    ESP_LOGW(TAG, "netmap: malformed %s, peer skipped", what);
 }
 
 /* ============================================================================
@@ -1152,7 +1173,12 @@ static void process_proactive_frames(microlink_t *ml, ml_noise_state_t *noise) {
                         combined_len += pt_len;
                     }
                 } else {
-                    ESP_LOGW(TAG, "  Frame %d decrypt failed (nonce=%d)", frame_count, (int)nonce);
+                    /* Not skipped: the nonce is the frame count, so after a
+                     * frame that fails to authenticate every later one is out
+                     * of step, and a forged frame must not be stepped over. */
+                    ESP_LOGW(TAG, "  Frame %d decrypt failed (nonce=%d); stopping", frame_count, (int)nonce);
+                    free(plaintext);
+                    break;
                 }
                 free(plaintext);
             }
@@ -1190,8 +1216,7 @@ static void process_proactive_frames(microlink_t *ml, ml_noise_state_t *noise) {
                     /* Parse "chalpub:hex..." format (v1 lines 1402-1424) */
                     if (strncmp(chal_str, "chalpub:", 8) == 0) {
                         const char *hex = chal_str + 8;
-                        if (strlen(hex) >= 64) {
-                            hex_to_bytes(hex, s_node_key_challenge, 32);
+                        if (hex_to_bytes(hex, s_node_key_challenge, 32) == 32) {
                             s_has_node_key_challenge = true;
                             ESP_LOGI(TAG, "NodeKeyChallenge decoded (32 bytes)");
                         }
@@ -1587,6 +1612,7 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
             ESP_LOGE(TAG, "RegisterResponse.NodeKeyExpired - this node key is no "
                           "longer accepted. microlink does not regenerate keys "
                           "automatically: run microlink_factory_reset + reboot.");
+            ml->node_key_rejected = true;
             cJSON_Delete(resp_json);
             return -1;
         }
@@ -1757,18 +1783,18 @@ static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
 
         /* NodeKey: "nodekey:HEX..." */
         cJSON *key = cJSON_GetObjectItem(peer, "Key");
-        if (key && key->valuestring) {
-            const char *hex = key->valuestring;
-            if (strncmp(hex, "nodekey:", 8) == 0) hex += 8;
-            hex_to_bytes(hex, update->public_key, 32);
+        if (key && key->valuestring && !parse_key32(key->valuestring, "nodekey:", update->public_key)) {
+            warn_bad_key("Key");
+            free(update);
+            continue;
         }
 
         /* DiscoKey: "discokey:HEX..." */
         cJSON *disco = cJSON_GetObjectItem(peer, "DiscoKey");
-        if (disco && disco->valuestring) {
-            const char *hex = disco->valuestring;
-            if (strncmp(hex, "discokey:", 9) == 0) hex += 9;
-            hex_to_bytes(hex, update->disco_key, 32);
+        if (disco && disco->valuestring && !parse_key32(disco->valuestring, "discokey:", update->disco_key)) {
+            warn_bad_key("DiscoKey");
+            free(update);
+            continue;
         }
 
         /* VPN IP from Addresses */
@@ -1834,9 +1860,10 @@ static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
          * is authorised to claim. We pick three categories out of it:
          *   - "0.0.0.0/0"          → peer offers exit-node (admin-approved)
          *   - the peer's own /32   → ignored (it's already the vpn_ip)
-         *   - everything else      → subnet-router advertisements (e.g.
-         *                            198.51.100.0/24 from a home gateway peer);
-         *                            stored for the accept-routes feature. */
+         *   - everything else      → ignored. This board takes no subnet
+         *                            routes (it never dials out, and a route
+         *                            would let that peer source packets from
+         *                            the LAN's addresses); see ml_routes.h. */
         cJSON *aips = cJSON_GetObjectItem(peer, "AllowedIPs");
         if (aips && cJSON_IsArray(aips)) {
             cJSON *aip;
@@ -1851,13 +1878,12 @@ static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
                 if (sscanf(s, "%u.%u.%u.%u/%u", &a, &b, &c, &d, &n) != 5) continue;
                 if (a > 255 || b > 255 || c > 255 || d > 255 || n > 32) continue;
                 uint32_t net = (a << 24) | (b << 16) | (c << 8) | d;
-                /* Skip CGNAT-range /32s and /N — those are peer-self IPs. */
-                if ((net & 0xFFC00000UL) == 0x64400000UL) continue;
-                if (update->subnet_route_count < MICROLINK_MAX_PEER_ROUTES) {
-                    update->subnet_routes[update->subnet_route_count].network = net;
-                    update->subnet_routes[update->subnet_route_count].prefix_len = (uint8_t)n;
-                    update->subnet_route_count++;
+                /* Tailnet addresses are peer-self IPs, already the vpn_ip.
+                 * Anything outside 100.64.0.0/10 is a route we do not take. */
+                if (!ml_prefix_is_tailnet(net, (int)n)) {
+                    ESP_LOGD(TAG, "ignoring advertised route %.31s from %s", s, update->hostname);
                 }
+                continue;
             }
         }
 
@@ -1890,10 +1916,8 @@ static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
             cJSON_ArrayForEach(pj, peers) {
                 cJSON *k = cJSON_GetObjectItem(pj, "Key");
                 if (!k || !k->valuestring) continue;
-                const char *hex = k->valuestring;
-                if (strncmp(hex, "nodekey:", 8) == 0) hex += 8;
                 uint8_t key[32];
-                hex_to_bytes(hex, key, 32);
+                if (!parse_key32(k->valuestring, "nodekey:", key)) continue;
                 if (memcmp(key, ml->peers[i].public_key, 32) == 0) {
                     present = true;
                     break;
@@ -1944,9 +1968,11 @@ check_removed:
                 ESP_LOGI(TAG, "  Remove peer: NodeID=%llu",
                          (unsigned long long)update->node_id);
             } else {
-                const char *hex = key_item->valuestring;
-                if (strncmp(hex, "nodekey:", 8) == 0) hex += 8;
-                hex_to_bytes(hex, update->public_key, 32);
+                if (!parse_key32(key_item->valuestring, "nodekey:", update->public_key)) {
+                    warn_bad_key("PeersRemoved key");
+                    free(update);
+                    continue;
+                }
                 ESP_LOGI(TAG, "  Remove peer: %02x%02x%02x%02x...",
                          update->public_key[0], update->public_key[1],
                          update->public_key[2], update->public_key[3]);
@@ -1983,10 +2009,11 @@ check_removed:
 
             /* Key (nodekey) — only sent when the peer rotates keys. */
             cJSON *key_item = cJSON_GetObjectItem(patch, "Key");
-            if (key_item && key_item->valuestring) {
-                const char *hex = key_item->valuestring;
-                if (strncmp(hex, "nodekey:", 8) == 0) hex += 8;
-                hex_to_bytes(hex, update->public_key, 32);
+            if (key_item && key_item->valuestring &&
+                !parse_key32(key_item->valuestring, "nodekey:", update->public_key)) {
+                warn_bad_key("patch Key");
+                free(update);
+                continue;
             }
 
             /* DERP region. */
@@ -2210,8 +2237,12 @@ static bool parse_derp_map_from_response(microlink_t *ml, cJSON *map_json) {
      *       with near-identical latency, e.g. Frankfurt 100 ms vs
      *       Sao Paulo 86 ms with a 50 ms threshold = stay on FFM). */
     if (ml->derp_region_count > 0) {
-        uint16_t measured = ml_netcheck_pick_best_derp(ml);
         uint16_t cp = ml->derp_region_default;
+        /* local patch (T4): the probe takes up to 25 s of this (coord) task
+         * and its result was thrown away when the override is off, which is
+         * how tailnet runs it; skip it then. */
+        uint16_t measured = ml->config.netcheck_override_enabled
+                            ? ml_netcheck_pick_best_derp(ml) : 0;
 
         if (!ml->config.netcheck_override_enabled) {
             ESP_LOGI(TAG, "Netcheck override disabled by config — using control-plane DERP %u", cp);
@@ -2735,23 +2766,12 @@ static int do_map_exchange(microlink_t *ml, ml_noise_state_t *noise, bool send_r
             /* Parse KeyExpiry (ISO 8601: "YYYY-MM-DDTHH:MM:SSZ") */
             cJSON *key_expiry = cJSON_GetObjectItem(node, "KeyExpiry");
             if (key_expiry && key_expiry->valuestring) {
-                int yr, mo, dy, hr, mn, sc;
-                if (sscanf(key_expiry->valuestring, "%d-%d-%dT%d:%d:%d",
-                           &yr, &mo, &dy, &hr, &mn, &sc) >= 6) {
-                    /* Simple epoch calculation (approximate, no leap second) */
-                    /* Days from year 1970 */
-                    int64_t days = 0;
-                    for (int y = 1970; y < yr; y++) {
-                        days += (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) ? 366 : 365;
-                    }
-                    static const int mdays[] = {0,31,28,31,30,31,30,31,31,30,31,30,31};
-                    for (int m = 1; m < mo; m++) {
-                        days += mdays[m];
-                        if (m == 2 && (yr % 4 == 0 && (yr % 100 != 0 || yr % 400 == 0))) days++;
-                    }
-                    days += dy - 1;
-                    ml->key_expiry_epoch = days * 86400 + hr * 3600 + mn * 60 + sc;
-                    ESP_LOGI(TAG, "Key expiry: %s (epoch: %lld)", key_expiry->valuestring,
+                int64_t exp = iso8601_to_epoch(key_expiry->valuestring);
+                if (exp < 0) {
+                    ESP_LOGW(TAG, "KeyExpiry unparseable, ignored");
+                } else {
+                    ml->key_expiry_epoch = exp;
+                    ESP_LOGI(TAG, "Key expiry: %.32s (epoch: %lld)", key_expiry->valuestring,
                              (long long)ml->key_expiry_epoch);
                 }
             }

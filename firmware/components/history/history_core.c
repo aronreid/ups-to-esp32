@@ -129,3 +129,21 @@ void hist_agg_add(hist_agg_t *a, uint32_t epoch, const hist_smp_t *s)
         if (b->vin_max == HIST_NONE16 || s->vin_dv > b->vin_max) b->vin_max = s->vin_dv;
     }
 }
+
+/* A sector with no UTC time can only be placed if it is this boot's, by its
+ * uptime. Which boot it is came from its boot number, but that is 0 for
+ * every boot of a board whose NVS would not open, so sectors from earlier
+ * boots were placed as this one's, hours or days out. Sector numbers only
+ * grow, and every sector this boot begins is numbered past the newest one
+ * found at its start: that says "this boot" whatever NVS did. */
+uint32_t hist_sector_time(const hist_hdr_t *h, uint32_t seq0, bool clock,
+                          uint32_t now_t, uint32_t up)
+{
+    bool mine = h->seq > seq0;
+    if (clock) {
+        if (h->epoch) return h->epoch;
+        if (!mine) return 0;
+        return h->uptime_s <= up ? now_t - (up - h->uptime_s) : 0;
+    }
+    return mine ? h->uptime_s + 1 : 0;              /* +1: uptime 0 is a real time */
+}

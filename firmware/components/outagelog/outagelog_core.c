@@ -78,10 +78,18 @@ static const olog_rec_t *slot_rec(const uint8_t *base, uint32_t slot)
     return (const olog_rec_t *)(base + (size_t)slot * OLOG_REC_SIZE);
 }
 
-/* Records go into a sector in order from its first slot, so a sector whose
- * first slot is erased is unused, and the newest record in a used one is the
- * last valid slot. A torn record still took its place, so the end of the log
- * is just past the last slot that is not erased. */
+/* Records go into a sector in order from its first slot, so the newest
+ * record in a sector is its last valid slot. A torn record still took its
+ * place, so the end of the log is just past the last slot that is not erased.
+ *
+ * A sector is unused only if all of it is erased, not just its first slot:
+ * v0.16 moved on past a write that failed without programming anything, so
+ * a ring written by it can have an erased slot with records after it, slot 0
+ * included. Taking such a sector for unused would make it the next one
+ * erased, newest records and all. (outagelog.c no longer leaves holes: an
+ * erased slot is written again, see olog_wr_done().) Reading a whole empty
+ * sector costs what reading a full one does, so a boot's scan is no slower
+ * than with a full log. */
 void olog_scan(const uint8_t *base, uint32_t nslots, olog_scan_t *out)
 {
     uint32_t nsec = nslots / OLOG_PER_SECTOR;
@@ -91,7 +99,7 @@ void olog_scan(const uint8_t *base, uint32_t nslots, olog_scan_t *out)
     out->next_seq = 1;
 
     for (uint32_t s = 0; s < nsec; s++) {
-        if (olog_erased(slot_rec(base, s * OLOG_PER_SECTOR), OLOG_REC_SIZE)) continue;
+        if (olog_erased(slot_rec(base, s * OLOG_PER_SECTOR), OLOG_SECTOR)) continue;
         for (int k = OLOG_PER_SECTOR - 1; k >= 0; k--) {
             const olog_rec_t *r = slot_rec(base, s * OLOG_PER_SECTOR + (uint32_t)k);
             if (!olog_valid(r)) continue;
@@ -111,6 +119,55 @@ void olog_scan(const uint8_t *base, uint32_t nslots, olog_scan_t *out)
     out->next_slot = (best_sec * OLOG_PER_SECTOR + last + 1) % nslots;
     out->next_seq = (uint32_t)best + 1;
     out->first_sector = (best_sec + 1) % nsec;
+}
+
+/* ---- writing ---- */
+
+/* A failed write is one of two things, told apart by reading the slot back
+ * (esp_flash_write flushes the cache over the range even when it fails, so
+ * the map shows what is really on flash):
+ *
+ *  - UNTOUCHED: it errored before programming anything. The slot is still
+ *    erased, so the same record goes into it next time. Moving on would
+ *    leave a hole (F5), and nothing on flash could tell that hole from the
+ *    end of the log. Writing it again is safe even if some bits did take
+ *    and the read-back missed them: the record and its seq are unchanged
+ *    until a write is good, so a second write programs the same bits.
+ *  - TORN: some of it took. The slot is used now and stays so (a torn
+ *    record fails its CRC and is skipped by every reader), so the log moves
+ *    on a slot.
+ *
+ * Either way the next try waits, 1 s doubling to 5 min, so a flash that
+ * keeps refusing is not hammered (and USB not paused) every second. Torn
+ * slots are capped at OLOG_AHEAD_MAX in a row, and a sector is never erased
+ * to make room after a torn one: v0.16 moved on two slots a second and
+ * erased a sector every 64 s under a persistent fault, eating the history
+ * oldest first. Hitting either limit stops this log until the next boot,
+ * whose scan starts again just past the last slot that is not erased.
+ *
+ * Reboot at any point: an untouched slot is erased, so the scan does not
+ * see it; a torn one is past the end it finds; ahead and the wait are RAM
+ * only and start again at nothing. */
+bool olog_wr_may(olog_wr_t *w, bool needs_erase, int64_t now_us)
+{
+    if (needs_erase && w->ahead > 0) w->halted = true;
+    return !w->halted && now_us >= w->retry_us;
+}
+
+uint32_t olog_wr_done(olog_wr_t *w, olog_wr_res_t res, int64_t now_us)
+{
+    if (res == OLOG_WR_GOOD) {
+        w->ahead = 0;
+        w->backoff_us = 0;
+        w->retry_us = 0;
+        return 1;
+    }
+    w->backoff_us = w->backoff_us ? w->backoff_us * 2 : OLOG_BACKOFF_MIN_US;
+    if (w->backoff_us > OLOG_BACKOFF_MAX_US) w->backoff_us = OLOG_BACKOFF_MAX_US;
+    w->retry_us = now_us + w->backoff_us;
+    if (res == OLOG_WR_UNTOUCHED) return 0;
+    if (++w->ahead >= OLOG_AHEAD_MAX) w->halted = true;
+    return 1;
 }
 
 /* ---- the state machine ---- */
@@ -140,6 +197,7 @@ void olog_resume(olog_sm_t *sm, const olog_rec_t *last, bool power_lost)
     sm->resume_reason = power_lost ? OLOG_END_POWER_LOST : OLOG_END_RESTART;
     sm->last_sample_us = 0;
     sm->lost_since_us = 0;
+    sm->held = false;
 }
 
 /* The END for an outage whose last moments were not seen: the time and
@@ -161,13 +219,32 @@ int olog_step(olog_sm_t *sm, const olog_in_t *in, int64_t now_us, olog_rec_t out
     if (sm->resume) {
         /* An outage was open when this board went down. Give the UPS time to
          * enumerate, then see whether it is still on battery. */
-        if (in->attached && in->onbatt) {
-            sm->resume = false;
-            sm->lost_since_us = 0;
+        if (in->attached && in->onbatt && !sm->held) {
             if (in->lowbatt) sm->flags |= OLOG_F_LOWBATT;
-            fill(&out[n], OLOG_SAMPLE, sm->flags | OLOG_F_RESUMED, sm->outage, in, now_us);
+            fill(&sm->held_rec, OLOG_SAMPLE, sm->flags | OLOG_F_RESUMED, sm->outage, in, now_us);
+            sm->held = true;
+        }
+        if (sm->held) {
+            /* It is, but the UPS enumerates within seconds of a restart,
+             * long before SNTP: written now, this sample's epoch would be 0
+             * on flash for good, and the outage's length across the restart
+             * unknown (`gap`), which is the one thing the record is for. So
+             * it waits, as seen, for the clock: the glue stamps a record's
+             * epoch when it is queued, from its uptime, so it gets the time
+             * it was seen. Not past OLOG_RESUME_US, not with LB (the battery
+             * may be about to take this board down with the sample in RAM),
+             * and not once the UPS is anywhere but on battery. A power cut
+             * while it waits loses only this sample: the outage's last
+             * record on flash is still the one from before the restart, and
+             * the next boot resumes from that as this one did. */
+            bool still = in->attached && in->onbatt;
+            if (still && !in->clock && !in->lowbatt && now_us < OLOG_RESUME_US) return 0;
+            sm->resume = false;
+            sm->held = false;
+            sm->lost_since_us = 0;
+            out[n] = sm->held_rec;
             sm->last = out[n++];
-            sm->last_sample_us = now_us;
+            sm->last_sample_us = (int64_t)sm->last.uptime_s * 1000000;
             return n;
         }
         if (in->attached || now_us >= OLOG_RESUME_US) {
@@ -291,7 +368,9 @@ void olog_index_add(olog_index_t *ix, const olog_rec_t *r, uint32_t slot)
         o->rt0 = r->runtime_s;
         o->vin0 = r->input_dv;
         ix->total++;
-    } else if (r->boot == o->last_boot) {
+    } else if (r->boot && r->boot == o->last_boot) {
+        /* Boot 0 is a boot whose number NVS could not keep, any of them:
+         * two such records' uptimes may be from different boots. */
         if (r->uptime_s > o->last_up) o->dur_s += r->uptime_s - o->last_up;
     } else if (r->epoch && o->last_epoch && r->epoch > o->last_epoch) {
         o->dur_s += r->epoch - o->last_epoch;   /* across a restart, by the clock */
@@ -299,6 +378,7 @@ void olog_index_add(olog_index_t *ix, const olog_rec_t *r, uint32_t slot)
         o->gap = true;                          /* a restart of unknown length */
     }
 
+    o->last_slot = slot;
     o->end_epoch = o->last_epoch = r->epoch;
     o->end_up = o->last_up = r->uptime_s;
     o->end_boot = o->last_boot = r->boot;
@@ -309,4 +389,51 @@ void olog_index_add(olog_index_t *ix, const olog_rec_t *r, uint32_t slot)
     o->flags |= r->flags & ~OLOG_F_REASON;
     o->records++;
     if (r->type == OLOG_END) o->reason = r->flags & OLOG_F_REASON;
+}
+
+/* The ring erases the sector after its newest, which holds its oldest
+ * records, so what goes is at the oldest end of the index: every outage
+ * whose records were all in that sector, and the start of one that runs on
+ * past it (it starts at the next sector now, as a rebuild after a restart
+ * would have it; its sums keep what was seen). Without this the index kept
+ * outages whose records were gone, the page listed them, and a request for
+ * one's samples walked from a slot that now held another's. The newest
+ * record is never in the sector being erased, so an outage longer than the
+ * whole ring has its last slot outside it and is kept. */
+void olog_index_forget(olog_index_t *ix, uint32_t first, uint32_t nslots)
+{
+    uint32_t end = first + OLOG_PER_SECTOR;
+    while (ix->n) {
+        olog_outage_t *o = at(ix, 0);
+        if (o->first_slot < first || o->first_slot >= end) break;
+        if (o->last_slot >= o->first_slot && o->last_slot < end) {
+            ix->head = (ix->head + 1) % ix->cap;
+            ix->n--;
+            continue;
+        }
+        o->first_slot = end % nslots;
+        break;
+    }
+}
+
+const olog_rec_t *olog_index_build(olog_index_t *ix, const uint8_t *base, uint32_t nslots,
+                                   const olog_scan_t *sc, uint32_t *live)
+{
+    uint32_t nsec = nslots / OLOG_PER_SECTOR;
+    const olog_rec_t *last = NULL;
+    for (uint32_t i = 0; i < nsec; i++) {
+        uint32_t s = (sc->first_sector + i) % nsec;
+        if (olog_erased(slot_rec(base, s * OLOG_PER_SECTOR), OLOG_SECTOR)) continue;
+        for (uint32_t k = 0; k < OLOG_PER_SECTOR; k++) {
+            uint32_t slot = s * OLOG_PER_SECTOR + k;
+            const olog_rec_t *r = slot_rec(base, slot);
+            /* Erased or torn, skipped either way, never the end of the
+             * sector: a hole can have records after it (see olog_scan). */
+            if (!olog_valid(r)) continue;
+            olog_index_add(ix, r, slot);
+            if (r->seq >= ix->min_seq) (*live)++;
+            last = r;
+        }
+    }
+    return last;
 }

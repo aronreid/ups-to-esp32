@@ -3,13 +3,9 @@
 # Firmware builds for the S3 boards, on ESP-IDF 5.5.5. They run without a board
 # and without a UPS.
 #
-# WHAT IS NOT HERE, and why. The project's design checks (power budget, BOM,
-# placement, ERC, DRC, the pin-map lockstep and the rest) live in tools/test/,
-# which tools/publish.sh keeps out of this repository on purpose, so they
-# cannot run here. Nine of them need KiCad itself, and the official KiCad
-# container images stop at 9.0 while the board files are KiCad 10. They run in
-# the private repository, as `tools/test/run-all.sh` and its CI, and
-# tools/release.sh refuses a release until they pass.
+# The hardware design checks (power budget, BOM, placement, ERC, DRC and the
+# pin map) are not part of this repository and do not run here; several need
+# KiCad itself. A release is made only after they pass.
 name: ci
 
 on:

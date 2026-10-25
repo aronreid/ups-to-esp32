@@ -84,6 +84,7 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
     uint16_t usage_page = 0;
     uint8_t  report_id = 0;
     uint16_t report_size = 0, report_count = 0;
+    bool clamp_said = false;
     int8_t   unit_exponent = 0;
     uint32_t unit = 0;
     int32_t  logical_min = 0;   /* sign of the range decides is_signed */
@@ -257,7 +258,19 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                 float poff   = phys ? (float)((double)phys_min - (double)logical_min * pscale)
                                     : 0.0f;
 
-                for (uint16_t n = 0; n < report_count; n++) {
+                /* At most HID_MAX_REPORT_COUNT instances per Main item, as NUT
+                 * does: Report Count is 16 bits, and a device that sets 65535
+                 * and sends thousands of one-byte Main items made this loop
+                 * ~2.6e8 steps per enumeration, stalling ups_task. The bits
+                 * of the rest still advance the cursor, so later fields keep
+                 * their offsets. */
+                uint16_t n_inst = report_count > HID_MAX_REPORT_COUNT ? HID_MAX_REPORT_COUNT : report_count;
+                if (report_count > HID_MAX_REPORT_COUNT && !clamp_said) {
+                    clamp_said = true;
+                    ESP_LOGW(TAG, "Report Count %u is more than %d; only the first %d are read",
+                             (unsigned)report_count, HID_MAX_REPORT_COUNT, HID_MAX_REPORT_COUNT);
+                }
+                for (uint16_t n = 0; n < n_inst; n++) {
                     /* Usage for this instance: explicit list first, then a
                      * Usage Minimum/Maximum range, else repeat the last one. */
                     int64_t u = -1;           /* page << 16 | usage */
@@ -299,6 +312,7 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                     }
                     cursor[report_id][itype] += report_size;
                 }
+                cursor[report_id][itype] += (uint16_t)((uint32_t)(report_count - n_inst) * report_size);
             }
             /* Local items reset after every Main item, global ones persist. */
             usage_count = 0;

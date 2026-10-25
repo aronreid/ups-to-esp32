@@ -10,5 +10,8 @@ endif()
 idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "include"
-    REQUIRES esp_wifi esp_eth esp_netif nvs_flash esp_event esp_timer board mdns lwip
+    REQUIRES esp_wifi esp_eth esp_netif nvs_flash esp_event esp_timer board mdns lwip esp_partition
+    # factory reset wipes the Tailscale identity; the component has no sources
+    # without CONFIG_UPSA_TAILSCALE, so this costs Rev A nothing.
+    PRIV_REQUIRES microlink
 )

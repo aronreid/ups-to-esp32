@@ -374,10 +374,13 @@ bool ml_stun_parse_response(const uint8_t *data, size_t len,
         return false;
     }
 
-    /* Check txid against IPv4 txid (IPv6 responses use separate parser) */
-    if (txid_v4_valid && memcmp(data + 8, txid_v4, 12) != 0) {
-        /* Could be an IPv6 response arriving on IPv4 queue — don't warn */
-        ESP_LOGD(TAG, "STUN IPv4 txid mismatch (may be IPv6 response)");
+    /* Check txid against IPv4 txid (IPv6 responses use separate parser).
+     * With no probe outstanding there is nothing to match: a response then
+     * is unsolicited, and one UDP packet to the port must not be able to set
+     * the endpoint this board advertises. */
+    if (!txid_v4_valid || memcmp(data + 8, txid_v4, 12) != 0) {
+        /* Could be an IPv6 response arriving on IPv4 queue, or a stray one: don't warn */
+        ESP_LOGD(TAG, "STUN IPv4 response not matched to a probe");
         return false;
     }
 

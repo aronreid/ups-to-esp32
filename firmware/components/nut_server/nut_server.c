@@ -11,6 +11,8 @@
 #include "freertos/idf_additions.h"
 #include "esp_heap_caps.h"
 #include "lwip/sockets.h"
+#include "netmgr.h"
+#include "netmgr_ap.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include <string.h>
@@ -33,6 +35,11 @@ static const char *TAG = "nut";
  * packet capture. Written from client tasks and read from the web server's,
  * hence the atomic. */
 static _Atomic int s_clients;
+/* The address of each live connection (0 = free slot), for NUT_PER_PEER.
+ * Taken by the accept loop at hand-off, given back by whichever task ends the
+ * connection. */
+static _Atomic uint32_t s_peer_addr[8];
+typedef struct { int sock; uint32_t peer; } nut_accepted_t;
 
 #define NUT_MAX_CLIENTS 4           /* the listen() backlog, not a cap */
 #define NUT_UPS_NAME    "ups"
@@ -67,6 +74,8 @@ static _Atomic int s_clients;
 #define NUT_WORKERS      3
 #define NUT_STACK_CAPS   (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 #endif
+_Static_assert(NUT_WORKERS <= sizeof(s_peer_addr) / sizeof(s_peer_addr[0]),
+               "s_peer_addr needs a slot per worker");
 #if CONFIG_UPSA_TLS
 /* A TLS session runs on top of the plain one on the same worker: measured
  * on the first Rev B board (2026-10-10), 3.2 KB used through the handshake
@@ -103,6 +112,18 @@ static void *conn_calloc(size_t n, size_t size)
 /* And one that is connected but says nothing at all for this long is let go.
  * upsmon asks every 5 s and Home Assistant every minute. */
 #define NUT_IDLE_S       (15 * 60)
+/* But a client that has not completed one command in this long is dropped at
+ * once: upsmon and Home Assistant send LOGIN or LIST straight away, and an
+ * idle socket is what ties up a worker (3 on Rev A) for the full NUT_IDLE_S. */
+#define NUT_FIRST_CMD_S  20
+/* Connections one address may hold. Two, because Home Assistant and upsmon on
+ * one NAS is real; a third is a host trying to fill the pool. */
+#define NUT_PER_PEER     2
+/* A reply that cannot be sent for this long means the client is not reading
+ * (a connection that asks for LIST VAR over and over and never takes the
+ * answer would otherwise hold its worker in send() for ever, and Rev A has
+ * three). The connection is dropped, which frees the worker. */
+#define NUT_SEND_S       10
 /* Readings older than this are not served as current, whatever else says
  * they are: ups_task polls every 2 s, so this is a reader that has stopped. */
 #define NUT_STALE_US     (60LL * 1000 * 1000)
@@ -325,7 +346,7 @@ static bool var_value(const ups_data_t *d, const char *var, char *all, size_t al
     build_vars(d, all, all_cap);
     char want[96];
     snprintf(want, sizeof(want), "VAR %s %s \"", NUT_UPS_NAME, var);
-    const char *hit = strstr(all, want);
+    const char *hit = nut_find_line(all, want);
     if (!hit) return ups_hid_var_find(var, out, cap);
     hit += strlen(want);
     const char *end = strstr(hit, "\"\n");
@@ -363,6 +384,9 @@ static int split(char *line, char *argv[], int max)
 typedef struct {
     int sock;
     bool have_user, have_pass;
+    bool dead;              /* a send failed or timed out: end the connection */
+    bool seen_cmd;          /* one complete command so far: NUT_IDLE_S applies */
+    uint32_t peer;          /* its address, for the per-peer count */
     char user[AUTH_USER_MAX + 1];
     char pass[AUTH_PASS_MAX + 1];
     /* Reply buffers, on the heap, one pair per connection. They were on
@@ -381,22 +405,27 @@ typedef struct {
 } nut_conn_t;
 #define NUT_BUF 1400
 
+static void set_rcv_timeout(int sock, int secs)
+{
+    struct timeval tv = { .tv_sec = secs };
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+}
+
 /* Every reply goes out through these, in the clear or, after STARTTLS, over
  * TLS. */
 static void sendn(nut_conn_t *c, const char *s, size_t n)
 {
+    if (c->dead) return;
+    while (n) {
 #if CONFIG_UPSA_TLS
-    if (c->tls) {
-        while (n) {
-            ssize_t w = esp_tls_conn_write(c->tls, s, n);
-            if (w <= 0) return;
-            s += w;
-            n -= (size_t)w;
-        }
-        return;
-    }
+        ssize_t w = c->tls ? esp_tls_conn_write(c->tls, s, n) : send(c->sock, s, n, 0);
+#else
+        ssize_t w = send(c->sock, s, n, 0);
 #endif
-    send(c->sock, s, n, 0);
+        if (w <= 0) { c->dead = true; return; }   /* error, or SO_SNDTIMEO */
+        s += w;
+        n -= (size_t)w;
+    }
 }
 
 static void sendall(nut_conn_t *c, const char *s) { sendn(c, s, strlen(s)); }
@@ -409,16 +438,37 @@ static int conn_recv(nut_conn_t *c, char *rx, size_t cap)
     return recv(c->sock, rx, cap, 0);
 }
 
-/* INSTCMD and SET VAR go through here. With the optional login off (the
- * default) everything is allowed, as before; with it on, the connection's
- * USERNAME and PASSWORD must match it. */
+/* A client's name, echoed back as one word: as it came if it is plain, else
+ * quoted and escaped, so a name with a space or a quote in it cannot break
+ * the reply's line. Written to out (cap bytes); returns out. */
+static const char *echo_word(char *out, size_t cap, const char *name)
+{
+    if (!name[0] || strpbrk(name, " \t\"\\")) {
+        out[0] = '"';
+        nut_quote(out + 1, cap - 2, name);
+        size_t l = strlen(out);
+        out[l] = '"';
+        out[l + 1] = '\0';
+        return out;
+    }
+    return name;
+}
+
+/* INSTCMD and SET VAR go through here. Without a login on the board they are
+ * refused; with one, the connection's USERNAME and PASSWORD must match it. */
 static bool nut_may_write(nut_conn_t *c)
 {
-    switch (auth_nut_write(c->have_user ? c->user : NULL, c->have_pass ? c->pass : NULL)) {
+    switch (auth_nut_write(auth_src_of_fd(c->sock), c->have_user ? c->user : NULL, c->have_pass ? c->pass : NULL)) {
     case AUTHC_NUT_ALLOW:             return true;
     case AUTHC_NUT_USERNAME_REQUIRED: sendall(c, "ERR USERNAME-REQUIRED\n"); break;
     case AUTHC_NUT_PASSWORD_REQUIRED: sendall(c, "ERR PASSWORD-REQUIRED\n"); break;
-    default:                          sendall(c, "ERR ACCESS-DENIED\n"); break;
+    default:
+        sendall(c, "ERR ACCESS-DENIED\n");
+        /* One wrong password per connection: with a login set, the connection
+         * ends, so a client cannot try again on it without a new connection
+         * (and the per-source count that goes with one). */
+        if (auth_enabled()) c->dead = true;
+        break;
     }
     return false;
 }
@@ -426,9 +476,9 @@ static bool nut_may_write(nut_conn_t *c)
 /* Returns false when the connection should close (LOGOUT). */
 static bool handle_line(nut_conn_t *c, char *line)
 {
-    /* A NUT client being answered is evidence a fresh image works, for the
-     * OTA confirm gate, exactly as a page view is. */
-    ota_note_request_served();
+    /* (A reply that shows the server working counts toward the OTA confirm
+     * gate as a page view does -- see the LIST VAR and GET VAR replies. Any
+     * line at all used to count, even "ERR UNKNOWN-COMMAND".) */
     char *a[5];
     int argc = split(line, a, 5);
     if (argc == 0) return true;
@@ -455,7 +505,11 @@ static bool handle_line(nut_conn_t *c, char *line)
 
     } else if (!strcmp(a[0], "HELP")) {
         sendall(c, "Commands: HELP VER NETVER LIST GET SET INSTCMD "
-                      "LOGIN LOGOUT USERNAME PASSWORD STARTTLS\n");
+                      "LOGIN LOGOUT USERNAME PASSWORD"
+#if CONFIG_UPSA_TLS
+                      " STARTTLS"
+#endif
+                      "\n");
 
     } else if (!strcmp(a[0], "STARTTLS")) {
 #if CONFIG_UPSA_TLS
@@ -540,13 +594,14 @@ static bool handle_line(nut_conn_t *c, char *line)
             char vv[40], q[80], line[160], key[80];
             if (!ups_hid_var_get(i, &vn, vv, sizeof(vv))) continue;
             snprintf(key, sizeof(key), "VAR %s %s ", NUT_UPS_NAME, vn);
-            if (strstr(buf, key)) continue;
+            if (nut_find_line(buf, key)) continue;
             nut_quote(q, sizeof(q), vv);
             snprintf(line, sizeof(line), "VAR %s %s \"%s\"\n", NUT_UPS_NAME, vn, q);
             sendall(c, line);
         }
         snprintf(buf, NUT_BUF, "END LIST VAR %s\n", NUT_UPS_NAME);
         sendall(c, buf);
+        if (!c->dead) ota_note_request_served();
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "CMD")) {
         if (!named_ok) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
@@ -573,9 +628,13 @@ static bool handle_line(nut_conn_t *c, char *line)
         sendall(c, buf);
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "CLIENT")) {
+        if (!named_ok) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
         snprintf(buf, NUT_BUF, "BEGIN LIST CLIENT %s\nEND LIST CLIENT %s\n",
                  NUT_UPS_NAME, NUT_UPS_NAME);
         sendall(c, buf);
+
+    } else if (!strcmp(a[0], "GET") && argc == 3 && !strcmp(a[1], "VAR")) {
+        sendall(c, "ERR INVALID-ARGUMENT\n");     /* "GET VAR ups" names no variable */
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "VAR")) {
         if (!named_ok) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
@@ -586,13 +645,14 @@ static bool handle_line(nut_conn_t *c, char *line)
         build_vars(&d, all, NUT_BUF);
         char want[80];
         int wn = snprintf(want, sizeof(want), "VAR %s %s ", NUT_UPS_NAME, a[3]);
-        char *hit = strstr(all, want);
+        char *hit = (char *)nut_find_line(all, want);
         if (!hit) {
             char vv[40], q[80];
             if (ups_hid_var_find(a[3], vv, sizeof(vv))) {
                 nut_quote(q, sizeof(q), vv);
                 snprintf(buf, NUT_BUF, "VAR %s %s \"%s\"\n", NUT_UPS_NAME, a[3], q);
                 sendall(c, buf);
+                if (!c->dead) ota_note_request_served();
             } else {
                 sendall(c, "ERR VAR-NOT-SUPPORTED\n");
             }
@@ -602,6 +662,7 @@ static bool handle_line(nut_conn_t *c, char *line)
         size_t len = end ? (size_t)(end - hit + 1) : strlen(hit);
         (void)wn;
         sendn(c, hit, len);
+        if (!c->dead) ota_note_request_served();
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "TYPE")) {
         /* PeaNUT asks this of every variable LIST VAR gives it, on the same
@@ -629,8 +690,9 @@ static bool handle_line(nut_conn_t *c, char *line)
         /* No variable here has a list of allowed values or a range: an empty
          * list, as upsd gives for one without, not an error. */
         if (!named_ok) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
+        const char *nm = echo_word(c->all, NUT_BUF, a[3]);
         snprintf(buf, NUT_BUF, "BEGIN LIST %s %s %s\nEND LIST %s %s %s\n",
-                 a[1], NUT_UPS_NAME, a[3], a[1], NUT_UPS_NAME, a[3]);
+                 a[1], NUT_UPS_NAME, nm, a[1], NUT_UPS_NAME, nm);
         sendall(c, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "DESC")) {
@@ -638,7 +700,8 @@ static bool handle_line(nut_conn_t *c, char *line)
         for (size_t i = 0; i < sizeof(NUT_DESCS) / sizeof(NUT_DESCS[0]); i++) {
             if (!strcmp(NUT_DESCS[i].name, a[3])) { desc = NUT_DESCS[i].desc; break; }
         }
-        snprintf(buf, NUT_BUF, "DESC %s %s \"%s\"\n", NUT_UPS_NAME, a[3], desc);
+        snprintf(buf, NUT_BUF, "DESC %s %s \"%s\"\n", NUT_UPS_NAME,
+                 echo_word(c->all, NUT_BUF, a[3]), desc);
         sendall(c, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 3 && !strcmp(a[1], "UPSDESC")) {
@@ -652,8 +715,10 @@ static bool handle_line(nut_conn_t *c, char *line)
         sendall(c, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "CMDDESC")) {
-        snprintf(buf, NUT_BUF, "CMDDESC %s %s \"%s\"\n",
-                 NUT_UPS_NAME, a[3], a[3]);
+        const char *nm = echo_word(c->all, NUT_BUF, a[3]);
+        char q[80];
+        nut_quote(q, sizeof(q), a[3]);
+        snprintf(buf, NUT_BUF, "CMDDESC %s %s \"%s\"\n", NUT_UPS_NAME, nm, q);
         sendall(c, buf);
 
     } else if (!strcmp(a[0], "INSTCMD") && argc >= 3) {
@@ -703,8 +768,22 @@ static bool on_line(void *ctx, char *line, bool overlong)
         sendall(c, "ERR INVALID-ARGUMENT\n");
         return true;
     }
+    /* The first line, of any kind, ends the short first-command deadline. */
+    if (!c->seen_cmd) {
+        c->seen_cmd = true;
+        set_rcv_timeout(c->sock, nut_conn_timeout_s(true, NUT_FIRST_CMD_S, NUT_IDLE_S));
+    }
     ESP_LOGD(TAG, "<- %s", strncasecmp(line, "PASSWORD", 8) ? line : "PASSWORD (hidden)");
     return handle_line(c, line);
+}
+
+/* Give back this address's slot in the per-peer table. */
+static void peer_release(uint32_t peer)
+{
+    for (size_t i = 0; peer && i < sizeof(s_peer_addr) / sizeof(s_peer_addr[0]); i++) {
+        uint32_t want = peer;
+        if (atomic_compare_exchange_strong(&s_peer_addr[i], &want, 0)) return;
+    }
 }
 
 /* The connection's end, whichever task it is on. */
@@ -718,6 +797,7 @@ static void conn_end(nut_conn_t *c)
     free(c->all);
     if (c->lb) memset(c->lb, 0, sizeof(*c->lb));    /* may hold a PASSWORD line */
     free(c->lb);
+    peer_release(c->peer);
     memset(c, 0, sizeof(*c));                       /* and the password itself */
     free(c);
     s_clients--;
@@ -735,6 +815,7 @@ static void serve(nut_conn_t *c)
         int n = conn_recv(c, rx, sizeof(rx));
         if (n <= 0) break;                  /* closed, reset, or idle too long */
         if (!nut_line_feed(c->lb, rx, (size_t)n, on_line, c)) break;
+        if (c->dead) break;                 /* the client stopped reading */
     }
     memset(rx, 0, sizeof(rx));
 }
@@ -749,7 +830,7 @@ static void tls_run(nut_conn_t *c)
 {
     const uint8_t *crt, *key;
     size_t crt_len, key_len;
-    struct timeval hs = { .tv_sec = NUT_HANDSHAKE_S }, idle = { .tv_sec = NUT_IDLE_S };
+    struct timeval hs = { .tv_sec = NUT_HANDSHAKE_S };
     setsockopt(c->sock, SOL_SOCKET, SO_RCVTIMEO, &hs, sizeof(hs));
     c->tls = tlscert_get(&crt, &crt_len, &key, &key_len) ? esp_tls_init() : NULL;
     if (c->tls) {
@@ -765,7 +846,9 @@ static void tls_run(nut_conn_t *c)
             conn_end(c);
             return;
         }
-        setsockopt(c->sock, SOL_SOCKET, SO_RCVTIMEO, &idle, sizeof(idle));
+        /* Over TLS it has sent no command yet, whatever it sent in the clear. */
+        c->seen_cmd = false;
+        set_rcv_timeout(c->sock, nut_conn_timeout_s(false, NUT_FIRST_CMD_S, NUT_IDLE_S));
         ESP_LOGI(TAG, "client is on TLS");
         serve(c);
     }
@@ -775,11 +858,13 @@ static void tls_run(nut_conn_t *c)
 #endif
 
 /* One client, start to finish, on whichever task has it. */
-static void client_run(int sock)
+static void client_run(const nut_accepted_t *acc)
 {
+    int sock = acc->sock;
     nut_conn_t *c = conn_calloc(1, sizeof(*c));
     if (c) {
         c->sock = sock;
+        c->peer = acc->peer;
         c->buf = conn_calloc(1, NUT_BUF);
         c->all = conn_calloc(1, NUT_BUF);
         /* On the heap with the reply buffers, not on this task's stack,
@@ -789,7 +874,7 @@ static void client_run(int sock)
     if (!c || !c->buf || !c->all || !c->lb) {
         ESP_LOGE(TAG, "no memory for a client; closing it");
         if (c) conn_end(c);
-        else { s_clients--; close(sock); }
+        else { peer_release(acc->peer); s_clients--; close(sock); }
         return;
     }
 
@@ -811,8 +896,8 @@ static void client_run(int sock)
 static void nut_worker_task(void *arg)
 {
     for (;;) {
-        int sock;
-        if (xQueueReceive(s_accepted, &sock, portMAX_DELAY) == pdTRUE) client_run(sock);
+        nut_accepted_t acc;
+        if (xQueueReceive(s_accepted, &acc, portMAX_DELAY) == pdTRUE) client_run(&acc);
     }
 }
 
@@ -865,6 +950,16 @@ static void nut_listen_task(void *arg)
         int sock = accept(listen_sock, (struct sockaddr *)&peer, &plen);
         if (sock < 0) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
 
+        /* The setup/rescue AP is open to anyone in radio range. Nothing about
+         * the UPS is served there. */
+        struct sockaddr_storage here;
+        socklen_t hlen = sizeof(here);
+        if (getsockname(sock, (struct sockaddr *)&here, &hlen) == 0 &&
+            netmgr_local_is_ap(netmgr_sockaddr_v4(&here, hlen))) {
+            close(sock);
+            continue;
+        }
+
         /* Clients hold the connection open indefinitely; keepalive is what
          * reclaims sockets when a NAS is yanked rather than disconnected, and
          * only if it is told to look sooner than lwIP's two hours. */
@@ -873,9 +968,21 @@ static void nut_listen_task(void *arg)
         setsockopt(sock, IPPROTO_TCP, TCP_KEEPIDLE, &ka_idle, sizeof(ka_idle));
         setsockopt(sock, IPPROTO_TCP, TCP_KEEPINTVL, &ka_intvl, sizeof(ka_intvl));
         setsockopt(sock, IPPROTO_TCP, TCP_KEEPCNT, &ka_cnt, sizeof(ka_cnt));
-        struct timeval idle = { .tv_sec = NUT_IDLE_S };
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &idle, sizeof(idle));
+        /* Short until the first command; on_line() raises it then. */
+        set_rcv_timeout(sock, nut_conn_timeout_s(false, NUT_FIRST_CMD_S, NUT_IDLE_S));
+        struct timeval snd = { .tv_sec = NUT_SEND_S };
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &snd, sizeof(snd));
 
+        uint32_t peer_ip = peer.sin_addr.s_addr;
+        int same = 0;
+        for (size_t i = 0; i < sizeof(s_peer_addr) / sizeof(s_peer_addr[0]); i++)
+            if (s_peer_addr[i] == peer_ip) same++;
+        if (same >= NUT_PER_PEER) {
+            ESP_LOGW(TAG, "%s already has %d connections, refusing another",
+                     inet_ntoa(peer.sin_addr), NUT_PER_PEER);
+            close(sock);
+            continue;
+        }
         if (s_clients >= NUT_WORKERS) {
             ESP_LOGW(TAG, "%d clients already, refusing %s", NUT_WORKERS,
                      inet_ntoa(peer.sin_addr));
@@ -893,9 +1000,14 @@ static void nut_listen_task(void *arg)
         }
         ESP_LOGI(TAG, "client from %s", inet_ntoa(peer.sin_addr));
         s_clients++;
+        for (size_t i = 0; i < sizeof(s_peer_addr) / sizeof(s_peer_addr[0]); i++) {
+            uint32_t zero = 0;
+            if (atomic_compare_exchange_strong(&s_peer_addr[i], &zero, peer_ip)) break;
+        }
+        nut_accepted_t acc = { .sock = sock, .peer = peer_ip };
         /* Never blocks: at most NUT_WORKERS sockets are connected, queued or
          * served, and the queue holds that many. */
-        xQueueSend(s_accepted, &sock, portMAX_DELAY);
+        xQueueSend(s_accepted, &acc, portMAX_DELAY);
     }
 }
 
@@ -906,7 +1018,7 @@ const char *nut_server_ups_name(void) { return NUT_UPS_NAME; }
 esp_err_t nut_server_start(uint16_t port)
 {
     /* Workers are made as clients arrive (nut_listen), not here. */
-    s_accepted = xQueueCreate(NUT_WORKERS, sizeof(int));
+    s_accepted = xQueueCreate(NUT_WORKERS, sizeof(nut_accepted_t));
     if (!s_accepted) return ESP_ERR_NO_MEM;
     /* 3 KB: accept, setsockopt, a log line with inet_ntoa, and making a
      * worker. No client is served on it. */

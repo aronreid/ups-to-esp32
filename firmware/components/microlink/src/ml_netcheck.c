@@ -167,8 +167,12 @@ uint16_t ml_netcheck_pick_best_derp(microlink_t *ml) {
     uint64_t deadline = esp_timer_get_time() + (uint64_t)NETCHECK_TIMEOUT_MS * 1000ULL;
     uint64_t next_retry_at = esp_timer_get_time() + (uint64_t)NETCHECK_RETRY_GAP_MS * 1000ULL;
     int retries_done = 0;
+    int answered = 0;   /* local patch (T4): probes that have a response */
 
     while (esp_timer_get_time() < deadline) {
+        /* local patch (T4): stop once every probed region has answered (or
+         * none was probed) instead of always waiting out the 25 s budget. */
+        if (answered >= probe_count) break;
         uint64_t now = esp_timer_get_time();
 
         /* Retry sweep: re-send to any region we haven't heard from yet.
@@ -224,6 +228,7 @@ uint16_t ml_netcheck_pick_best_derp(microlink_t *ml) {
             if (memcmp(buf + 8, probes[i].txid, 12) != 0) continue;
             probes[i].rtt_us = (uint32_t)(recv_us - probes[i].send_us);
             probes[i].got_response = true;
+            answered++;
             ESP_LOGI(TAG, "region %d RTT=%lu ms", probes[i].region_id,
                      (unsigned long)(probes[i].rtt_us / 1000));
 

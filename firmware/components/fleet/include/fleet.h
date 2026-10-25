@@ -25,10 +25,14 @@ typedef struct {
     bool     enabled;        /* owner allows the heartbeat (default on)     */
     bool     stats;          /* owner opted in to the extra stats (off)     */
     /* A dev or debug board -- one of the project's own test boards, as the
-     * fleet server last said. Stats and device diagnostics are then sent
-     * whatever the stats box says; production boards send them only if the
-     * owner opted in, and never the diagnostics. */
+     * fleet server last said. Display only: it never turns sending on. A
+     * board also marked as a bench board (bench) sends stats and device
+     * diagnostics by itself; a production board never sends diagnostics. */
     bool     stats_auto;
+    /* Set at the bench over the serial console ("bench-on"), never by the
+     * network. A board sends stats and device diagnostics automatically only
+     * when this AND the server's test tier both hold. */
+    bool     bench;
     char     channel[12];    /* production, debug or dev, from the server   */
     uint32_t sent;           /* heartbeats answered this boot               */
     int64_t  last_ok_s;      /* uptime at the last answered one, -1 if none */
@@ -40,6 +44,8 @@ void      fleet_get(fleet_status_t *out);
 /* Persisted. Turning either on sends a heartbeat soon; turning stats off
  * sends one without them, which clears what the server kept. */
 esp_err_t fleet_set(bool enabled, bool stats);
+/* The local test-board mark. Persisted. */
+esp_err_t fleet_set_bench(bool on);
 /* Check in within seconds rather than at the next interval, if allowed. The
  * page's "check now" does, so a board has its current tier and target -- a
  * change there triggers another update check by itself. */

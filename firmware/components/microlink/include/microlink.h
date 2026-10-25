@@ -207,6 +207,16 @@ bool microlink_is_connected(const microlink_t *ml);
 uint32_t microlink_get_vpn_ip(const microlink_t *ml);
 
 /**
+ * @brief Has the control plane said this node key is no longer accepted?
+ *
+ * True after RegisterResponse.NodeKeyExpired, or Node.Expired in the netmap.
+ * The node cannot re-register without a new auth key. (ups-driver local
+ * patch: the supervisor keeps no auth key once registered, and asks for a new
+ * one only when this turns true.)
+ */
+bool microlink_needs_new_key(const microlink_t *ml);
+
+/**
  * @brief Get the node/auth key expiry time.
  * @return Expiry timestamp (Unix epoch seconds), or 0 if unknown / no expiry.
  */

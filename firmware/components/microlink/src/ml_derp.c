@@ -1,15 +1,11 @@
 /**
  * @file ml_derp.c
- * @brief Unified DERP I/O Task + Connection Management
+ * @brief DERP writer + reader tasks and connection management
  *
- * Single task handles BOTH reading and writing to DERP TLS connection.
- * This eliminates the need for a TLS mutex since only one task touches
- * the SSL context. Matches v1's single-threaded DERP model.
- *
- * Architecture:
- * - Poll for incoming DERP frames (TLS read) every iteration
- * - Drain TX queue between reads (TLS write)
- * - No mutex needed — single task owns the SSL context exclusively
+ * local patch: this header described the old single-task design. Now two
+ * tasks share one TLS context: ml_derp_tx_task writes (and alone connects
+ * and tears down), ml_derp_rx_task reads. Teardown is serialised by
+ * ml->derp.rx_lock; see the comment above ml_derp_rx_task.
  *
  * Backpressure strategy (from tailscaled):
  * When queue is full, dequeue oldest packet and retry up to 3 times.
@@ -28,6 +24,7 @@
 #include "mbedtls/net_sockets.h"
 #include "mbedtls/error.h"
 #include "nacl_box.h"
+#include "esp_crt_bundle.h"
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -36,6 +33,16 @@ static const char *TAG = "ml_derp";
 
 /* Timeout for DERP connection handshake operations */
 #define DERP_CONNECT_TIMEOUT_MS  10000
+
+/* local patch (T1): poll_derp_read() result when it left a payload read
+ * because the writer cleared connected (not an error, no reconnect). */
+#define DERP_RX_STOPPED  (-0x10000)  /* outside mbedTLS 16-bit codes */
+/* local patch (T1): how long the writer waits for the reader to release
+ * rx_lock before freeing the TLS context. The reader leaves within about
+ * 10 ms of connected=false, so this only bounds a bug. */
+#define DERP_RX_PARK_WAIT_MS  10000
+/* local patch: largest ServerInfo payload read (it is a small JSON). */
+#define DERP_SERVER_INFO_MAX  4096
 
 /* ============================================================================
  * Custom BIO callbacks for non-blocking TLS I/O
@@ -342,10 +349,15 @@ static void dispatch_derp_frame(microlink_t *ml, uint8_t frame_type,
         break;
 
     case DERP_FRAME_PING:
-        /* Echo ping data back as PONG directly (single-threaded, safe to write) */
+        /* local patch: this runs on the reader task, so the PONG goes through
+         * the writer's queue rather than a second concurrent ssl_write. */
         if (payload && payload_len > 0) {
-            ESP_LOGD(TAG, "DERP PING received, sending PONG");
-            derp_write_frame(ml, DERP_FRAME_PONG, payload, payload_len);
+            ESP_LOGD(TAG, "DERP PING received, queueing PONG");
+            ml_derp_tx_item_t pong = { .data = payload, .len = payload_len,
+                                       .frame_type = DERP_FRAME_PONG };
+            if (xQueueSend(ml->derp_tx_queue, &pong, 0) == pdTRUE) {
+                return;  /* payload ownership transferred to the writer */
+            }
         }
         break;
 
@@ -430,6 +442,12 @@ static int poll_derp_read(microlink_t *ml) {
         n = mbedtls_ssl_read(&ml->derp.ssl, buf + total_read, len - total_read);
         if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE ||
             n == MBEDTLS_ERR_SSL_TIMEOUT) {
+            /* local patch: the writer has asked for teardown; leave so it
+             * can take rx_lock and free the context (T1). */
+            if (!ml->derp.connected) {
+                free(buf);
+                return DERP_RX_STOPPED;
+            }
             /* ups-driver local patch: 10 ms, not 5. At this firmware's
              * 100 Hz tick pdMS_TO_TICKS(5) is 0, and this loop would spin
              * for up to 5 s at priority 5, starving IDLE0 into the task
@@ -449,7 +467,9 @@ static int poll_derp_read(microlink_t *ml) {
     /* For RecvPacket (0x05): first 32 bytes are sender's public key */
     if (frame_type == DERP_FRAME_RECV_PACKET && len > 32) {
         memcpy(src_key, buf, 32);
-        payload = malloc(len - 32);
+        /* local patch: PSRAM, like the queue payloads (a sub-4 KB malloc
+         * goes to internal RAM first, T9). */
+        payload = ml_psram_malloc(len - 32);
         if (payload) {
             memcpy(payload, buf + 32, len - 32);
             payload_len = len - 32;
@@ -525,6 +545,25 @@ esp_err_t ml_derp_queue_send(microlink_t *ml, const uint8_t *dest_key,
  * the writer task's heartbeat/status logs. File-scope so both tasks see it. */
 static volatile uint32_t s_derp_frames_rx = 0;
 
+/* local patch (T1): tear the connection down only while holding rx_lock, so
+ * the reader can never be inside mbedtls_ssl_read() on a freed context, nor
+ * read a socket fd that the next connect reuses. Clearing connected first
+ * makes the reader leave its payload loop and stop taking the lock. If the
+ * lock is not released within DERP_RX_PARK_WAIT_MS nothing is freed:
+ * connected stays false, the caller falls into the normal reconnect backoff,
+ * and the next ml_derp_connect() tries the teardown again. Writer task only. */
+static bool derp_teardown(microlink_t *ml) {
+    ml->derp.connected = false;
+    if (xSemaphoreTake(ml->derp.rx_lock, pdMS_TO_TICKS(DERP_RX_PARK_WAIT_MS)) != pdTRUE) {
+        ESP_LOGE(TAG, "DERP reader still busy after %d ms; teardown deferred",
+                 DERP_RX_PARK_WAIT_MS);
+        return false;
+    }
+    ml_derp_disconnect(ml);
+    xSemaphoreGive(ml->derp.rx_lock);
+    return true;
+}
+
 void ml_derp_tx_task(void *arg) {
     microlink_t *ml = (microlink_t *)arg;
     ESP_LOGI(TAG, "DERP I/O task started (Core %d)", xPortGetCoreID());
@@ -552,16 +591,10 @@ void ml_derp_tx_task(void *arg) {
          * the instant it blocks in a socket call. */
         ml->derp_last_heartbeat_ms = loop_start;
 
-        /* Unconditional heartbeat - proves task is alive. Was ESP_LOGW so
-         * it would survive any default-log-level filter while debugging
-         * the DERP-stall issue; now downgraded to INFO since the /log
-         * ring + /tailscale diag panel cover that need and the W-spam
-         * was drowning real warnings. */
-        /* TEMP 2026-05-27: WARN + 2s so the SD recorder captures the DERP frame
-         * rate during the exit-node throughput hunt (loop_count vs frames_tx/rx
-         * tells us if the loop spins without progress or is genuinely starved). */
+        /* local patch: was a TEMP WARN every 2 s from an upstream throughput
+         * hunt; DEBUG now (the console is 115200 baud, T5). */
         if (loop_start - last_heartbeat_ms > 2000) {
-            ESP_LOGW(TAG, "HEARTBEAT: loop=%lu conn=%d rx=%lu tx=%lu stack_free=%lu",
+            ESP_LOGD(TAG, "HEARTBEAT: loop=%lu conn=%d rx=%lu tx=%lu stack_free=%lu",
                      (unsigned long)loop_count, ml->derp.connected,
                      (unsigned long)s_derp_frames_rx, (unsigned long)frames_tx,
                      (unsigned long)uxTaskGetStackHighWaterMark(NULL));
@@ -572,7 +605,8 @@ void ml_derp_tx_task(void *arg) {
         {
             uint64_t now_ms = loop_start;
             if (now_ms - last_status_ms > 10000) {
-                ESP_LOGW(TAG, "DERP status: connected=%d fd=%d rx=%lu tx=%lu loops=%lu",
+                /* local patch: periodic, so DEBUG, not WARN (T5). */
+                ESP_LOGD(TAG, "DERP status: connected=%d fd=%d rx=%lu tx=%lu loops=%lu",
                          ml->derp.connected, ml->derp.sockfd,
                          (unsigned long)s_derp_frames_rx, (unsigned long)frames_tx,
                          (unsigned long)loop_count);
@@ -607,20 +641,17 @@ void ml_derp_tx_task(void *arg) {
                 derp_wanted = true;
                 ESP_LOGW(TAG, "DERP reconnect requested (was %s)",
                          ml->derp.connected ? "connected" : "disconnected");
-                /* Teardown race safety: ml_derp_disconnect destroys the ssl
-                 * context the reader task may be inside. Mark disconnected
-                 * first, then busy-wait (<=200ms) for the reader to park
-                 * (rx_parked=true => not touching ssl) before destroying it. */
-                ml->derp.connected = false;
-                for (int i = 0; i < 20 && !ml->derp.rx_parked; i++)
-                    vTaskDelay(pdMS_TO_TICKS(10));
-                ml_derp_disconnect(ml);
+                /* local patch (T1): teardown waits for the reader to release
+                 * rx_lock (was a 200 ms wait, then a free regardless). If it
+                 * is deferred, skip the quick retries; the backoff path below
+                 * retries, and ml_derp_connect() finishes the teardown first. */
+                bool torn_down = derp_teardown(ml);
                 verbose_phase = false;
                 /* Auto-reconnect after disconnect. Backoff softened 2026-05-27
                  * (1s+3×2s ≈ 7s outage → 200ms+3×500ms) so a transient flap
                  * costs sub-second, not multi-second, of dropped relay traffic. */
                 vTaskDelay(pdMS_TO_TICKS(200));
-                for (int attempt = 0; attempt < 3 && !ml->derp.connected; attempt++) {
+                for (int attempt = 0; torn_down && attempt < 3 && !ml->derp.connected; attempt++) {
                     if (attempt > 0) {
                         ESP_LOGW(TAG, "DERP reconnect retry %d/3 in 500ms...", attempt + 1);
                         vTaskDelay(pdMS_TO_TICKS(500));
@@ -737,11 +768,20 @@ void ml_derp_tx_task(void *arg) {
 }
 
 /* ============================================================================
- * DERP RX Task (reader) — owns mbedtls_ssl_read exclusively.
- * One reader + one writer on the same ssl context is the documented mbedtls
- * threading model (safe with renegotiation off, which DERP has). The reader
- * never calls connect/disconnect; it parks (rx_parked=true) whenever it is
- * not touching the ssl context so the writer can tear it down safely.
+ * DERP RX Task (reader) — the only caller of mbedtls_ssl_read once connected.
+ *
+ * local patch (T1), comment corrected: mbedTLS does NOT document one reader
+ * plus one writer on the same ssl context as safe; its rule is one thread per
+ * context. Upstream relies on reads and writes using separate in/out record
+ * state (also with CONFIG_MBEDTLS_DYNAMIC_BUFFER), on TLS 1.2 with no
+ * renegotiation (DERP servers never start one), and on the reader not
+ * writing (a PONG goes through the writer's queue). A read that has to send
+ * an alert would still race the writer; that is accepted, not solved.
+ *
+ * What is solved is teardown: this task touches ssl and sockfd only while it
+ * holds ml->derp.rx_lock and connected is true, re-checks connected on every
+ * retry inside a payload read, and the writer frees nothing without the lock
+ * (derp_teardown). The reader never calls connect/disconnect.
  * ========================================================================== */
 
 void ml_derp_rx_task(void *arg) {
@@ -749,27 +789,28 @@ void ml_derp_rx_task(void *arg) {
     ESP_LOGI(TAG, "DERP RX task started (Core %d)", xPortGetCoreID());
     while (!(xEventGroupGetBits(ml->events) & ML_EVT_SHUTDOWN_REQUEST)) {
         if (!ml->derp.connected || ml->derp.sockfd < 0) {
-            ml->derp.rx_parked = true;      /* tell the writer it is safe to teardown */
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
-        ml->derp.rx_parked = false;
         bool got = false;
-        for (int burst = 0; burst < 32; burst++) {
-            if (!ml->derp.connected) break;   /* re-check before each read, closes the race */
-            int ret = poll_derp_read(ml);
-            if (ret > 0) {
-                s_derp_frames_rx++;
-                ml->derp.last_recv_ms = ml_get_time_ms();
-                got = true;
-            } else if (ret == 0) {
-                break;                         /* no data right now */
-            } else {
-                ESP_LOGW(TAG, "DERP read error: %d", ret);
-                ml->derp.connected = false;
-                xEventGroupSetBits(ml->events, ML_EVT_DERP_RECONNECT);
-                break;
+        if (xSemaphoreTake(ml->derp.rx_lock, pdMS_TO_TICKS(100)) == pdTRUE) {
+            for (int burst = 0; burst < 32; burst++) {
+                if (!ml->derp.connected) break;   /* checked under the lock */
+                int ret = poll_derp_read(ml);
+                if (ret > 0) {
+                    s_derp_frames_rx++;
+                    ml->derp.last_recv_ms = ml_get_time_ms();
+                    got = true;
+                } else if (ret == 0 || ret == DERP_RX_STOPPED) {
+                    break;                         /* no data, or teardown asked */
+                } else {
+                    ESP_LOGW(TAG, "DERP read error: %d", ret);
+                    ml->derp.connected = false;
+                    xEventGroupSetBits(ml->events, ML_EVT_DERP_RECONNECT);
+                    break;
+                }
             }
+            xSemaphoreGive(ml->derp.rx_lock);
         }
         if (!got) vTaskDelay(pdMS_TO_TICKS(10));   /* idle: don't hot-spin (O_NONBLOCK) */
     }
@@ -783,6 +824,13 @@ void ml_derp_rx_task(void *arg) {
  * ========================================================================== */
 
 esp_err_t ml_derp_connect(microlink_t *ml) {
+    /* local patch (T1): never re-initialise a context that was not torn
+     * down (a reader error leaves it live); a deferred teardown is retried
+     * here, and failing it is an ordinary connect failure (backoff). */
+    if (ml->derp.sockfd >= 0 && !derp_teardown(ml)) {
+        return ESP_FAIL;
+    }
+
     /* Determine DERP host/port from DERPMap with node failover.
      * Always start from node 0 (the first/preferred node in the DERPMap).
      * Only rotate to a different node after a SUCCESSFUL connection drops,
@@ -896,7 +944,14 @@ esp_err_t ml_derp_connect(microlink_t *ml) {
                                  MBEDTLS_SSL_IS_CLIENT,
                                  MBEDTLS_SSL_TRANSPORT_STREAM,
                                  MBEDTLS_SSL_PRESET_DEFAULT);
-    mbedtls_ssl_conf_authmode(&ml->derp.ssl_conf, MBEDTLS_SSL_VERIFY_NONE);
+    /* local patch (T7): verify the relay's certificate and host name against
+     * the IDF bundle (was VERIFY_NONE). Parsing runs in mbedTLS's heap, which
+     * is PSRAM on Rev B; a failure is a connect failure and backs off. */
+    mbedtls_ssl_conf_authmode(&ml->derp.ssl_conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    if (esp_crt_bundle_attach(&ml->derp.ssl_conf) != ESP_OK) {
+        ESP_LOGE(TAG, "DERP: certificate bundle attach failed");
+        goto fail_tls;
+    }
     mbedtls_ssl_conf_rng(&ml->derp.ssl_conf, mbedtls_ctr_drbg_random, &ml->derp.ctr_drbg);
     mbedtls_ssl_conf_read_timeout(&ml->derp.ssl_conf, DERP_CONNECT_TIMEOUT_MS);
 
@@ -1137,13 +1192,22 @@ esp_err_t ml_derp_connect(microlink_t *ml) {
         uint8_t si_type;
         uint32_t si_len;
         err = derp_recv_frame_header(ml, &si_type, &si_len, DERP_CONNECT_TIMEOUT_MS);
+        /* local patch: si_len is off the wire; cap it like RecvPacket's
+         * bound and treat a bigger one as a failed connect, not a desync. */
+        if (err == ESP_OK && si_len > DERP_SERVER_INFO_MAX) {
+            ESP_LOGE(TAG, "ServerInfo too large: %lu", (unsigned long)si_len);
+            goto fail_tls;
+        }
         if (err == ESP_OK && si_type == DERP_FRAME_SERVER_INFO && si_len > 0) {
             /* Read and discard ServerInfo payload */
-            uint8_t *si_buf = malloc(si_len);
-            if (si_buf) {
-                derp_tls_read_all(ml, si_buf, si_len, DERP_CONNECT_TIMEOUT_MS);
+            uint8_t *si_buf = ml_psram_malloc(si_len);
+            if (!si_buf ||
+                derp_tls_read_all(ml, si_buf, si_len, DERP_CONNECT_TIMEOUT_MS) < 0) {
+                /* local patch: a payload left unread desyncs the stream. */
                 free(si_buf);
+                goto fail_tls;
             }
+            free(si_buf);
             ESP_LOGI(TAG, "ServerInfo received (discarded)");
         } else if (err != ESP_OK) {
             ESP_LOGW(TAG, "No ServerInfo frame (continuing anyway)");

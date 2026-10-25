@@ -81,3 +81,10 @@ hardware/enclosure/reva/*-cover-oled*
 # Tool output: Freerouting's log and the slicer's CLI result.
 logs/
 result.json
+
+# Signing keys never enter the repository. The update key lives at
+# ~/.config/ups-driver/ota-signing-key.pem on the owner's computer only;
+# tools/signing.py also refuses a key that sits inside a git tree.
+*.pem
+ota-signing-key*
+secure_boot_signing_key*

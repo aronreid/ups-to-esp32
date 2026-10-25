@@ -15,6 +15,15 @@
 #
 # Devices follow releases, not branches: publishing one is the only thing that
 # moves them, so a push that was never meant for hardware cannot reach any.
+#
+# Signed updates. Every image is built with firmware/sdkconfig.defaults.signed,
+# so a board running it checks the signature of the next update against the
+# key its own image was signed with. This workflow has NO signing key and
+# refers to no secret for one: the key is on the owner's computer only. So the
+# images built here are UNSIGNED, and an unsigned app with the check compiled
+# in aborts at startup. The release is therefore made as a DRAFT, which no
+# board can see, and published only after the owner signs the images locally
+# and replaces them in the draft.
 name: release
 
 on:
@@ -60,7 +69,7 @@ jobs:
           . $IDF_PATH/export.sh
           rm -f firmware/sdkconfig
           idf.py -C firmware -B firmware/build \
-                 -DSDKCONFIG_DEFAULTS="sdkconfig.defaults" \
+                 -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.signed" \
                  -DUPSA_IMAGE_NAME=ups-adaptor-reva \
                  -DPROJECT_VER="${GITHUB_REF_NAME}" build
           cp firmware/build/ups-adaptor-reva.bin ups-adaptor-reva.bin
@@ -96,7 +105,7 @@ jobs:
           . $IDF_PATH/export.sh
           idf.py -C firmware -B firmware/build-reva-oled \
                  -DSDKCONFIG="$PWD/firmware/build-reva-oled/sdkconfig" \
-                 -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.reva-oled" \
+                 -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.reva-oled;sdkconfig.defaults.signed" \
                  -DUPSA_IMAGE_NAME=ups-adaptor-reva-oled \
                  -DPROJECT_VER="${GITHUB_REF_NAME}" build
           cp firmware/build-reva-oled/ups-adaptor-reva-oled.bin ups-adaptor-reva-oled.bin
@@ -120,7 +129,7 @@ jobs:
           . $IDF_PATH/export.sh
           idf.py -C firmware -B firmware/build-revb \
                  -DSDKCONFIG="$PWD/firmware/build-revb/sdkconfig" \
-                 -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.tailscale" \
+                 -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.tailscale;sdkconfig.defaults.signed" \
                  -DUPSA_IMAGE_NAME=ups-adaptor-revb \
                  -DPROJECT_VER="${GITHUB_REF_NAME}" build
           grep -qa "Tailscale starting as" firmware/build-revb/ups-adaptor-revb.bin || {
@@ -152,6 +161,33 @@ jobs:
           done
           echo "rollback: enabled"
 
+      # Signed updates are on, and nothing permanent is. The check must be
+      # compiled into every image (a board that installs one without it would
+      # stop checking), signing must NOT happen here (there is no key, and a
+      # key here would be one leaked workflow away from GitHub), and nothing
+      # that burns an eFuse may be set: boards stay reflashable by cable, which
+      # the README promises.
+      - name: gate -- signed-update check on, nothing permanent
+        shell: bash
+        run: |
+          fail=0
+          for c in firmware/sdkconfig firmware/build-reva-oled/sdkconfig firmware/build-revb/sdkconfig; do
+            for want in CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y \
+                        CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y; do
+              grep -q "^$want" "$c" || { echo "::error::$c lacks $want"; fail=1; }
+            done
+            for never in CONFIG_SECURE_BOOT=y CONFIG_SECURE_FLASH_ENC_ENABLED=y CONFIG_NVS_ENCRYPTION=y \
+                         CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=y; do
+              ! grep -q "^$never" "$c" || { echo "::error::$c sets $never"; fail=1; }
+            done
+          done
+          for f in ups-adaptor-reva.bin ups-adaptor-reva-oled.bin ups-adaptor-revb.bin; do
+            grep -qa "check signature on update is enabled" "$f" \
+              || { echo "::error::$f has no signed-update check compiled in"; fail=1; }
+          done
+          [ "$fail" -eq 0 ] || exit 1
+          echo "signed-update check compiled in, images unsigned, no eFuse options"
+
       - name: gate -- no bench-only options in a release
         shell: bash
         run: |
@@ -170,7 +206,8 @@ jobs:
             exit 1
           fi
           # A hub build reads several UPSes through a USB hub. It is a bench and
-          # internal test build ONLY: on the ESP32-S3 it needs a USB-host workaround and has
+          # internal test build ONLY (the hub build is never a
+          # release): on the ESP32-S3 it needs a USB-host workaround and has
           # had very little testing. A release image reads exactly one UPS.
           for c in firmware/sdkconfig firmware/build-reva-oled/sdkconfig firmware/build-revb/sdkconfig; do
             n=$(sed -n 's/^CONFIG_UPSA_MAX_UPS=//p' "$c")
@@ -343,7 +380,9 @@ jobs:
           `ups-adaptor-reva*` is Rev A, `ups-adaptor-reva-oled*` is Rev A with
           the OLED fitted, `ups-adaptor-revb*` is Rev B. Every image names its
           board, and a board refuses anything that is not its own.
-          `SHA256SUMS.txt` covers every binary.
+          `SHA256SUMS.txt` covers every binary. Every image is signed with
+          the project's key, and a board checks that signature before it
+          installs an update.
           STATIC
           } > release-notes.md
           # Boards on v0.06 and earlier read GitHub's whole release response
@@ -373,9 +412,15 @@ jobs:
             ups-adaptor-reva-oled.elf
             ups-adaptor-revb.elf
 
+      # A DRAFT, for every tag, -rc included (dev boards install candidates).
+      # A draft is invisible to the unauthenticated API every board reads, so
+      # the unsigned images above cannot reach one. The owner signs them,
+      # replaces them in this draft and publishes it; until then nothing moves.
       - name: publish
+        id: publish
         uses: softprops/action-gh-release@v2
         with:
+          draft: true
           prerelease: ${{ steps.rc.outputs.pre }}
           files: |
             ups-adaptor-reva.bin
@@ -390,14 +435,24 @@ jobs:
       # What a board will actually receive. Boards cap the response at 24 KB
       # (v0.15.x and later). Nine assets and the usual notes measured 22621 on
       # v0.16-rc3; 24000 keeps about 0.5 KB in hand.
+      #
+      # Read by release id: GitHub does not find a draft by its tag, and the
+      # tag URL would answer a short 404 that passes any size limit. A draft's
+      # JSON is a little LONGER than the published release's (its URLs carry
+      # "untagged-" and a hash where the tag will be), so this errs safe.
+      # Signing replaces the same seven assets and adds none.
       - name: gate -- the release JSON must fit a board's buffer
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sz=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-               "https://api.github.com/repos/${{ github.repository }}/releases/tags/${{ github.ref_name }}" | wc -c)
+               "https://api.github.com/repos/${{ github.repository }}/releases/${{ steps.publish.outputs.id }}" | wc -c)
           echo "release JSON as a board reads it: $sz bytes (limit 24000)"
+          if [ "$sz" -lt 2000 ]; then
+            echo "::error::the release JSON is only $sz bytes: an error reply, not the release"
+            exit 1
+          fi
           if [ "$sz" -gt 24000 ]; then
             echo "::error::the release JSON is $sz bytes; boards read at most 24576, so some would see no update. Remove an asset."
             exit 1

@@ -5,6 +5,8 @@
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_netif.h"
+#include "netmgr_ap.h"
+#include "netmgr_wipe.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "nvs.h"
@@ -17,6 +19,10 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "sdkconfig.h"
+#if CONFIG_UPSA_TAILSCALE
+#include "microlink.h"
+#endif
 
 static const char *TAG = "netmgr";
 
@@ -99,6 +105,7 @@ static netmgr_state_t s_state = NETMGR_BOOTING;
  * first. */
 static char s_host[24] = "ups-esp32";
 static esp_netif_t *s_sta_netif;
+static esp_netif_t *s_ap_netif;   /* NULL until the setup/rescue AP is started */
 static netmgr_join_t s_join = NETMGR_JOIN_IDLE;
 static char s_join_ip[16] = "";
 static char s_join_err[96] = "";
@@ -225,6 +232,17 @@ static void restart_in(int64_t us)
     esp_timer_start_once(s_restart_timer, us);
 }
 
+/* A setup join that worked ends in a restart as a station. The rescue count
+ * lives in RTC memory and a software restart keeps it, so it is cleared here:
+ * left at RESCUE_AFTER the board would open setup again without trying the
+ * network it was just given. */
+static void join_ok_restart(void)
+{
+    s_rtc.magic = RESCUE_MAGIC;
+    s_rtc.offline_restarts = 0;
+    restart_in(JOIN_LINGER_US);
+}
+
 static esp_err_t store_ipcfg(const netmgr_ipcfg_t *c)
 {
     nvs_handle_t h;
@@ -347,7 +365,7 @@ static void join_checked(bool ok)
     strlcpy(s_join_ip, s_join_ipcfg.ip, sizeof(s_join_ip));
     s_join = NETMGR_JOIN_OK;
     mdns_bring_up();
-    restart_in(JOIN_LINGER_US);
+    join_ok_restart();
     ESP_LOGI(TAG, "setup join: \"%s\" on fixed %s, restarting as a station in %llds",
              s_ssid, s_join_ip, (long long)(JOIN_LINGER_US / 1000000));
 }
@@ -395,7 +413,7 @@ static void on_setup_event(esp_event_base_t base, int32_t id, void *data)
         snprintf(s_join_ip, sizeof(s_join_ip), IPSTR, IP2STR(&e->ip_info.ip));
         s_join = NETMGR_JOIN_OK;
         mdns_bring_up();       /* so <host>.local answers before the restart */
-        restart_in(JOIN_LINGER_US);
+        join_ok_restart();
         ESP_LOGI(TAG, "setup join: \"%s\" gave %s, restarting as a station in %llds",
                  s_ssid, s_join_ip, (long long)(JOIN_LINGER_US / 1000000));
     }
@@ -438,6 +456,14 @@ static void on_wifi_event(void *arg, esp_event_base_t base,
             esp_wifi_connect();      /* try immediately rather than never */
         }
         s_retry_ms = (s_retry_ms * 2 > RETRY_MAX_MS) ? RETRY_MAX_MS : s_retry_ms * 2;
+
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
+        /* Associated, but the DHCP lease is gone. Not connected: NUT cannot be
+         * reached, and the offline watchdog must start counting. lwIP renews
+         * by itself; GOT_IP puts it back. */
+        s_state = NETMGR_STA_RETRYING;
+        strlcpy(s_ip, "0.0.0.0", sizeof(s_ip));
+        ESP_LOGW(TAG, "lost the IP address");
 
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
@@ -530,7 +556,7 @@ static void captive_dns_task(void *arg)
  * the network the person is standing in. */
 static void start_softap(void)
 {
-    esp_netif_create_default_wifi_ap();
+    s_ap_netif = esp_netif_create_default_wifi_ap();
     /* APSTA: the setup page scans with it, and joins with it in place. */
     s_sta_netif = esp_netif_create_default_wifi_sta();
     esp_netif_set_hostname(s_sta_netif, s_host);
@@ -593,6 +619,8 @@ esp_err_t netmgr_start(void)
         WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi_event, NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         IP_EVENT, IP_EVENT_STA_GOT_IP, on_wifi_event, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        IP_EVENT, IP_EVENT_STA_LOST_IP, on_wifi_event, NULL, NULL));
 
     nvs_handle_t ih;
     if (nvs_open(NVS_NS, NVS_READONLY, &ih) == ESP_OK) {
@@ -661,6 +689,15 @@ esp_err_t netmgr_start(void)
 netmgr_state_t netmgr_state(void) { return s_state; }
 bool netmgr_rescue(void) { return s_rescue; }
 const char *netmgr_ip(void) { return s_ip; }
+
+/* Is this local address the setup/rescue AP's own? One lookup, and only when
+ * the AP exists. NUT and /metrics use it to refuse what arrives on that AP. */
+bool netmgr_local_is_ap(uint32_t local_addr)
+{
+    esp_netif_ip_info_t info;
+    if (!s_ap_netif || esp_netif_get_ip_info(s_ap_netif, &info) != ESP_OK) return false;
+    return netmgr_addr_is_ap(local_addr, info.ip.addr);
+}
 
 const char *netmgr_ap_ssid(void) { return s_ap_ssid; }
 const char *netmgr_ssid(void) { return s_ssid; }
@@ -849,12 +886,29 @@ esp_err_t netmgr_ipcfg_set(const netmgr_ipcfg_t *c, char *why, size_t n)
 
 esp_err_t netmgr_factory_reset(void)
 {
-    nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
-        nvs_erase_all(h);
-        nvs_commit(h);
-        nvs_close(h);
+    /* Everything a previous owner left: settings, and the HTTPS CA and server
+     * keys, which would otherwise stay trusted by that owner's browsers. */
+    static const char *const spaces[] = { NVS_NS, "tls" };
+    for (size_t i = 0; i < sizeof(spaces) / sizeof(spaces[0]); i++) {
+        nvs_handle_t h;
+        if (nvs_open(spaces[i], NVS_READWRITE, &h) == ESP_OK) {
+            nvs_erase_all(h);
+            nvs_commit(h);
+            nvs_close(h);
+        }
     }
+#if CONFIG_UPSA_TAILSCALE
+    /* Node and machine keys and the peer cache: a handed-on board must not
+     * register as the previous owner's machine. */
+    microlink_factory_reset();
+#endif
+    /* The Wi-Fi driver keeps its own copy of the network name and password
+     * (CONFIG_ESP_WIFI_NVS_ENABLED, namespace nvs.net80211), separate from
+     * ours: without this the board rejoins the old network after "clearing
+     * Wi-Fi". */
+    esp_wifi_restore();
+    /* The outage log and history: when the previous owner's power failed. */
+    netmgr_wipe_logs();
     esp_restart();
     return ESP_OK;
 }

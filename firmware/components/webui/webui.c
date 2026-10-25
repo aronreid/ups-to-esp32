@@ -2,6 +2,8 @@
 #include "webui.h"
 #include "ups_hid.h"
 #include "netmgr.h"
+#include "lwip/sockets.h"
+#include "netmgr_ap.h"
 #include "metrics.h"
 #include "fleet.h"
 #include "crashlog.h"
@@ -63,6 +65,10 @@ static esp_err_t get_root(httpd_req_t *req)
     /* Never cached: a firmware update changes this page, and a browser that
      * kept the old one showed old controls on new firmware. */
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    /* No framing: one-click Restart/Install under a transparent overlay.
+     * (frame-ancestors in the page's CSP meta is ignored by browsers, and
+     * only a header can carry it.) */
+    httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
     return httpd_resp_send(req, (const char *)index_html_start,
                            index_html_end - index_html_start);
 }
@@ -341,9 +347,10 @@ static esp_err_t get_status(httpd_req_t *req)
     tailnet_get(&ts);
     n += snprintf(AT(n), ROOM(n),
                   ",\"tailscale\":{\"state\":\"%s\",\"enabled\":%s,"
-                  "\"key_set\":%s,\"ip\":\"%s\",\"peers\":%d}",
+                  "\"key_set\":%s,\"registered\":%s,\"ip\":\"%s\",\"peers\":%d}",
                   jesc(tailnet_state_name(ts.state), e2, sizeof(e2)), ts.enabled ? "true" : "false",
-                  ts.key_set ? "true" : "false", jesc(ts.ip, e1, sizeof(e1)), ts.peers);
+                  ts.key_set ? "true" : "false", ts.registered ? "true" : "false",
+                  jesc(ts.ip, e1, sizeof(e1)), ts.peers);
 #endif
 #if CONFIG_UPSA_OUTAGE_LOG
     /* A summary for the page; the outages themselves are /api/outages. */
@@ -394,8 +401,21 @@ static void metrics_chunk(void *ctx, const char *text)
 /* Prometheus scrape target. Streamed line by line through metrics_render(),
  * so its size never has to fit a buffer: the UPS side grows with what the UPS
  * reports. See metrics.h for the naming. */
+/* Did this request arrive on the setup/rescue SoftAP? Judged by the address
+ * the connection was made TO. The listening socket is dual-stack IPv6, so
+ * the address comes back v4-mapped: netmgr_sockaddr_v4() reads either form. */
+static bool req_on_ap(httpd_req_t *req)
+{
+    struct sockaddr_storage here;
+    socklen_t hlen = sizeof(here);
+    return getsockname(httpd_req_to_sockfd(req), (struct sockaddr *)&here, &hlen) == 0 &&
+           netmgr_local_is_ap(netmgr_sockaddr_v4(&here, hlen));
+}
+
 static esp_err_t get_metrics(httpd_req_t *req)
 {
+    /* Not on the open setup/rescue AP: anyone in radio range could read it. */
+    if (req_on_ap(req)) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, NULL);
     static ups_data_t d;                /* static for the stack; one server task */
     ups_hid_get(&d);
     const esp_app_desc_t *app = esp_app_get_description();
@@ -428,8 +448,37 @@ static esp_err_t deny(httpd_req_t *req, const char *status, const char *json)
  * this, any web page open on any computer on the LAN could post load.off to
  * the board in the background, and the Origin header is the one thing that
  * page cannot forge. curl and scripts send no Origin and are unaffected. */
+/* DNS rebinding: a public page whose name is made to resolve to this board's
+ * address has an Origin and a Host that agree (both are its own name), so
+ * origin_ok() alone lets it through. On a board with no login yet that is
+ * enough to create one from the internet. So until there is a login, the Host
+ * must be one of the board's own names. With a login the page's token is the
+ * barrier (a rebound page has none), so names an owner has pointed at the
+ * board (a DNS alias, a proxy) keep working. The setup network is exempt: its
+ * captive portal answers to any name. */
+static bool host_ok(httpd_req_t *req)
+{
+    if (auth_enabled() || req_on_ap(req)) return true;
+    char host[96] = "";
+    if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK) {
+        char mdns[64], tail[20] = "";
+        snprintf(mdns, sizeof(mdns), "%s.local", netmgr_hostname());
+#if CONFIG_UPSA_TAILSCALE
+        tailnet_status_t ts;
+        tailnet_get(&ts);
+        strlcpy(tail, ts.ip, sizeof(tail));
+#endif
+        const char *names[] = { netmgr_ip(), netmgr_hostname(), mdns, "192.168.4.1", tail };
+        if (authc_host_ok(host, names, sizeof(names) / sizeof(names[0]))) return true;
+    }
+    ESP_LOGW(TAG, "refused %s sent to another name", req->uri);
+    deny(req, "403 Forbidden", "{\"ok\":false,\"error\":\"wrong host\"}");
+    return false;
+}
+
 static bool origin_ok(httpd_req_t *req)
 {
+    if (!host_ok(req)) return false;
     char origin[128] = "", host[96] = "";
     esp_err_t oe = httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
     bool has_origin = oe == ESP_OK || oe == ESP_ERR_HTTPD_RESULT_TRUNC;
@@ -444,6 +493,11 @@ static bool origin_ok(httpd_req_t *req)
  * Basic for scripts -- curl -u user:pass. On failure the answer has been sent.
  * No WWW-Authenticate header on the 401, so a browser shows the page's own
  * login box rather than its native prompt. */
+static uint32_t req_src(httpd_req_t *req)
+{
+    return auth_src_of_fd(httpd_req_to_sockfd(req));
+}
+
 static bool logged_in(httpd_req_t *req, const char *why)
 {
     char tok[AUTH_TOKEN_LEN + 2];
@@ -462,7 +516,7 @@ static bool logged_in(httpd_req_t *req, const char *why)
             char *colon = strchr((char *)dec, ':');
             if (colon) {
                 *colon = '\0';
-                auth_result_t r = auth_check((char *)dec, colon + 1);
+                auth_result_t r = auth_check(req_src(req), (char *)dec, colon + 1);
                 memset(dec, 0, sizeof(dec));
                 if (r == AUTH_OK) return true;
                 if (r == AUTH_LOCKED) {
@@ -479,20 +533,33 @@ static bool logged_in(httpd_req_t *req, const char *why)
     return false;
 }
 
+/* The two routes that make a board usable from nothing: the Wi-Fi form and
+ * the first login. Nothing else is open on a board with no login, even on its
+ * own setup network. */
+static bool route_is_setup(httpd_req_t *req)
+{
+    return !strcmp(req->uri, "/api/wifi") || !strcmp(req->uri, "/api/auth/set");
+}
+
 /* EVERY ROUTE THAT CHANGES SOMETHING STARTS HERE, and returns at once if this
  * says no -- it has already answered. tools/test/test_auth.py fails the build
  * if a POST handler does not.
  *
  * THE LOGIN IS REQUIRED. A board with none yet -- fresh, or updated from a
  * release where it was optional -- refuses every change until one is
- * created (/api/auth/set), except on its own setup network, where the Wi-Fi
- * form creates it. Nobody on the LAN can change anything, or cut the power,
- * on a board whose owner has not chosen a password. */
+ * created (/api/auth/set). The one exception is the board's own setup
+ * network, and only for the two routes setup needs (route_is_setup): the
+ * Wi-Fi form creates the login there. Nothing else (commands, updates,
+ * Tailscale, network) is open to the setup network, which anyone in radio
+ * range can join. Creating it is open to the first host on the LAN that asks
+ * (/api/auth/set takes no login while none exists), and that host then owns
+ * the board. Left as it is on purpose; documented in the README. Until
+ * someone claims it, nothing else can be changed or cut off. */
 static bool may_write(httpd_req_t *req)
 {
     if (!origin_ok(req)) return false;
     if (!auth_enabled()) {
-        if (netmgr_state() == NETMGR_AP_PROVISIONING) return true;
+        if (netmgr_state() == NETMGR_AP_PROVISIONING && req_on_ap(req) && route_is_setup(req)) return true;
         deny(req, "403 Forbidden",
              "{\"ok\":false,\"needs_login\":true,\"error\":\"create a login for this board first\"}");
         return false;
@@ -506,21 +573,64 @@ static bool may_write(httpd_req_t *req)
  * monitor needs no login to watch. */
 static bool may_read(httpd_req_t *req)
 {
-    if (!auth_enabled()) return true;
+    if (!auth_enabled()) return host_ok(req);
     return logged_in(req, "log in");
+}
+
+/* A scan blocks the web server's task for two or three seconds, so with no
+ * login yet it is for the setup network only: a host on the LAN could loop
+ * it. With a login, the login is required, as for every read. */
+static bool may_scan(httpd_req_t *req)
+{
+    if (auth_enabled()) return may_read(req);
+    if (req_on_ap(req)) return true;
+    deny(req, "403 Forbidden",
+         "{\"ok\":false,\"needs_login\":true,\"error\":\"create a login for this board first\"}");
+    return false;
+}
+
+/* Read the whole request body into body (NUL-terminated); its length, or -1
+ * with an error already sent. httpd_req_recv returns what one recv() had, so a
+ * body split across segments (likelier over TLS or Tailscale) needs a loop. */
+/* The whole body must arrive within this long. */
+#define READ_BODY_MAX_US   (4 * 1000 * 1000)
+
+static int read_body(httpd_req_t *req, char *body, size_t cap)
+{
+    int len = req->content_len;
+    if (len <= 0 || len >= (int)cap) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too large");
+        return -1;
+    }
+    int got = 0, stalls = 0;
+    /* One task serves every request on this server, so a client that sends
+     * its body a byte at a time must not hold it: each recv returning a byte
+     * resets the socket timeout, so the stall count alone never ends it.
+     * An overall limit does (a real browser sends this in one segment). */
+    const int64_t t0 = esp_timer_get_time();
+    while (got < len) {
+        if (esp_timer_get_time() - t0 > READ_BODY_MAX_US) {
+            httpd_resp_send_err(req, HTTPD_408_REQ_TIMEOUT, "request too slow");
+            return -1;
+        }
+        int r = httpd_req_recv(req, body + got, len - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT && ++stalls < 3) continue;
+        if (r <= 0) {
+            httpd_resp_send_err(req, r == HTTPD_SOCK_ERR_TIMEOUT ? HTTPD_408_REQ_TIMEOUT
+                                                                 : HTTPD_400_BAD_REQUEST,
+                                "could not read the request");
+            return -1;
+        }
+        got += r;
+    }
+    body[got] = '\0';
+    return got;
 }
 
 /* Read a small JSON body. NULL (and a 400 already sent) if it is not one. */
 static cJSON *read_json(httpd_req_t *req, char *body, size_t cap)
 {
-    int len = req->content_len;
-    if (len <= 0 || len >= (int)cap) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too large");
-        return NULL;
-    }
-    int got = httpd_req_recv(req, body, len);
-    if (got <= 0) return NULL;
-    body[got] = '\0';
+    if (read_body(req, body, cap) < 0) return NULL;
     cJSON *root = cJSON_Parse(body);
     if (!root) httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "not JSON");
     return root;
@@ -546,9 +656,12 @@ static esp_err_t post_auth_login(httpd_req_t *req)
     }
     char body[192];
     cJSON *root = read_json(req, body, sizeof(body));
-    if (!root) return ESP_OK;
+    /* ESP_FAIL makes the server close the connection. ESP_OK would make it
+     * read and throw away the rest of a body it never got, which a client
+     * sending a byte at a time can stretch to minutes. The error is sent. */
+    if (!root) return ESP_FAIL;
     char tok[AUTH_TOKEN_LEN + 1] = "";
-    auth_result_t r = auth_enabled() ? auth_login(jstr(root, "user"), jstr(root, "pass"), tok)
+    auth_result_t r = auth_enabled() ? auth_login(req_src(req), jstr(root, "user"), jstr(root, "pass"), tok)
                                      : AUTH_BAD;
     cJSON_Delete(root);
     memset(body, 0, sizeof(body));
@@ -587,7 +700,10 @@ static esp_err_t post_auth_set(httpd_req_t *req)
     if (auth_enabled() ? !may_write(req) : !origin_ok(req)) return ESP_OK;
     char body[192];
     cJSON *root = read_json(req, body, sizeof(body));
-    if (!root) return ESP_OK;
+    /* ESP_FAIL makes the server close the connection. ESP_OK would make it
+     * read and throw away the rest of a body it never got, which a client
+     * sending a byte at a time can stretch to minutes. The error is sent. */
+    if (!root) return ESP_FAIL;
     const char *user = jstr(root, "user"), *pass = jstr(root, "pass");
     bool off = !user || !user[0];
     if (off) {
@@ -596,9 +712,28 @@ static esp_err_t post_auth_set(httpd_req_t *req)
         memset(body, 0, sizeof(body));
         return send_err(req, "a login is required: choose a username and password");
     }
+    if (auth_enabled()) {
+        /* Changing a login takes the current password, not only a token: a
+         * token stolen or left on a shared computer must not be enough to
+         * take the board away from its owner. Creating the first one (above)
+         * has nothing to check. */
+        char cur[AUTH_USER_MAX + 1] = "";
+        const char *old = jstr(root, "old_pass");
+        auth_result_t cr = old && auth_username(cur, sizeof(cur)) ? auth_check(req_src(req), cur, old)
+                                                                  : AUTH_BAD;
+        if (cr != AUTH_OK) {
+            cJSON_Delete(root);
+            memset(body, 0, sizeof(body));
+            if (cr == AUTH_LOCKED) {
+                return deny(req, "429 Too Many Requests",
+                            "{\"ok\":false,\"error\":\"too many wrong passwords; wait a minute\"}");
+            }
+            return send_err(req, "the current password is wrong");
+        }
+    }
     esp_err_t err = auth_set_credentials(off ? NULL : user, pass);
     char tok[AUTH_TOKEN_LEN + 1] = "";
-    if (err == ESP_OK && !off) auth_login(user, pass, tok);
+    if (err == ESP_OK && !off) auth_login(req_src(req), user, pass, tok);
     cJSON_Delete(root);
     memset(body, 0, sizeof(body));
 
@@ -665,14 +800,8 @@ static esp_err_t post_wifi(httpd_req_t *req)
 {
     if (!may_write(req)) return ESP_OK;
     char body[448];
-    int len = req->content_len;
-    if (len <= 0 || len >= (int)sizeof(body)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too large");
-        return ESP_FAIL;
-    }
-    int got = httpd_req_recv(req, body, len);
-    if (got <= 0) return ESP_FAIL;
-    body[got] = '\0';
+    int got = read_body(req, body, sizeof(body));
+    if (got < 0) return ESP_FAIL;               /* the error has been sent */
 
     cJSON *root = cJSON_Parse(body);
     if (!root) {
@@ -697,6 +826,13 @@ static esp_err_t post_wifi(httpd_req_t *req)
         cJSON_Delete(root);
         return send_err(req, "choose a username and password for this board");
     }
+    /* Everything else is checked before the login is committed: it is saved
+     * once, so a retry with a corrected form would be silently ignored. */
+    if (!cJSON_IsString(ssid) || !ssid->valuestring[0]) {
+        cJSON_Delete(root);
+        return send_err(req, "a network name is required");
+    }
+    bool made_login = false;
     if (au && au[0] && !auth_enabled()) {
         esp_err_t aerr = auth_set_credentials(au, ap);
         if (aerr != ESP_OK) {
@@ -708,15 +844,14 @@ static esp_err_t post_wifi(httpd_req_t *req)
                 : "{\"ok\":false,\"error\":\"could not save the login\"}",
                 HTTPD_RESP_USE_STRLEN);
         }
+        made_login = true;
     }
 
     bool setup = netmgr_state() == NETMGR_AP_PROVISIONING;
-    esp_err_t err = ESP_ERR_INVALID_ARG;
-    if (cJSON_IsString(ssid) && ssid->valuestring[0]) {
-        err = netmgr_provision(ssid->valuestring,
-                               cJSON_IsString(pass) ? pass->valuestring : "", &ip);
-    }
+    esp_err_t err = netmgr_provision(ssid->valuestring,
+                                     cJSON_IsString(pass) ? pass->valuestring : "", &ip);
     cJSON_Delete(root);
+    if (err != ESP_OK && made_login) auth_set_credentials(NULL, NULL);   /* roll back */
 
     httpd_resp_set_type(req, "application/json");
     if (err != ESP_OK) {
@@ -739,7 +874,7 @@ static esp_err_t post_wifi(httpd_req_t *req)
 
 static esp_err_t get_scan(httpd_req_t *req)
 {
-    if (!may_read(req)) return ESP_OK;
+    if (!may_scan(req)) return ESP_OK;
     netmgr_ap_t aps[16];
     int n = netmgr_scan(aps, sizeof(aps) / sizeof(aps[0]));
 
@@ -751,18 +886,21 @@ static esp_err_t get_scan(httpd_req_t *req)
 
     httpd_resp_sendstr_chunk(req, "{\"ok\":true,\"nets\":[");
     for (int i = 0; i < n; i++) {
-        char item[96];
+        char tail[48];
         /* The SSID goes through cJSON's escaper: an apostrophe or a backslash
          * in a network name would otherwise produce JSON the page cannot
-         * parse, and people do name networks like that. */
+         * parse, and people do name networks like that. It is sent as a chunk
+         * of its own, not squeezed into a fixed buffer: 32 bytes of quotes
+         * escape to 192, and a truncated entry broke the whole array. */
         cJSON *str = cJSON_CreateString(aps[i].ssid);
         char *esc = str ? cJSON_PrintUnformatted(str) : NULL;
-        snprintf(item, sizeof(item), "%s{\"ssid\":%s,\"rssi\":%d,\"secure\":%s}",
-                 i ? "," : "", esc ? esc : "\"?\"", aps[i].rssi,
+        httpd_resp_sendstr_chunk(req, i ? ",{\"ssid\":" : "{\"ssid\":");
+        httpd_resp_sendstr_chunk(req, esc ? esc : "\"?\"");
+        snprintf(tail, sizeof(tail), ",\"rssi\":%d,\"secure\":%s}", aps[i].rssi,
                  aps[i].secure ? "true" : "false");
         cJSON_free(esc);
         cJSON_Delete(str);
-        httpd_resp_sendstr_chunk(req, item);
+        httpd_resp_sendstr_chunk(req, tail);
     }
     httpd_resp_sendstr_chunk(req, "]}");
     return httpd_resp_sendstr_chunk(req, NULL);
@@ -809,14 +947,8 @@ static esp_err_t post_cmd(httpd_req_t *req)
 {
     if (!may_write(req)) return ESP_OK;
     char body[160];
-    int len = req->content_len;
-    if (len <= 0 || len >= (int)sizeof(body)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too large");
-        return ESP_FAIL;
-    }
-    int got = httpd_req_recv(req, body, len);
-    if (got <= 0) return ESP_FAIL;
-    body[got] = '\0';
+    int got = read_body(req, body, sizeof(body));
+    if (got < 0) return ESP_FAIL;               /* the error has been sent */
 
     cJSON *root = cJSON_Parse(body);
     if (!root) {
@@ -968,14 +1100,8 @@ static esp_err_t post_fleet(httpd_req_t *req)
 {
     if (!may_write(req)) return ESP_OK;
     char body[96];
-    int len = req->content_len;
-    if (len <= 0 || len >= (int)sizeof(body)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too large");
-        return ESP_FAIL;
-    }
-    int got = httpd_req_recv(req, body, len);
-    if (got <= 0) return ESP_FAIL;
-    body[got] = '\0';
+    int got = read_body(req, body, sizeof(body));
+    if (got < 0) return ESP_FAIL;               /* the error has been sent */
 
     cJSON *root = cJSON_Parse(body);
     const cJSON *en = root ? cJSON_GetObjectItemCaseSensitive(root, "enabled") : NULL;
@@ -1033,14 +1159,8 @@ static esp_err_t post_network(httpd_req_t *req)
 {
     if (!may_write(req)) return ESP_OK;
     char body[256];
-    int len = req->content_len;
-    if (len <= 0 || len >= (int)sizeof(body)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too large");
-        return ESP_FAIL;
-    }
-    int got = httpd_req_recv(req, body, len);
-    if (got <= 0) return ESP_FAIL;
-    body[got] = '\0';
+    int got = read_body(req, body, sizeof(body));
+    if (got < 0) return ESP_FAIL;               /* the error has been sent */
     cJSON *root = cJSON_Parse(body);
     netmgr_ipcfg_t c;
     char why[80] = "not JSON";
@@ -1144,14 +1264,8 @@ static esp_err_t post_ota_auto(httpd_req_t *req)
 {
     if (!may_write(req)) return ESP_OK;
     char body[64];
-    int len = req->content_len;
-    if (len <= 0 || len >= (int)sizeof(body)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too large");
-        return ESP_FAIL;
-    }
-    int got = httpd_req_recv(req, body, len);
-    if (got <= 0) return ESP_FAIL;
-    body[got] = '\0';
+    int got = read_body(req, body, sizeof(body));
+    if (got < 0) return ESP_FAIL;               /* the error has been sent */
 
     cJSON *root = cJSON_Parse(body);
     const cJSON *en = root ? cJSON_GetObjectItemCaseSensitive(root, "enabled") : NULL;
@@ -1169,23 +1283,15 @@ static esp_err_t post_ota_auto(httpd_req_t *req)
 /* Tailscale settings: {"enabled":bool, "key":"tskey-...", "forget":bool}.
  * key is optional -- omitted or "" keeps the stored one, so the switch can be
  * flipped without pasting the key again, and the page never needs it back.
- * Unauthenticated like every other settings route here (see /api/wifi):
- * whoever can reach this page can already change the Wi-Fi it is on. */
-/* Behind the login like every other change. Written before the login
- * existed, this took an auth key from anyone on the LAN -- enough to join the
- * board to someone else's tailnet. */
+ * Behind the login (may_write) like every other change. Written before the
+ * login existed, this took an auth key from anyone on the LAN -- enough to
+ * join the board to someone else's tailnet. */
 static esp_err_t post_tailscale(httpd_req_t *req)
 {
     if (!may_write(req)) return ESP_OK;
     char body[256];
-    int len = req->content_len;
-    if (len <= 0 || len >= (int)sizeof(body)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body too large");
-        return ESP_FAIL;
-    }
-    int got = httpd_req_recv(req, body, len);
-    if (got <= 0) return ESP_FAIL;
-    body[got] = '\0';
+    int got = read_body(req, body, sizeof(body));
+    if (got < 0) return ESP_FAIL;               /* the error has been sent */
 
     cJSON *root = cJSON_Parse(body);
     /* The body held the key; it has been parsed and is not needed again. */
@@ -1389,6 +1495,10 @@ static esp_err_t route(httpd_req_t *req)
         return to_https(req);
     }
 #endif
+    /* Login keeps its body on its own stack and touches none of what the lock
+     * protects, so it must not wait for the lock while a slow client holds
+     * it: it reads its body (up to 4 s) before anything else. */
+    if (h == post_auth_login) return h(req);
     xSemaphoreTake(s_req_lock, portMAX_DELAY);
     esp_err_t r = h(req);
     xSemaphoreGive(s_req_lock);
@@ -1511,7 +1621,15 @@ static esp_err_t https_start(void)
     c.servercert_len = crt_len;
     c.prvtkey_pem = key;            /* DER: mbedTLS takes either */
     c.prvtkey_len = key_len;
-    c.tls_handshake_timeout_ms = 10000;
+    /* The handshake runs inside this server's one task, so a client that
+     * connects and says nothing holds HTTPS for as long as this. A LAN
+     * handshake on the S3 takes well under a second. */
+    c.tls_handshake_timeout_ms = 3000;
+    /* The same for headers: a client sending one byte at a time restarts the
+     * receive timer with every byte. Short timeouts and a 512-byte header
+     * cap (sdkconfig.defaults) bound what one connection can hold. */
+    c.httpd.recv_wait_timeout = 2;
+    c.httpd.send_wait_timeout = 5;
     httpd_handle_t h = NULL;
     esp_err_t err = httpd_ssl_start(&h, &c);
     if (err != ESP_OK) {
@@ -1528,6 +1646,8 @@ static esp_err_t https_start(void)
  * certificate and restarts HTTPS on it. A task of its own, created for each
  * job and gone after: key generation wants a stack the main task does not
  * have, and NVS wants it in internal RAM. */
+static volatile bool s_tls_busy;        /* a tls task is running: do not start another */
+
 static void tls_task(void *arg)
 {
     bool first = arg != NULL;
@@ -1543,13 +1663,21 @@ static void tls_task(void *arg)
                      (long long)((esp_timer_get_time() - t0) / 1000),
                      s_require ? "; port 80 redirects to it" : "");
         }
-    } else if (tlscert_refresh() && s_https) {
-        httpd_handle_t old = s_https;
-        s_https = NULL;
-        httpd_ssl_stop(old);
-        https_start();
+    } else if (tlscert_load() == ESP_OK) {      /* a no-op once loaded; retries a failed load */
+        bool fresh = tlscert_refresh();
+        if (s_https && fresh) {
+            httpd_handle_t old = s_https;
+            s_https = NULL;
+            httpd_ssl_stop(old);
+            https_start();
+        } else if (!s_https && https_start() == ESP_OK) {
+            /* A start that failed at boot (memory, sockets while Tailscale came
+             * up) or after a renewal is tried again on every check. */
+            ESP_LOGI(TAG, "HTTPS on port 443 after a retry");
+        }
     }
     ESP_LOGI(TAG, "tls task stack headroom %u", (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    s_tls_busy = false;
     vTaskDelete(NULL);
 }
 
@@ -1557,8 +1685,9 @@ static void tls_task(void *arg)
 static void tls_check(void *arg)
 {
     (void)arg;
-    if (tlscert_stale()) {
-        xTaskCreate(tls_task, "tls", 8192, NULL, 3, NULL);
+    if (!s_tls_busy && (!s_https || tlscert_stale())) {
+        s_tls_busy = true;
+        if (xTaskCreate(tls_task, "tls", 8192, NULL, 3, NULL) != pdPASS) s_tls_busy = false;
     }
 }
 
@@ -1571,9 +1700,10 @@ static void tls_begin(void)
         nvs_close(h);
     }
     s_require = rq != 0;
+    s_tls_busy = true;
     if (xTaskCreate(tls_task, "tls", 8192, (void *)1, 3, NULL) != pdPASS) {
+        s_tls_busy = false;             /* tls_check will try again */
         ESP_LOGE(TAG, "no memory to start HTTPS");
-        return;
     }
     const esp_timer_create_args_t ta = { .callback = tls_check, .name = "tls_check" };
     esp_timer_handle_t t;
@@ -1591,6 +1721,11 @@ esp_err_t webui_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
+    /* Headers are parsed on this server's one task, and each byte received
+     * restarts the timer, so the default 5 s lets a trickling client hold
+     * port 80. See the same setting on the HTTPS server. */
+    cfg.recv_wait_timeout = 2;
+    cfg.send_wait_timeout = 5;
     /* The default is 8 and this serves more than 24. Exceeding it used to
      * abort inside ESP_ERROR_CHECK, which boot-looped the device -- it is set
      * from the table rather than a round number so adding a route cannot

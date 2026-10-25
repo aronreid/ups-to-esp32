@@ -40,6 +40,12 @@ static const char *TAG = "tailnet";
 #define NVS_NS      "upsa"
 #define NVS_KEY_KEY "ts_key"
 #define NVS_KEY_ON  "ts_on"
+/* Set once the node has registered and its auth key has been erased. From then
+ * on the node key MicroLink keeps in its own namespace is the identity; the
+ * auth key, the one secret here whose theft reaches beyond the board, is not
+ * kept. A new one is asked for only when the control plane stops accepting
+ * the node key (microlink_needs_new_key). */
+#define NVS_KEY_REG "ts_reg"
 
 /* Tailscale auth keys run to about 60 characters; the headroom is for
  * whatever format comes next, not for accepting junk. */
@@ -61,6 +67,12 @@ static const char *TAG = "tailnet";
 #define START_RETRY_US  ((int64_t)60 * 1000000)
 #define TICK_MS         5000
 
+/* The web server starts before tailnet_start() (main.c), so tailnet_get()
+ * and tailnet_configure() can be called while these are still NULL; both
+ * check. They are created from static storage, so a low-memory boot cannot
+ * leave them NULL for good. */
+static StaticEventGroup_t s_ev_buf;
+static StaticSemaphore_t s_lock_buf;
 static EventGroupHandle_t s_ev;
 /* Guards s_ml against the web UI reading it while the task tears it down.
  * Held only for pointer swaps and short reads, never across a stop. */
@@ -71,6 +83,10 @@ static microlink_t *s_ml;
 static bool s_enabled;
 static char s_key[KEY_MAX + 1];
 static bool s_forget_pending;
+static bool s_registered;           /* registered, and the auth key erased */
+/* The key MicroLink was started with. It reads it later, from its own task,
+ * so it must outlive bring_up(); it is wiped once the node has registered. */
+static char s_key_live[KEY_MAX + 1];
 
 static tailnet_state_t s_state = TAILNET_OFF;
 
@@ -93,9 +109,11 @@ static void load_settings(void)
     s_enabled = false;
     s_key[0] = '\0';
     if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
-    uint8_t on = 0;
+    uint8_t on = 0, reg = 0;
     size_t len = sizeof(s_key);
     nvs_get_u8(h, NVS_KEY_ON, &on);
+    nvs_get_u8(h, NVS_KEY_REG, &reg);
+    s_registered = reg != 0;
     if (nvs_get_str(h, NVS_KEY_KEY, s_key, &len) != ESP_OK) s_key[0] = '\0';
     nvs_close(h);
     s_enabled = on != 0;
@@ -117,15 +135,20 @@ static bool key_plausible(const char *k)
 esp_err_t tailnet_configure(bool enabled, const char *key, bool forget)
 {
     if (!forget && key && key[0] && !key_plausible(key)) return ESP_ERR_INVALID_ARG;
+    /* Not started yet: refuse rather than store a change the task would not
+     * be told about (the page says "could not save" and can be retried). */
+    if (!s_lock || !s_ev) return ESP_ERR_INVALID_STATE;
 
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
     if (forget) {
         nvs_erase_key(h, NVS_KEY_KEY);
+        nvs_erase_key(h, NVS_KEY_REG);
         enabled = false;
     } else if (key && key[0]) {
         nvs_set_str(h, NVS_KEY_KEY, key);
+        nvs_erase_key(h, NVS_KEY_REG);       /* a new key: register afresh */
     }
     nvs_set_u8(h, NVS_KEY_ON, enabled ? 1 : 0);
     err = nvs_commit(h);
@@ -136,9 +159,11 @@ esp_err_t tailnet_configure(bool enabled, const char *key, bool forget)
     s_enabled = enabled;
     if (forget) {
         s_key[0] = '\0';
+        s_registered = false;
         s_forget_pending = true;
     } else if (key && key[0]) {
         strlcpy(s_key, key, sizeof(s_key));
+        s_registered = false;
     }
     xSemaphoreGive(s_lock);
 
@@ -151,10 +176,15 @@ esp_err_t tailnet_configure(bool enabled, const char *key, bool forget)
 void tailnet_get(tailnet_status_t *out)
 {
     memset(out, 0, sizeof(*out));
+    if (!s_lock) {                   /* before tailnet_start(): report off */
+        out->state = TAILNET_OFF;
+        return;
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     out->state = s_state;
     out->enabled = s_enabled;
     out->key_set = s_key[0] != '\0';
+    out->registered = s_registered;
     if (s_ml && s_state == TAILNET_CONNECTED) {
         uint32_t ip = microlink_get_vpn_ip(s_ml);
         if (ip) microlink_ip_to_str(ip, out->ip);
@@ -197,6 +227,40 @@ static void teardown(void)
     microlink_destroy(ml);
 }
 
+/* The node has registered and has an address: erase the auth key from flash
+ * and from RAM. The node key MicroLink keeps is the identity from here on. */
+static void erase_auth_key(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_erase_key(h, NVS_KEY_KEY);
+    nvs_set_u8(h, NVS_KEY_REG, 1);
+    esp_err_t err = nvs_commit(h);
+    nvs_close(h);
+    if (err != ESP_OK) return;               /* kept, and tried again next time */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    memset(s_key, 0, sizeof(s_key));
+    s_registered = true;
+    xSemaphoreGive(s_lock);
+    memset(s_key_live, 0, sizeof(s_key_live));
+    ESP_LOGI(TAG, "registered: the auth key is erased");
+}
+
+/* The node key was refused: forget that we were registered, so the page asks
+ * for a new auth key. */
+static void forget_registration(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_key(h, NVS_KEY_REG);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_registered = false;
+    xSemaphoreGive(s_lock);
+}
+
 static bool bring_up(void)
 {
     /* microlink_init() copies the config struct but not the strings it points
@@ -204,16 +268,15 @@ static bool bring_up(void)
      * registers. So the key it is given has to outlive this call and must not
      * change under it: a copy only this task writes, and only between
      * instances -- teardown() has always run before this. */
-    static char key_live[KEY_MAX + 1];
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    strlcpy(key_live, s_key, sizeof(key_live));
+    strlcpy(s_key_live, s_key, sizeof(s_key_live));
     xSemaphoreGive(s_lock);
 
     /* The board's own name, so the tailnet's machine list, the router's
      * client list and the setup AP all show the same ups-esp32-XXXX.
      * netmgr_hostname() is static storage. */
     microlink_config_t cfg = {
-        .auth_key = key_live,
+        .auth_key = s_key_live,      /* "" once registered: MicroLink needs a string, not a key */
         .device_name = netmgr_hostname(),
         .enable_derp = true,
         .enable_stun = true,
@@ -269,13 +332,14 @@ static void tailnet_task(void *arg)
             was_connected = false;
         }
 
-        bool enabled, have_key;
+        bool enabled, have_key, registered;
         xSemaphoreTake(s_lock, portMAX_DELAY);
         enabled = s_enabled;
         have_key = s_key[0] != '\0';
+        registered = s_registered;
         xSemaphoreGive(s_lock);
 
-        if (!enabled || !have_key) {
+        if (!enabled || (!have_key && !registered)) {
             teardown();
             set_state(enabled ? TAILNET_NO_KEY : TAILNET_OFF);
             continue;
@@ -313,6 +377,15 @@ static void tailnet_task(void *arg)
             started_us = now;
         }
 
+        /* Registered without a key and the control plane has stopped accepting
+         * the node key: the one case that needs the owner. Back to "no key". */
+        if (registered && !have_key && microlink_needs_new_key(s_ml)) {
+            ESP_LOGW(TAG, "the node key is no longer accepted; a new auth key is needed");
+            forget_registration();
+            teardown();
+            continue;
+        }
+
         microlink_state_t ms = microlink_get_state(s_ml);
         bool connected = ms == ML_STATE_CONNECTED;
         if (connected && !was_connected) {
@@ -321,6 +394,7 @@ static void tailnet_task(void *arg)
             tailnet_get(&st);
             ESP_LOGI(TAG, "on the tailnet as %s", st.ip[0] ? st.ip : "(no address yet)");
             rebuild_after_us = REBUILD_MIN_US;
+            if (have_key && microlink_get_vpn_ip(s_ml) != 0) erase_auth_key();
         } else if (!connected) {
             set_state(online ? TAILNET_CONNECTING : TAILNET_WAITING);
         }
@@ -343,11 +417,12 @@ static void tailnet_task(void *arg)
 
 esp_err_t tailnet_start(void)
 {
-    s_ev = xEventGroupCreate();
-    s_lock = xSemaphoreCreateMutex();
-    if (!s_ev || !s_lock) return ESP_ERR_NO_MEM;
-
+    if (s_lock) return ESP_ERR_INVALID_STATE;     /* already started */
+    /* Settings first, then the handles: once s_lock is visible the web UI
+     * may read s_enabled and s_key. */
     load_settings();
+    s_ev = xEventGroupCreateStatic(&s_ev_buf);
+    s_lock = xSemaphoreCreateMutexStatic(&s_lock_buf);
     ESP_LOGI(TAG, "Tailscale %s%s", s_enabled ? "on" : "off",
              s_enabled && !s_key[0] ? ", but no auth key is stored" : "");
 

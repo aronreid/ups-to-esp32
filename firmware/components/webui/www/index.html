@@ -19,6 +19,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#ede9ff" media="(prefers-color-scheme:light)">
 <meta name="theme-color" content="#16132a" media="(prefers-color-scheme:dark)">
@@ -482,9 +483,11 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
     <details class="card" id="auth-card">
       <summary><span class="k">Login</span><span id="auth-sum"> </span></summary>
       <p class="note" id="auth-explain"></p>
-      <label for="au-user">Username</label>
+      <label for="au-old" id="au-old-l">Current password</label>
+      <input id="au-old" type="password" autocomplete="current-password">
+      <label for="au-user">New username</label>
       <input id="au-user" autocomplete="username">
-      <label for="au-pass">Password</label>
+      <label for="au-pass">New password</label>
       <input id="au-pass" type="password" autocomplete="new-password">
       <div class="pw-meter" id="au-meter"><i></i><span></span></div>
       <label for="au-pass2">Password again</label>
@@ -738,9 +741,13 @@ const GROUPS = [
     ['realpower_nom','UPS rating', v => num(v,' W')],
   ]],
 ];
-// The four the overview shows, from the same table.
+// The overview shows the first four of these the UPS has, in this order. A UPS
+// without load or input readings still fills the row with what it does have.
 const TILES=[['battery_runtime','Runtime',rt],['load','Load',v=>num(v,'%')],
-             ['realpower','Power',v=>num(v,' W')],['input_voltage','Input',v=>num(v,' V')]];
+             ['realpower','Power',v=>num(v,' W')],['input_voltage','Input',v=>num(v,' V')],
+             ['output_voltage','Output',v=>num(v,' V')],['battery_voltage','Battery',v=>num(v,' V',1)],
+             ['input_frequency','Frequency',v=>num(v,' Hz',1)],['lowbatt_limit','Warn below',v=>num(v,'%')]];
+const TILE_MAX=4;
 
 const HISTORY = 120;                       // 3s a sample: six minutes
 const hist = { batt: [], load: [], vin: [] };
@@ -849,8 +856,11 @@ function olShow(o){
 }
 async function olLoad(){
   olT=Date.now();
-  try{ olData=await (await get('/api/outages')).json(); }catch(e){ return; }
-  olDraw();
+  let d;
+  try{ d=await (await get('/api/outages')).json(); }catch(e){ return; }
+  // ok:false is the board short of memory for a moment: keep the list shown, ask again next poll.
+  if(!d.ok){ olSig=null; return; }
+  olData=d; olDraw();
 }
 function dur(s){
   if(s===null||s===undefined) return '--';
@@ -935,7 +945,8 @@ function tsShow(t){
   if(!t) return;
   $('ts-card').hidden=false;
   if(document.activeElement!==$('ts-on')) $('ts-on').checked=t.enabled;
-  $('ts-keynote').textContent=t.key_set?'(one is stored; leave blank to keep it)':'(none stored)';
+  $('ts-keynote').textContent=t.key_set?'(one is stored; leave blank to keep it)'
+    :t.registered?'(registered: no key is kept; enter one only to register again)':'(none stored)';
   $('ts-sum').textContent=t.state==='connected'
     ? `${t.ip} · ${t.peers} peer${t.peers===1?'':'s'}` : t.state;
 }
@@ -1152,36 +1163,36 @@ function ota(s){
 
   let html;
   fwNudge='';
-  if(o.state===OTA.AVAILABLE && o.dev){
+  if(o.state===OTA.AVAILABLE && !o.pending && o.dev){
     // A local build, stamped with a commit rather than a tag. Every release
     // "differs" from it, and the one offered is usually OLDER -- installing it
     // throws away whatever is being tested. Still offered, since putting a
     // bench board back on a release is legitimate, but not as an alert.
     html=`<div class="calm">
-        <span>Dev build <b>${running}</b> · release <b>${o.latest}</b> is published</span>
-        <button id="fw-install">install ${o.latest}</button>
+        <span>Dev build <b>${esc(running)}</b> · release <b>${esc(o.latest)}</b> is published</span>
+        <button id="fw-install">install ${esc(o.latest)}</button>
         <button id="fw-check">check now</button>
         <div id="fw-notes" class="fwn"></div>
       </div>`;
-  } else if(o.state===OTA.AVAILABLE){
+  } else if(o.state===OTA.AVAILABLE && !o.pending){
     fwNudge=`Update ${o.latest} is ready to install`;
     html=loud('#b3261e',ICO.down,'Firmware update available',
-      `<p class="note" style="margin:2px 0 0">Version <b>${o.latest}</b> is published for this
-       board. You are running <b>${running}</b>. Nothing installs until you choose to.</p>
+      `<p class="note" style="margin:2px 0 0">Version <b>${esc(o.latest)}</b> is published for this
+       board. You are running <b>${esc(running)}</b>. Nothing installs until you choose to.${o.error?` ${esc(o.error)}.`:''}</p>
        <div id="fw-notes"></div>`,
-      `<button class="act" id="fw-install">Install ${o.latest}</button>
+      `<button class="act" id="fw-install">Install ${esc(o.latest)}</button>
        <button class="ghost2" id="fw-check">Check again</button>`);
   } else if(o.state===OTA.DOWNLOADING){
     fwNudge=`Downloading ${o.latest}: ${o.progress}%`;
     html=loud('#1f4e6b',ICO.down,'Downloading update',
-      `<p class="note" style="margin:2px 0 0">${o.progress}% of <b>${o.latest}</b>. Leave the
+      `<p class="note" style="margin:2px 0 0">${o.progress}% of <b>${esc(o.latest)}</b>. Leave the
        board powered: it keeps running the current firmware until this finishes.</p>
        <div class="bar"><i style="width:${o.progress}%"></i></div>`);
   } else if(o.state===OTA.INSTALLED){
     fwNudge=`${o.latest} is installed: restart to finish`;
     html=loud('#1f7a3d',ICO.tick,'Update installed',
-      `<p class="note" style="margin:2px 0 0"><b>${o.latest}</b> is written and will run after a
-       restart. If it fails to come back, the board returns to <b>${running}</b> by itself.</p>`,
+      `<p class="note" style="margin:2px 0 0"><b>${esc(o.latest)}</b> is written and will run after a
+       restart. If it fails to come back, the board returns to <b>${esc(running)}</b> by itself.</p>`,
       `<button class="act" id="fw-reboot">Restart now</button>`);
   } else if(o.state===OTA.INCOMPATIBLE){
     // No install button on purpose. This is not something the owner can retry
@@ -1189,24 +1200,24 @@ function ota(s){
     // already checked it byte for byte and declined it.
     fwNudge='An update was refused: it is not for this board';
     html=loud('#8a5a00',ICO.warn,'Update not for this board',
-      `<p class="note" style="margin:2px 0 0"><b>${o.latest||'The latest release'}</b> was
+      `<p class="note" style="margin:2px 0 0"><b>${esc(o.latest||'The latest release')}</b> was
        published, but its firmware is not built for this board, so it was refused and
-       nothing was written. You are still running <b>${running}</b>${
-       o.error?`: <span style="opacity:.85">${o.error}</span>`:''}.
+       nothing was written. You are still running <b>${esc(running)}</b>${
+       o.error?`: <span style="opacity:.85">${esc(o.error)}</span>`:''}.
        A corrected release will be offered here.</p>`,
       `<button class="ghost2" id="fw-check">Check again</button>`);
   } else if(o.pending){
     fwNudge='New firmware is on trial';
     html=loud('#8a5a00',ICO.warn,'New firmware on trial',
-      `<p class="note" style="margin:2px 0 0">Running <b>${running}</b>. It reverts to the
+      `<p class="note" style="margin:2px 0 0">Running <b>${esc(running)}</b>. It reverts to the
        previous version unless it stays up long enough to prove itself, no action needed.</p>`);
   } else {
     const st = o.state===OTA.CHECKING ? 'checking…'
-             : o.state===OTA.FAILED   ? (o.error||'last check failed')
+             : o.state===OTA.FAILED   ? esc(o.error||'last check failed')
              : o.checked              ? 'up to date' : 'not checked yet';
     html=`<div class="calm">
-        <span>Firmware <b>${running}</b> · <span style="color:var(--dim)"
-          title="The release asset this board installs. Another board's file is refused.">${s.image||''}</span>
+        <span>Firmware <b>${esc(running)}</b> · <span style="color:var(--dim)"
+          title="The release asset this board installs. Another board's file is refused.">${esc(s.image||'')}</span>
           · <span${o.state===OTA.FAILED?' style="color:var(--bad)"':''}>${st}</span></span>
         <button id="fw-check">check now</button>
         <label title="Contacts github.com. Never installs anything by itself.">
@@ -1312,11 +1323,8 @@ function fleet(s){
       <span>Fleet reporting · ${st}</span>
       <label title="Tells the project this board is alive and which firmware it runs.">
         <input type="checkbox" id="fl-on"${f.enabled?' checked':''}${f.configured?'':' disabled'}> check in</label>
-      ${f.stats_auto
-        ? `<label title="A project test board sends its stats and device details with every check-in.">
-             <input type="checkbox" id="fl-stats" checked disabled> stats: sent automatically on a test board</label>`
-        : `<label title="Optional. Helps the project see which UPSes and conditions boards meet.">
-             <input type="checkbox" id="fl-stats"${f.stats?' checked':''}${f.configured&&f.enabled?'':' disabled'}> share anonymous stats</label>`}
+      <label title="Optional. Helps the project see which UPSes and conditions boards meet.${f.stats_auto?' A project test board, marked over its serial console, also sends device details.':''}">
+        <input type="checkbox" id="fl-stats"${f.stats?' checked':''}${f.configured&&f.enabled?'':' disabled'}> share anonymous stats</label>
       <details><summary>what is sent</summary>
         Check-in, a few times a day: this board's hardware address, its firmware version,
         how long it has been up and why it last restarted. The reply says whether this is a
@@ -1333,17 +1341,19 @@ function fleet(s){
         nothing about your network, except that for an APC Smart-UPS read over Modbus the card also
         sends that conversation, readings included.
         Unticking stats deletes what was kept. The project's own test boards (development and
-        debug) always send stats, plus device details -- chip, build, memory, crash count, and this
-        board's address on your network -- so a problem they report can be chased.
+        debug) that have also been marked as test boards at the board itself, over its USB cable,
+        send stats and device details automatically -- chip, build, memory, crash count, and this
+        board's address on your network -- so a problem they report can be chased. Nothing the
+        fleet server says can switch that on.
         Nothing here affects how the board serves your UPS.
       </details></div>`;
   const send=async()=>{
-    const r=await api('/api/fleet',{enabled:$('fl-on').checked,stats:f.stats_auto?f.stats:$('fl-stats').checked});
+    const r=await api('/api/fleet',{enabled:$('fl-on').checked,stats:$('fl-stats').checked});
     toast(r.ok?'Saved':'failed'); fleetBuilt=null; poll();
   };
   report(f,known);
-  $('fl-on').onchange=()=>{ if(!$('fl-on').checked&&!f.stats_auto) $('fl-stats').checked=false; send(); };
-  if(!f.stats_auto) $('fl-stats').onchange=send;
+  $('fl-on').onchange=()=>{ if(!$('fl-on').checked) $('fl-stats').checked=false; send(); };
+  $('fl-stats').onchange=send;
 }
 
 // What changed in the offered release, from /api/ota/notes: the bullets under
@@ -1526,7 +1536,7 @@ async function poll(){
       $('heronote').textContent=u.battery_runtime===null?'':`${Math.round(u.battery_runtime/60)} min of runtime`+
         (runtimeStale(u)?`, as last reported (unchanged ${since(u.runtime_age_s)})`:'');
     }
-    $('tiles').innerHTML=TILES.filter(([k])=>u[k]!==null&&u[k]!==undefined)
+    $('tiles').innerHTML=TILES.filter(([k])=>u[k]!==null&&u[k]!==undefined).slice(0,TILE_MAX)
       .map(([k,label,f])=>`<div class="stat"><span class="sk">${label}</span><span class="sv">${f(u[k])}</span></div>`).join('');
 
     $('stats').innerHTML = GROUPS.map(([name,rows])=>{
@@ -1647,7 +1657,7 @@ async function scan(){
   try{
     const r=await (await get('/api/scan')).json();
     $('nets').innerHTML='<option value="">choose a network…</option>'+
-      r.nets.map(n=>`<option value="${n.ssid.replace(/"/g,'&quot;')}">${n.ssid} ${n.secure?'🔒':''} ${n.rssi} dBm</option>`).join('');
+      r.nets.map(n=>`<option value="${esc(n.ssid)}">${esc(n.ssid)} ${n.secure?'🔒':''} ${n.rssi} dBm</option>`).join('');
   }catch(e){ $('nets').innerHTML='<option value="">scan failed, type it below</option>'; }
 }
 $('rescan').onclick=scan;
@@ -1819,8 +1829,8 @@ $('au-save').onclick=async()=>{
   const user=$('au-user').value.trim(), pass=$('au-pass').value;
   const bad=!user?'Enter a username':pwProblem('au');
   if(bad){ toast(bad); return; }
-  const r=await api('/api/auth/set',{user,pass});
-  if(r.ok){ setTok(r.token); $('au-pass').value=$('au-pass2').value=''; pwMeter('au'); toast('Login is on'); }
+  const r=await api('/api/auth/set',{user,pass,old_pass:$('au-old').value});
+  if(r.ok){ setTok(r.token); $('au-old').value=$('au-pass').value=$('au-pass2').value=''; pwMeter('au'); toast('Login changed'); }
   else toast(r.error||'failed');
   authBuilt=null; poll();
 };

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "auth_core.h"
 #include <string.h>
+#include <strings.h>
 
 /* Compare without an early exit, so the time taken does not say how many
  * leading bytes were right. */
@@ -49,11 +50,37 @@ void authc_set(authc_t *a, const char *user, const uint8_t salt[AUTH_SALT_LEN],
     }
 }
 
-authc_result_t authc_check(authc_t *a, const char *user, const char *pass,
-                           int64_t now_us, authc_hash_fn hash)
+/* The slot for src: its own, else a free one, else the least recently used
+ * that is not serving a lockout, else the least recently used. */
+static int src_slot(authc_t *a, uint32_t src, int64_t now_us)
+{
+    int free_i = -1, lru = 0, lru_open = -1;
+    for (int i = 0; i < AUTH_SRC_SLOTS; i++) {
+        if (a->srcs[i].src == src && (a->srcs[i].fails || a->srcs[i].locked_until_us)) return i;
+        bool busy = a->srcs[i].fails || now_us < a->srcs[i].locked_until_us;
+        if (!busy && free_i < 0) free_i = i;
+        if (a->srcs[i].last_us < a->srcs[lru].last_us) lru = i;
+        if (!(now_us < a->srcs[i].locked_until_us) &&
+            (lru_open < 0 || a->srcs[i].last_us < a->srcs[lru_open].last_us)) lru_open = i;
+    }
+    int i = free_i >= 0 ? free_i : lru_open >= 0 ? lru_open : lru;
+    memset(&a->srcs[i], 0, sizeof(a->srcs[i]));
+    a->srcs[i].src = src;
+    return i;
+}
+
+/* `global`: whether a failure counts toward the board-wide backstop that
+ * locks the web login for everyone. NUT passes false: its failures are
+ * counted per source only, so a few aliased LAN addresses guessing over NUT
+ * cannot lock the owner out of the web page. */
+static authc_result_t check(authc_t *a, uint32_t src, const char *user, const char *pass,
+                            int64_t now_us, authc_hash_fn hash, bool global)
 {
     if (!authc_enabled(a)) return AUTHC_BAD;
     if (now_us < a->locked_until_us) return AUTHC_LOCKED;
+    for (int i = 0; i < AUTH_SRC_SLOTS; i++) {
+        if (a->srcs[i].src == src && now_us < a->srcs[i].locked_until_us) return AUTHC_LOCKED;
+    }
     bool ok = false;
     if (user && pass && strnlen(pass, AUTH_PASS_MAX + 1) <= AUTH_PASS_MAX) {
         uint8_t h[AUTH_HASH_LEN];
@@ -65,13 +92,28 @@ authc_result_t authc_check(authc_t *a, const char *user, const char *pass,
     }
     if (ok) {
         a->fails = 0;
+        for (int i = 0; i < AUTH_SRC_SLOTS; i++) {
+            if (a->srcs[i].src == src) memset(&a->srcs[i], 0, sizeof(a->srcs[i]));
+        }
         return AUTHC_OK;
     }
-    if (++a->fails >= AUTH_MAX_FAILS) {
+    int i = src_slot(a, src, now_us);
+    a->srcs[i].last_us = now_us;
+    if (++a->srcs[i].fails >= AUTH_MAX_FAILS) {
+        a->srcs[i].fails = 0;
+        a->srcs[i].locked_until_us = now_us + AUTH_LOCKOUT_US;
+    }
+    if (global && ++a->fails >= AUTH_GLOBAL_MAX_FAILS) {
         a->fails = 0;
         a->locked_until_us = now_us + AUTH_LOCKOUT_US;
     }
     return AUTHC_BAD;
+}
+
+authc_result_t authc_check(authc_t *a, uint32_t src, const char *user, const char *pass,
+                           int64_t now_us, authc_hash_fn hash)
+{
+    return check(a, src, user, pass, now_us, hash, true);
 }
 
 void authc_issue(authc_t *a, const char *tok, int64_t now_us)
@@ -113,7 +155,7 @@ void authc_revoke(authc_t *a, const char *tok)
     }
 }
 
-authc_nut_t authc_nut_write(authc_t *a, const char *user, const char *pass,
+authc_nut_t authc_nut_write(authc_t *a, uint32_t src, const char *user, const char *pass,
                             int64_t now_us, authc_hash_fn hash)
 {
     /* No login yet: NUT commands are refused, as upsd refuses them to a user
@@ -121,8 +163,35 @@ authc_nut_t authc_nut_write(authc_t *a, const char *user, const char *pass,
     if (!authc_enabled(a)) return AUTHC_NUT_DENIED;
     if (!user) return AUTHC_NUT_USERNAME_REQUIRED;
     if (!pass) return AUTHC_NUT_PASSWORD_REQUIRED;
-    return authc_check(a, user, pass, now_us, hash) == AUTHC_OK
+    return check(a, src, user, pass, now_us, hash, false) == AUTHC_OK
          ? AUTHC_NUT_ALLOW : AUTHC_NUT_DENIED;
+}
+
+bool authc_host_ok(const char *host, const char *const *allowed, int n)
+{
+    if (!host || !host[0]) return false;
+    char h[96];
+    size_t len = strnlen(host, sizeof(h));
+    if (len >= sizeof(h)) return false;
+    memcpy(h, host, len);
+    h[len] = '\0';
+    char *colon = strrchr(h, ':');
+    if (colon) {
+        /* One colon and a 1-5 digit port. More than one is IPv6, which the
+         * board's names never are. */
+        if (strchr(h, ':') != colon) return false;
+        size_t pl = strlen(colon + 1);
+        if (pl < 1 || pl > 5) return false;
+        for (size_t i = 0; i < pl; i++) if (colon[1 + i] < '0' || colon[1 + i] > '9') return false;
+        *colon = '\0';
+        len = (size_t)(colon - h);
+    }
+    if (len && h[len - 1] == '.') h[--len] = '\0';      /* "name.local." */
+    if (!len) return false;
+    for (int i = 0; i < n; i++) {
+        if (allowed[i] && allowed[i][0] && strcasecmp(h, allowed[i]) == 0) return true;
+    }
+    return false;
 }
 
 bool authc_origin_ok(const char *origin, const char *host)

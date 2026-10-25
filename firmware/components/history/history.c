@@ -53,6 +53,7 @@ static uint32_t   s_count;          /* readings of it on flash */
 static EXT_RAM_BSS_ATTR hist_smp_t s_pend[PEND_CAP];
 static uint32_t   s_npend;
 static bool       s_new_sector;     /* start one with the next reading */
+static uint32_t   s_seq0;           /* the newest sector's number at boot */
 static uint32_t   s_write_errors;
 static bool       s_ready;
 
@@ -200,6 +201,7 @@ esp_err_t history_start(void)
      * own period from its own start, and this boot's cannot follow them. */
     s_cur = newest < 0 ? s_nsec - 1 : (uint32_t)newest;
     s_hdr.seq = newest < 0 ? 0 : seq;
+    s_seq0 = s_hdr.seq;
     s_new_sector = true;                    /* begun by the first reading, at its time */
     ESP_LOGI(TAG, "%u sectors (%u days), newest %d (seq %u)", (unsigned)s_nsec,
              (unsigned)(s_nsec * HIST_PER_SECTOR * HIST_PERIOD_S / 86400), (int)newest, (unsigned)seq);
@@ -221,19 +223,11 @@ void history_status(history_status_t *out)
 
 /* ---- JSON ---- */
 
-/* When a sector's first reading was, on the chart's clock: UTC if the board
- * has one, else this boot's uptime (only this boot's sectors then). 0 is
- * "cannot be placed". */
+/* When a sector's first reading was, on the chart's clock. See
+ * hist_sector_time(): this boot's sectors are told by number, not by boot. */
 static uint32_t sector_time(const hist_hdr_t *h, bool clock, uint32_t now_t)
 {
-    uint16_t boot = outagelog_boot();
-    if (clock) {
-        if (h->epoch) return h->epoch;
-        if (h->boot != boot) return 0;
-        uint32_t up = uptime_s();
-        return h->uptime_s <= up ? now_t - (up - h->uptime_s) : 0;
-    }
-    return h->boot == boot ? h->uptime_s + 1 : 0;   /* +1: uptime 0 is a real time */
+    return hist_sector_time(h, s_seq0, clock, now_t, uptime_s());
 }
 
 static void add_sector(hist_agg_t *a, const hist_hdr_t *h, const hist_smp_t *s, uint32_t n,

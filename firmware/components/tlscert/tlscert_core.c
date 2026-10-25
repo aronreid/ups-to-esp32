@@ -59,7 +59,9 @@ void tlsc_x509_time(uint32_t epoch, char out[15])
 
 uint32_t tlsc_ref_time(uint32_t clock_epoch, uint32_t build_epoch)
 {
-    uint32_t t = clock_epoch ? clock_epoch : build_epoch;
+    bool absurd = clock_epoch && build_epoch && clock_epoch > build_epoch &&
+                  clock_epoch - build_epoch > TLSC_CLOCK_MAX_AHEAD;
+    uint32_t t = clock_epoch && !absurd ? clock_epoch : build_epoch;
     return t > TLSC_EPOCH_FLOOR ? t : TLSC_EPOCH_FLOOR;
 }
 
@@ -78,8 +80,18 @@ bool tlsc_need_leaf(const char *names, uint32_t not_after,
     if (!want_host || strlen(want_host) != hl || strncmp(names, want_host, hl)) return true;
     bool ip_known = want_ip && want_ip[0] && strcmp(want_ip, "0.0.0.0");
     if (ip_known && strcmp(bar + 1, want_ip)) return true;
-    if (now && (uint64_t)now + (uint64_t)TLSC_RENEW_DAYS * 86400 >= not_after) return true;
+    if (tlsc_expiring(not_after, now)) return true;
     return false;
+}
+
+bool tlsc_expiring(uint32_t not_after, uint32_t now)
+{
+    return now && (uint64_t)now + (uint64_t)TLSC_RENEW_DAYS * 86400 >= not_after;
+}
+
+bool tlsc_may_reissue(int64_t last_issue_us, int64_t now_us, bool expiring)
+{
+    return expiring || last_issue_us == 0 || now_us - last_issue_us >= TLSC_REISSUE_MIN_US;
 }
 
 void tlsc_hex_colons(const uint8_t sha[32], char out[96])

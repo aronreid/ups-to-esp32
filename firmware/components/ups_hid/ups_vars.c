@@ -1,17 +1,52 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ups_vars.h"
+#include "safe_cast.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 
-int ups_vars_sub_for(uint16_t vid, uint16_t pid)
+static bool has(const char *s, const char *sub)
+{
+    return s && strstr(s, sub);
+}
+
+/* The conditions NUT's claim functions add to their USB ID tables, which
+ * the generated table cannot carry: several subdrivers list a shared vendor
+ * ID and take only devices whose USB strings name them.
+ *
+ * The Phoenixtec ID 0x06da is the one that bit. mge-hid, idowell-hid and
+ * liebert-hid all list 06da:ffff, and mge comes first in NUT's order, so
+ * every PowerWalker got the MGE table. NUT's mge_claim() takes 0x06da only
+ * for AEG-branded units and idowell_claim() only for GoldenMate packs
+ * (Vendor "-BMS-", Product "Smart-Battery"); everything else falls to
+ * liebert-hid. The MGE table's Input.[3].PresentStatus.Used row cleared
+ * "online" on a PowerWalker VI 3000 RT on mains, which this board reported
+ * as OB; NUT, using liebert-hid, says "OL CHRG" for the same unit
+ * (networkupstools/nut#1824). mge_claim() likewise takes the KSTAR ID 0x09d6
+ * only with Vendor "KSTAR". (NUT master, drivers/mge-hid.c, idowell-hid.c.) */
+static bool sub_claims(int sub, uint16_t vid, const char *vendor, const char *product)
+{
+    const char *name = ups_vartab_subs[sub].name;
+    if (!strcmp(name, "mge")) {
+        if (vid == 0x06da) return has(vendor, "AEG") || has(product, "AEG");
+        if (vid == 0x09d6) return has(vendor, "KSTAR");
+    }
+    if (!strcmp(name, "idowell") && vid == 0x06da) {
+        return has(vendor, "BMS") || has(product, "Smart-Battery");
+    }
+    return true;
+}
+
+int ups_vars_sub_for(uint16_t vid, uint16_t pid, const char *vendor, const char *product)
 {
     for (size_t i = 0; i < ups_vartab_id_count; i++) {
-        if (ups_vartab_ids[i].vid == vid && ups_vartab_ids[i].pid == pid) return ups_vartab_ids[i].sub;
+        if (ups_vartab_ids[i].vid == vid && ups_vartab_ids[i].pid == pid &&
+            sub_claims(ups_vartab_ids[i].sub, vid, vendor, product)) return ups_vartab_ids[i].sub;
     }
     for (size_t i = 0; i < ups_vartab_id_count; i++) {
-        if (ups_vartab_ids[i].vid == vid) return ups_vartab_ids[i].sub;
+        if (ups_vartab_ids[i].vid == vid &&
+            sub_claims(ups_vartab_ids[i].sub, vid, vendor, product)) return ups_vartab_ids[i].sub;
     }
     return -1;
 }
@@ -130,7 +165,7 @@ static bool format_inner(ups_vars_state_t *st, const ups_vartab_row_t *r, const 
                          const uint8_t *pl, int len, char *out, size_t cap)
 {
     double v = hid_extract(f, pl, (size_t)len);
-    long iv = (long)v;
+    long iv = ups_f2l(v);
     switch (r->conv) {
     case VCONV_NONE:   return fmt_num(r->name, v, r->decimals, out, cap);
     case VCONV_DIV10:  return fmt_num(r->name, v * 0.1, 1, out, cap);

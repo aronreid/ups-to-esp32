@@ -58,6 +58,7 @@ static olog_sm_t s_sm;
 static EXT_RAM_BSS_ATTR olog_rec_t s_pend[PEND_CAP];
 static int s_npend;
 static uint32_t s_write_errors;
+static olog_wr_t s_wr;              /* the writer after a failure */
 static bool s_ready;
 
 uint32_t outagelog_epoch_now(void)
@@ -92,46 +93,89 @@ static const olog_rec_t *slot_rec(uint32_t slot)
 
 /* ---- writing ---- */
 
+/* Records in the sector starting at `first` that the page counts. */
+static uint32_t live_in_sector(uint32_t first)
+{
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < OLOG_PER_SECTOR; k++) {
+        const olog_rec_t *r = slot_rec(first + k);
+        if (olog_valid(r) && r->seq >= s_min_seq) n++;
+    }
+    return n;
+}
+
+/* A sector was erased: what was in it goes from the index and the count.
+ * `gone` was counted before the erase. Caller holds s_lock. */
+static void erased_sector(uint32_t first, uint32_t gone)
+{
+    olog_index_forget(&s_ix, first, s_nslots);
+    s_written = s_written > gone ? s_written - gone : 0;
+}
+
 /* EVERY flash erase and write of this log is in here, and this runs only
- * from flush_pending(), between the quiet calls. Caller holds s_lock. */
+ * from flush_pending(), between the quiet calls. Caller holds s_lock.
+ *
+ * What a failed write does next is olog_wr_done()'s, in outagelog_core.c
+ * (host-tested), where the reasoning about power cuts and reboots is. */
 static void flash_gated(bool preerase)
 {
-    int failures = 0;
-    while (s_npend > 0 && failures < 2) {
+    int64_t now = esp_timer_get_time();
+    while (s_npend > 0) {
         olog_rec_t r = s_pend[0];
         uint32_t slot = s_next_slot;
         size_t off = (size_t)slot * OLOG_REC_SIZE;
-        if (slot % OLOG_PER_SECTOR == 0 && !olog_erased(s_map + off, OLOG_SECTOR)) {
+        bool erase = slot % OLOG_PER_SECTOR == 0 && !olog_erased(s_map + off, OLOG_SECTOR);
+        if (!olog_wr_may(&s_wr, erase, now)) break;
+        /* A power cut during the erase leaves the sector part-erased: the
+         * next boot's scan finds the end before it again, and this slot gets
+         * the same check, so the sector is erased again. */
+        if (erase) {
+            uint32_t gone = live_in_sector(slot);
             if (esp_partition_erase_range(s_part, off, OLOG_SECTOR) != ESP_OK) {
                 s_write_errors++;
-                break;                      /* try again next time */
+                olog_wr_done(&s_wr, OLOG_WR_UNTOUCHED, now);    /* the same slot, later */
+                break;
             }
+            erased_sector(slot, gone);
         }
         r.seq = s_next_seq;
         olog_seal(&r);
         esp_err_t err = esp_partition_write(s_part, off, &r, sizeof(r));
-        /* The slot is used whether or not the write took: a half-written
-         * record fails its CRC and is skipped, and is never written over. */
-        s_next_slot = (slot + 1) % s_nslots;
-        if (err != ESP_OK || !olog_valid(slot_rec(slot))) {
+        const olog_rec_t *on = slot_rec(slot);
+        olog_wr_res_t res = err == ESP_OK && olog_valid(on) ? OLOG_WR_GOOD
+                          : olog_erased(on, OLOG_REC_SIZE) ? OLOG_WR_UNTOUCHED : OLOG_WR_TORN;
+        s_next_slot = (slot + olog_wr_done(&s_wr, res, now)) % s_nslots;
+        if (res != OLOG_WR_GOOD) {
             s_write_errors++;
-            ESP_LOGE(TAG, "record %u did not write at slot %u: %s", (unsigned)r.seq,
-                     (unsigned)slot, esp_err_to_name(err));
-            failures++;
-            continue;                       /* try the same record at the next slot */
+            ESP_LOGE(TAG, "record %u did not write at slot %u (%s, %s)%s", (unsigned)r.seq,
+                     (unsigned)slot, esp_err_to_name(err),
+                     res == OLOG_WR_TORN ? "part-written" : "nothing written",
+                     s_wr.halted ? ": the flash keeps failing, no more writes until a restart" : "");
+            break;                          /* the record stays queued */
         }
         s_next_seq++;
         s_written++;
-        olog_index_add(&s_ix, slot_rec(slot), slot);
+        olog_index_add(&s_ix, on, slot);
         memmove(&s_pend[0], &s_pend[1], (size_t)(--s_npend) * sizeof(s_pend[0]));
     }
 
     /* Between outages, erase the next sector ahead of need, so a long outage
-     * writes into erased flash and rarely has to erase in the middle. */
-    if (preerase && s_npend == 0 && s_next_slot % OLOG_PER_SECTOR != 0) {
+     * writes into erased flash and rarely has to erase in the middle. Not
+     * after a failed write (that would be an erase for a failed write), nor
+     * during the wait after one. */
+    if (preerase && s_npend == 0 && s_next_slot % OLOG_PER_SECTOR != 0 &&
+        s_wr.ahead == 0 && olog_wr_may(&s_wr, false, now)) {
         uint32_t sec = (s_next_slot / OLOG_PER_SECTOR + 1) % (s_nslots / OLOG_PER_SECTOR);
         size_t off = (size_t)sec * OLOG_SECTOR;
-        if (!olog_erased(s_map + off, OLOG_SECTOR)) esp_partition_erase_range(s_part, off, OLOG_SECTOR);
+        if (!olog_erased(s_map + off, OLOG_SECTOR)) {
+            uint32_t gone = live_in_sector(sec * OLOG_PER_SECTOR);
+            if (esp_partition_erase_range(s_part, off, OLOG_SECTOR) != ESP_OK) {
+                s_write_errors++;
+                olog_wr_done(&s_wr, OLOG_WR_UNTOUCHED, now);
+            } else {
+                erased_sector(sec * OLOG_PER_SECTOR, gone);
+            }
+        }
     }
 }
 
@@ -144,12 +188,15 @@ static bool next_sector_dirty(void)
 
 /* Write what is waiting, with the UPS's USB quiet. Called from the log task
  * only. ESP_ERR_INVALID_STATE from ups_hid_quiet() means USB never started
- * this boot, which is as quiet as it gets. */
+ * this boot, which is as quiet as it gets. USB is left alone while the
+ * writer waits after a failure, or has stopped. */
 static void flush_pending(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    bool preerase = !s_sm.active && next_sector_dirty();
-    bool work = s_npend > 0 || preerase;
+    int64_t now = esp_timer_get_time();
+    bool may = !s_wr.halted && now >= s_wr.retry_us;
+    bool preerase = may && s_wr.ahead == 0 && !s_sm.active && next_sector_dirty();
+    bool work = (may && s_npend > 0) || preerase;
     xSemaphoreGive(s_lock);
     if (!work) return;
 
@@ -204,6 +251,7 @@ static void read_ups(olog_in_t *in)
     in->onbatt   = (d.status & UPS_STATUS_ONBATT) != 0;
     in->lowbatt  = (d.status & UPS_STATUS_LOWBATT) != 0;
     in->testing  = d.test_result == UPS_TEST_IN_PROGRESS;
+    in->clock    = outagelog_epoch_now() != 0;
     in->charge   = d.battery_charge;
     in->load     = d.ups_load;
     in->runtime  = d.battery_runtime;
@@ -237,36 +285,28 @@ static void log_task(void *arg)
 
 /* ---- start ---- */
 
+/* The boot number is only worth anything if the next boot cannot get the
+ * same one: if NVS will not open, or will not keep the new number, this
+ * boot is 0, "unknown", which nothing takes for the same boot as anything
+ * (olog_index_add, put_time). Times across it then come from the clock or
+ * not at all, never from subtracting two boots' uptimes. A real boot is
+ * never 0: the count skips it when it wraps. */
 static void nvs_load(void)
 {
     nvs_handle_t h;
-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_get_u16(h, "boot", &s_boot);
-    s_boot++;
-    if (s_boot == 0 || s_boot == OLOG_NONE16) s_boot = 1;
-    nvs_set_u16(h, "boot", s_boot);
-    nvs_get_u32(h, "minseq", &s_min_seq);
-    nvs_commit(h);
-    nvs_close(h);
-}
-
-static void build_index(const olog_scan_t *sc, const olog_rec_t **last)
-{
-    uint32_t nsec = s_nslots / OLOG_PER_SECTOR;
-    *last = NULL;
-    for (uint32_t i = 0; i < nsec; i++) {
-        uint32_t s = (sc->first_sector + i) % nsec;
-        if (olog_erased(slot_rec(s * OLOG_PER_SECTOR), OLOG_REC_SIZE)) continue;
-        for (uint32_t k = 0; k < OLOG_PER_SECTOR; k++) {
-            uint32_t slot = s * OLOG_PER_SECTOR + k;
-            const olog_rec_t *r = slot_rec(slot);
-            if (olog_erased(r, OLOG_REC_SIZE)) break;
-            if (!olog_valid(r)) continue;
-            olog_index_add(&s_ix, r, slot);
-            if (r->seq >= s_min_seq) s_written++;
-            *last = r;
-        }
+    uint16_t boot = 0;
+    s_boot = 0;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGE(TAG, "no NVS: this boot's number is unknown");
+        return;
     }
+    nvs_get_u16(h, "boot", &boot);
+    boot++;
+    if (boot == 0 || boot == OLOG_NONE16) boot = 1;
+    nvs_get_u32(h, "minseq", &s_min_seq);
+    if (nvs_set_u16(h, "boot", boot) == ESP_OK && nvs_commit(h) == ESP_OK) s_boot = boot;
+    else ESP_LOGE(TAG, "boot number not kept: this boot's number is unknown");
+    nvs_close(h);
 }
 
 esp_err_t outagelog_start(void)
@@ -277,6 +317,10 @@ esp_err_t outagelog_start(void)
         ESP_LOGE(TAG, "no outagelog partition: this board keeps no outage log");
         return ESP_ERR_NOT_FOUND;
     }
+    /* First: the history stamps its sectors with this boot's number even if the
+     * log cannot start below. */
+    nvs_load();
+
     /* Only this log's share of the partition; the history has the rest. */
     uint32_t bytes = s_part->size < OUTAGELOG_LOG_BYTES ? s_part->size : OUTAGELOG_LOG_BYTES;
     const void *p;
@@ -298,15 +342,13 @@ esp_err_t outagelog_start(void)
     s_lock = xSemaphoreCreateMutex();
     if (!s_lock) return ESP_ERR_NO_MEM;
 
-    nvs_load();
     int64_t t0 = esp_timer_get_time();
     olog_scan_t sc;
     olog_scan(s_map, s_nslots, &sc);
     s_next_slot = sc.next_slot;
     s_next_seq = sc.next_seq;
     olog_index_init(&s_ix, store, cap, s_min_seq);
-    const olog_rec_t *last;
-    build_index(&sc, &last);
+    const olog_rec_t *last = olog_index_build(&s_ix, s_map, s_nslots, &sc, &s_written);
 
     memset(&s_sm, 0, sizeof(s_sm));
     if (last) {
@@ -407,7 +449,7 @@ static void put_x(char *b, size_t n, const char *k, uint16_t v, int div)
 
 static void put_time(char *b, size_t n, const char *k, uint32_t epoch, uint16_t boot, uint32_t up)
 {
-    if (!epoch && boot == s_boot) epoch = epoch_at(up);
+    if (!epoch && boot && boot == s_boot) epoch = epoch_at(up);
     if (epoch) snprintf(b, n, ",\"%s\":%u", k, (unsigned)epoch);
     else snprintf(b, n, ",\"%s\":null", k);
 }
@@ -417,6 +459,19 @@ void outagelog_json_list(void (*emit)(void *, const char *), void *ctx, size_t m
     char b[96];
     outagelog_status_t st;
     outagelog_status(&st);
+    /* A copy, so a slow browser never holds up the task watching the UPS.
+     * Without room for it, say so: an empty list with ready:true read as
+     * "no outages recorded". */
+    if (max > 200) max = 200;
+    if (max < 1) max = 1;
+    olog_outage_t *v = NULL;
+    if (st.ready) {
+        v = heap_caps_malloc(max * sizeof(*v), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!v) {
+            emit(ctx, "{\"ok\":false,\"error\":\"no memory for the outage list\"}");
+            return;
+        }
+    }
     snprintf(b, sizeof(b), "{\"ok\":true,\"ready\":%s,\"clock\":%s,\"now\":%u,\"active\":%s,",
              st.ready ? "true" : "false", st.clock ? "true" : "false",
              (unsigned)outagelog_epoch_now(), st.active ? "true" : "false");
@@ -425,26 +480,21 @@ void outagelog_json_list(void (*emit)(void *, const char *), void *ctx, size_t m
              (unsigned)st.records, (unsigned)st.capacity, (unsigned)st.write_errors);
     emit(ctx, b);
 
-    if (st.ready) {
-        /* A copy, so a slow browser never holds up the task watching the UPS. */
-        if (max > 200) max = 200;
-        olog_outage_t *v = heap_caps_malloc(max * sizeof(*v), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (v) {
         size_t n = 0;
         uint32_t live_id = 0, live_extra = 0;
-        if (v) {
-            xSemaphoreTake(s_lock, portMAX_DELAY);
-            for (; n < max; n++) {
-                const olog_outage_t *o = olog_index_get(&s_ix, n);
-                if (!o) break;
-                v[n] = *o;
-            }
-            if (s_sm.active && !s_sm.resume) {
-                live_id = s_sm.outage;
-                const olog_outage_t *o = olog_index_find(&s_ix, live_id);
-                if (o && o->end_boot == s_boot && uptime_s() > o->end_up) live_extra = uptime_s() - o->end_up;
-            }
-            xSemaphoreGive(s_lock);
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        for (; n < max; n++) {
+            const olog_outage_t *o = olog_index_get(&s_ix, n);
+            if (!o) break;
+            v[n] = *o;
         }
+        if (s_sm.active && !s_sm.resume) {
+            live_id = s_sm.outage;
+            const olog_outage_t *o = olog_index_find(&s_ix, live_id);
+            if (o && s_boot && o->end_boot == s_boot && uptime_s() > o->end_up) live_extra = uptime_s() - o->end_up;
+        }
+        xSemaphoreGive(s_lock);
         for (size_t i = 0; i < n; i++) {
             const olog_outage_t *o = &v[i];
             bool live = o->outage == live_id && o->reason == OLOG_END_OPEN;
@@ -502,15 +552,17 @@ bool outagelog_json_samples(uint32_t outage, void (*emit)(void *, const char *),
     for (uint32_t i = 0; i < s_nslots && rows < MAX_SAMPLES; i++, slot = (slot + 1) % s_nslots) {
         if (!first && slot == end) break;
         const olog_rec_t *r = slot_rec(slot);
-        if (olog_erased(r, OLOG_REC_SIZE)) break;
-        if (!olog_valid(r)) continue;       /* torn, or overwritten as we read */
+        /* A hole left by v0.16 can sit between an outage's records; past
+         * the first record, the walk ends at `end` or the next outage. */
+        if (olog_erased(r, OLOG_REC_SIZE) && first) break;
+        if (!olog_valid(r)) continue;       /* a hole, torn, or overwritten as we read */
         if (r->outage != outage) {
             if (!first) break;
             continue;
         }
         if (first) {
             first = false;
-        } else if (r->boot == last_boot) {
+        } else if (r->boot && r->boot == last_boot) {       /* 0: see nvs_load */
             if (r->uptime_s > last_up) t += r->uptime_s - last_up;
         } else if (r->epoch && last_epoch && r->epoch > last_epoch) {
             t += r->epoch - last_epoch;

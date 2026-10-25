@@ -130,6 +130,42 @@ static void *cjson_psram_malloc(size_t size) {
 }
 
 /* ============================================================================
+ * TAI64N base (local patch, T8)
+ *
+ * WireGuard handshake initiations carry base + uptime (wireguard_tai64n_now);
+ * a peer drops any initiation not newer than the newest it has seen from us.
+ * So the base must never make this run's timestamps fall below the last run's.
+ *
+ * With a wall clock: base = wallclock - uptime, so timestamps track real time
+ * and the next boot's are larger whatever the uptime was. It must also be at
+ * least the stored base (a re-init in the same boot), or a day above it when
+ * the stored base was itself ahead of real time (a clockless boot's).
+ * Without a clock: stored base + one day, upstream's rule, which assumes the
+ * previous run lasted under a day. *ahead says whether the result may run
+ * ahead of real time; it is stored with the base for the next boot.
+ * Pure, so the host test compiles it as is (tools/test/test_tailnet_fixes.py).
+ * ========================================================================== */
+#define ML_TAI_WALLCLOCK_VALID  1700000000ULL   /* SNTP has set the clock */
+#define ML_TAI_CLOCKLESS_STEP   86400ULL
+
+static uint64_t ml_tai_base_pick(uint64_t wallclock, uint64_t uptime_s,
+                                 uint64_t prev, bool prev_ahead, bool *ahead)
+{
+    if (wallclock > ML_TAI_WALLCLOCK_VALID && wallclock > uptime_s) {
+        uint64_t real = wallclock - uptime_s;
+        uint64_t floor = prev_ahead ? prev + ML_TAI_CLOCKLESS_STEP : prev;
+        if (real >= floor) {
+            *ahead = false;
+            return real;
+        }
+        *ahead = true;
+        return floor;
+    }
+    *ahead = true;
+    return prev + ML_TAI_CLOCKLESS_STEP;
+}
+
+/* ============================================================================
  * Factory Reset
  * ========================================================================== */
 
@@ -229,22 +265,31 @@ microlink_t *microlink_init(const microlink_config_t *config) {
      * strictly greater than the previous boot's max-emitted timestamp.
      * If real wall-clock has synced (SNTP), prefer that. */
     {
+        /* local patch (T8): the base is stored on every boot, wall clock or
+         * not, and never goes below the stored one (ml_tai_base_pick). It was
+         * stored only on boots without a clock, so a later clockless boot
+         * went back to a value far below the wall-clock bases used since. */
         uint64_t base_seconds = 0;
         time_t wallclock = 0;
         time(&wallclock);
-        if (wallclock > 1700000000) {
-            base_seconds = (uint64_t)wallclock;
-        } else {
-            nvs_handle_t h;
-            if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
-                uint64_t prev = 0;
-                size_t sz = sizeof(prev);
-                nvs_get_blob(h, "wg_tai_base", &prev, &sz);
-                base_seconds = prev + 86400ULL; /* +1 day per boot */
-                nvs_set_blob(h, "wg_tai_base", &base_seconds, sizeof(base_seconds));
-                nvs_commit(h);
-                nvs_close(h);
-            }
+        nvs_handle_t h;
+        if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+            uint64_t prev = 0;
+            size_t sz = sizeof(prev);
+            if (nvs_get_blob(h, "wg_tai_base", &prev, &sz) != ESP_OK) prev = 0;
+            /* Missing flag: an older firmware stored it on a clockless boot. */
+            uint8_t prev_ahead = 1;
+            nvs_get_u8(h, "wg_tai_ahead", &prev_ahead);
+            bool ahead = false;
+            base_seconds = ml_tai_base_pick(wallclock > 0 ? (uint64_t)wallclock : 0,
+                                            (uint64_t)(esp_timer_get_time() / 1000000),
+                                            prev, prev_ahead != 0, &ahead);
+            nvs_set_blob(h, "wg_tai_base", &base_seconds, sizeof(base_seconds));
+            nvs_set_u8(h, "wg_tai_ahead", ahead ? 1 : 0);
+            nvs_commit(h);
+            nvs_close(h);
+        } else if (wallclock > ML_TAI_WALLCLOCK_VALID) {
+            base_seconds = (uint64_t)wallclock;   /* no NVS: upstream behaviour */
         }
         wireguard_set_tai64n_base_seconds(base_seconds);
         ESP_LOGI(TAG, "TAI64N base seconds set to %llu (wallclock=%lld)",
@@ -351,8 +396,12 @@ microlink_t *microlink_init(const microlink_config_t *config) {
     ml->coord_cmd_queue = xQueueCreate(ML_COORD_CMD_QUEUE_DEPTH, sizeof(ml_coord_cmd_t));
     ml->peer_update_queue = xQueueCreate(ML_PEER_UPDATE_QUEUE_DEPTH, sizeof(ml_peer_update_t *));
 
+    /* local patch: DERP reader/writer teardown lock (ml_derp.c, T1). */
+    ml->derp.rx_lock = xSemaphoreCreateMutex();
+
     if (!ml->derp_tx_queue || !ml->disco_rx_queue || !ml->wg_rx_queue ||
-        !ml->stun_rx_queue || !ml->coord_cmd_queue || !ml->peer_update_queue) {
+        !ml->stun_rx_queue || !ml->coord_cmd_queue || !ml->peer_update_queue ||
+        !ml->derp.rx_lock) {
         ESP_LOGE(TAG, "Failed to create queues");
         microlink_destroy(ml);
         return NULL;
@@ -685,6 +734,7 @@ void microlink_destroy(microlink_t *ml) {
     if (ml->stun_rx_queue) vQueueDelete(ml->stun_rx_queue);
     if (ml->coord_cmd_queue) vQueueDelete(ml->coord_cmd_queue);
     if (ml->peer_update_queue) vQueueDelete(ml->peer_update_queue);
+    if (ml->derp.rx_lock) vSemaphoreDelete(ml->derp.rx_lock);
 
     /* Delete event group */
     if (ml->events) vEventGroupDelete(ml->events);
@@ -722,6 +772,10 @@ microlink_state_t microlink_get_state(const microlink_t *ml) {
 
 bool microlink_is_connected(const microlink_t *ml) {
     return ml && ml->state == ML_STATE_CONNECTED;
+}
+
+bool microlink_needs_new_key(const microlink_t *ml) {
+    return ml && (ml->node_key_rejected || ml->key_expired);
 }
 
 uint32_t microlink_get_vpn_ip(const microlink_t *ml) {

@@ -16,8 +16,9 @@
 #include "ups_vartab.h"
 
 /* NUT's subdriver for a USB ID: exact VID:PID first, then the vendor; -1 for
- * none (the common rows). */
-int  ups_vars_sub_for(uint16_t vid, uint16_t pid);
+ * none (the common rows). `vendor` and `product` are the device's USB
+ * strings (NULL if unknown): some of NUT's claims depend on them. */
+int  ups_vars_sub_for(uint16_t vid, uint16_t pid, const char *vendor, const char *product);
 
 /* Is field `f` of `map` the one row `r` names: same usage, same full path? */
 bool ups_vars_row_matches(const hid_report_map_t *map, const hid_field_t *f,

@@ -31,10 +31,28 @@ uint32_t tlsc_build_epoch(const char *date, const char *time);
 /* UTC seconds as X.509's "YYYYMMDDhhmmss". out needs 15 bytes. */
 void tlsc_x509_time(uint32_t epoch, char out[15]);
 
-/* The time a new certificate counts from: the clock if it is set, otherwise
- * the firmware's build time, which is at least never in the future; never
- * before TLSC_EPOCH_FLOOR. */
+/* A clock more than this far past the firmware's build is not believed: the
+ * time comes from an unauthenticated NTP pool, and a spoofed far-future reply
+ * would otherwise issue a certificate that is not valid until then. */
+#define TLSC_CLOCK_MAX_AHEAD  (20u * 365u * 86400u)
+
+/* The time a new certificate counts from: the clock if it is set and
+ * plausible, otherwise the firmware's build time, which is at least never in
+ * the future; never before TLSC_EPOCH_FLOOR. */
 uint32_t tlsc_ref_time(uint32_t clock_epoch, uint32_t build_epoch);
+
+/* A certificate re-issued only because the board's address or name changed
+ * (not because it is near its end) waits at least this long since the last
+ * one: a DHCP server that keeps changing the address must not be able to make
+ * the board re-issue, write flash and restart HTTPS every ten minutes. */
+#define TLSC_REISSUE_MIN_US  ((int64_t)3600 * 1000000)
+
+/* Is the certificate within TLSC_RENEW_DAYS of its end at `now` (UTC)? */
+bool tlsc_expiring(uint32_t not_after, uint32_t now);
+
+/* May a certificate be issued now? last_issue_us is when the last one was
+ * (0 = none yet this boot). Expiry is never made to wait. */
+bool tlsc_may_reissue(int64_t last_issue_us, int64_t now_us, bool expiring);
 
 /* Whether the server certificate in hand should be replaced. `names` is what
  * it was issued for ("host|ip"), `want` what the board is now; not_after is

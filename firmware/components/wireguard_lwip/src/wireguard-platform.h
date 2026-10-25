@@ -81,5 +81,9 @@ void wireguard_set_tai64n_base_seconds(uint64_t base_seconds);
 // Is the system under load - i.e. should we generate cookie reply message in response to initiation messages
 bool wireguard_is_under_load();
 
+// Record that a handshake initiation with a valid mac1 arrived (lwIP thread
+// only). Feeds wireguard_is_under_load().
+void wireguard_platform_note_initiation(void);
+
 
 #endif /* _WIREGUARD_PLATFORM_H_ */

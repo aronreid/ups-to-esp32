@@ -130,7 +130,7 @@ static const char *status_text(board_status_t st, bool *alarm)
 
 void display_line(int row, const char *text)
 {
-    if (!s_ready) return;
+    if (!s_ready || row < 0 || row >= OLED_PAGES) return;   /* fb_text's bound, before the memset */
     memset(&s_fb[row * OLED_W], 0, OLED_W);
     fb_text(row, 0, text);
     oled_flush();

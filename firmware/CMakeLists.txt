@@ -9,7 +9,7 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # own piece of work: change this check with it, not before.
 if(NOT IDF_VERSION_MAJOR EQUAL 5 OR IDF_VERSION_MINOR LESS 5)
     message(FATAL_ERROR "This firmware is built with ESP-IDF 5.5.x; this is "
-                        "${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}.${IDF_VERSION_PATCH}. See docs/TOOLCHAIN.md.")
+                        "${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}.${IDF_VERSION_PATCH}. See firmware/README.md.")
 endif()
 
 # The project name is stamped into the image's app descriptor, and the OTA

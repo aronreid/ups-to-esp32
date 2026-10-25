@@ -10,6 +10,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -47,6 +48,13 @@ static size_t s_key_len;
 static char *s_ca_pem;
 static char s_ca_sha[96];
 static leaf_t *_Atomic s_leaf;
+/* The leaf before the current one. The HTTPS server reads the certificate
+ * bytes at every handshake and is restarted onto a new one only after
+ * tlscert_refresh() returns, so a replaced leaf cannot be freed at once; it is
+ * freed when the NEXT one replaces it, which TLSC_REISSUE_MIN_US keeps an hour
+ * or more away. Two live at most, instead of one more per address change. */
+static leaf_t *s_prev;
+static int64_t s_last_issue_us;         /* 0 until this boot has issued one */
 static SemaphoreHandle_t s_lock;        /* one issuer at a time */
 
 static int rng(void *ctx, unsigned char *buf, size_t len)
@@ -304,16 +312,30 @@ static uint32_t now_ref(void)
 {
     const esp_app_desc_t *app = esp_app_get_description();
     time_t t = time(NULL);
-    return tlsc_ref_time(t > (time_t)TLSC_EPOCH_FLOOR ? (uint32_t)t : 0,
-                         tlsc_build_epoch(app->date, app->time));
+    uint32_t build = tlsc_build_epoch(app->date, app->time);
+    uint32_t clk = t > (time_t)TLSC_EPOCH_FLOOR ? (uint32_t)t : 0;
+    static bool said;
+    if (!said && clk && build && clk > build && clk - build > TLSC_CLOCK_MAX_AHEAD) {
+        said = true;
+        ESP_LOGW(TAG, "the clock says %lu, decades after this firmware was built; "
+                      "not using it for certificates", (unsigned long)clk);
+    }
+    return tlsc_ref_time(clk, build);
 }
 
 bool tlscert_stale(void)
 {
     leaf_t *l = atomic_load(&s_leaf);
     if (!s_ca_pem) return false;                /* not loaded: nothing to renew yet */
-    return tlsc_need_leaf(l ? l->names : NULL, l ? l->not_after : 0,
-                          netmgr_hostname(), netmgr_ip(), now_ref());
+    uint32_t now = now_ref();
+    if (!tlsc_need_leaf(l ? l->names : NULL, l ? l->not_after : 0,
+                        netmgr_hostname(), netmgr_ip(), now)) {
+        return false;
+    }
+    /* Wanted. A change of address or name waits out the hour; the first
+     * certificate and one near its end do not. */
+    return !l || tlsc_may_reissue(s_last_issue_us, esp_timer_get_time(),
+                                  tlsc_expiring(l->not_after, now));
 }
 
 bool tlscert_refresh(void)
@@ -349,8 +371,13 @@ bool tlscert_refresh(void)
                 nvs_close(h);
                 if (err != ESP_OK) ESP_LOGW(TAG, "could not save the certificate: %s", esp_err_to_name(err));
             }
-            /* The old one is left allocated on purpose: see tlscert_get(). */
+            /* The old one stays allocated until the next replacement (s_prev):
+             * the HTTPS server is still using it until the caller restarts it. */
+            leaf_t *old = atomic_load(&s_leaf);
             atomic_store(&s_leaf, l);
+            if (s_prev) { free(s_prev->crt); free(s_prev); }
+            s_prev = old;
+            s_last_issue_us = esp_timer_get_time();
             issued = true;
             ESP_LOGI(TAG, "server certificate for %s.local, %s, valid to %s", host, ip, sna);
         } else {
@@ -368,6 +395,14 @@ esp_err_t tlscert_load(void)
     if (s_ca_pem) return ESP_OK;
     if (!s_lock) s_lock = xSemaphoreCreateMutex();
     if (!s_lock) return ESP_ERR_NO_MEM;
+    /* A load that failed part-way is retried (webui's tls_check): drop what it
+     * left, so each try starts clean and does not leak. */
+    mbedtls_pk_free(&s_ca_key);
+    mbedtls_pk_free(&s_key);
+    free(s_ca_name);
+    s_ca_name = NULL;
+    free(s_key_der);
+    s_key_der = NULL;
     mbedtls_pk_init(&s_ca_key);
     mbedtls_pk_init(&s_key);
 

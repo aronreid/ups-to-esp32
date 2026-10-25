@@ -41,6 +41,7 @@ static const char *TAG = "fleet";
 #define NVS_NS        "upsa"
 #define NVS_KEY_ON    "fl_on"
 #define NVS_KEY_STATS "fl_stats"
+#define NVS_KEY_BENCH "fl_bench"
 
 /* The check-in's intervals and backoff are in fleet_sched.h. */
 /* The first one waits until the board has settled: after Wi-Fi, the UPS
@@ -134,10 +135,11 @@ static bool test_tier(void)
     return o.channel != OTA_CH_PRODUCTION;
 }
 
-/* Device diagnostics, for test boards only: what a developer needs to know
- * about the board itself when chasing a problem it reported. Includes its LAN
- * address and hostname, so the fleet site can link to its page -- which is
- * why production boards never send this. */
+/* Device diagnostics, for test boards whose owner ticked stats: what a
+ * developer needs to know about the board itself when chasing a problem it
+ * reported. Includes its LAN address and hostname, so the fleet site can link
+ * to its page -- which is why production boards never send this, and why the
+ * fleet server naming a board a test board is not enough to send it. */
 static cJSON *diag_object(void);
 cJSON *fleet_diag(void) { return diag_object(); }
 
@@ -293,15 +295,18 @@ static int send_heartbeat(bool with_stats, bool with_diag)
             got += r;
         }
         reply[got] = '\0';
-        if (status == 200) {
-            cJSON *j = cJSON_Parse(reply);
-            const cJSON *ch = j ? cJSON_GetObjectItemCaseSensitive(j, "channel") : NULL;
+        cJSON *j = status == 200 ? cJSON_Parse(reply) : NULL;
+        const cJSON *ch = j ? cJSON_GetObjectItemCaseSensitive(j, "channel") : NULL;
+        /* A proxy or CDN can answer 200 with a page, nothing, or a body cut
+         * short. That is not a check-in: acting on it would demote a dev board
+         * to production and refresh the "channel heard" time. */
+        if (status == 200 && cJSON_IsString(ch)) {
             const cJSON *iv = j ? cJSON_GetObjectItemCaseSensitive(j, "interval_s") : NULL;
             const cJSON *tg = j ? cJSON_GetObjectItemCaseSensitive(j, "target") : NULL;
             const cJSON *ai = j ? cJSON_GetObjectItemCaseSensitive(j, "auto_install") : NULL;
             const cJSON *wd = j ? cJSON_GetObjectItemCaseSensitive(j, "want_descriptor") : NULL;
             s_want_desc = with_stats && cJSON_IsTrue(wd);
-            const char *name = cJSON_IsString(ch) ? ch->valuestring : "production";
+            const char *name = ch->valuestring;
             ota_channel_t och = strcmp(name, "dev") == 0   ? OTA_CH_DEV
                               : strcmp(name, "debug") == 0 ? OTA_CH_DEBUG : OTA_CH_PRODUCTION;
             /* Zero or less from the server would read as a failed check-in
@@ -324,9 +329,11 @@ static int send_heartbeat(bool with_stats, bool with_diag)
                      ota_channel_name(och));
         } else {
             char why[48];
-            snprintf(why, sizeof(why), "server answered %d", status);
+            if (status == 200) snprintf(why, sizeof(why), "reply was not a channel answer");
+            else               snprintf(why, sizeof(why), "server answered %d", status);
             set_error(why);
             ESP_LOGW(TAG, "heartbeat refused: %d %.120s", status, reply);
+            cJSON_Delete(j);
         }
     } else {
         set_error("could not reach the server");
@@ -516,7 +523,7 @@ static void fleet_task(void *arg)
         {
             ups_data_t d;
             ups_hid_get(&d);
-            mb_owed = fleet_mb_owed(st.enabled && (st.stats || st.stats_auto),
+            mb_owed = fleet_mb_owed(st.enabled && (st.stats || (st.stats_auto && st.bench)),
                                     ups_hid_modbus_state(), d.desc_hash,
                                     s_mb_auto_tried, s_mb_forwarded, &due);
         }
@@ -531,8 +538,11 @@ static void fleet_task(void *arg)
         /* The update check or a download has the TLS gate: come back later
          * rather than queue behind it. */
         if (!ota_tls_take(0)) { due = 120; continue; }
-        /* Test boards send stats and diagnostics whatever the box says. */
-        bool auto_ = st.stats_auto && st.enabled;
+        /* A project test board sends diagnostics and stats by itself, but only
+         * if it was marked a bench board locally (serial console) AND the
+         * server names it a test board. The server's say-so alone
+         * (st.stats_auto, the tier it last named) never turns anything on. */
+        bool auto_ = st.stats_auto && st.enabled && st.bench;
         int got = send_heartbeat((st.stats || auto_) && st.enabled, auto_);
         if (got > 0 && s_user_desc) {
             /* The owner asked: send it whatever the stats box says. */
@@ -603,6 +613,7 @@ esp_err_t fleet_start(void)
         uint8_t v;
         if (nvs_get_u8(h, NVS_KEY_ON, &v) == ESP_OK)    s_st.enabled = v != 0;
         if (nvs_get_u8(h, NVS_KEY_STATS, &v) == ESP_OK) s_st.stats = v != 0;
+        if (nvs_get_u8(h, NVS_KEY_BENCH, &v) == ESP_OK) s_st.bench = v != 0;
         nvs_close(h);
     }
 
@@ -620,6 +631,23 @@ void fleet_get(fleet_status_t *out)
     *out = s_st;
     xSemaphoreGive(s_lock);
     out->stats_auto = test_tier();
+}
+
+esp_err_t fleet_set_bench(bool on)
+{
+    if (!s_lock) return ESP_ERR_INVALID_STATE;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    nvs_set_u8(h, NVS_KEY_BENCH, on ? 1 : 0);
+    err = nvs_commit(h);
+    nvs_close(h);
+    if (err != ESP_OK) return err;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_st.bench = on;
+    xSemaphoreGive(s_lock);
+    fleet_checkin_soon();
+    return ESP_OK;
 }
 
 void fleet_checkin_soon(void)

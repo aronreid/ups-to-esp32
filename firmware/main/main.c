@@ -33,6 +33,7 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_attr.h"
+#include "esp_system.h"
 #include "esp_ota_ops.h"
 #include "driver/uart.h"
 
@@ -58,6 +59,13 @@ static void status_supervisor(void)
     for (;;) {
         if (!confirmed) {
             confirmed = ota_confirm();
+        }
+        /* The USB task stuck in ESP-IDF's USB host driver (the unfixed
+         * usb_host_endpoint_halt() hang): readings would stay stale for good
+         * and nothing else notices on Rev A. A restart is the only way out. */
+        if (ups_hid_task_hung()) {
+            ESP_LOGE(TAG, "the USB task has not run for a minute: hung, restarting");
+            esp_restart();
         }
         ups_data_t d;
         ups_hid_get(&d);
@@ -157,8 +165,15 @@ static void serial_cmd_feed(serial_cmd_t *s, uint8_t c)
             esp_err_t err = auth_set_credentials(NULL, NULL);
             ESP_LOGW(TAG, "serial: login %s", err == ESP_OK ? "cleared; set a new one on the web page"
                                                              : esp_err_to_name(err));
+        } else if (strcmp(s->line, "bench-on") == 0 || strcmp(s->line, "bench-off") == 0) {
+            /* Marks this board a project test board for the fleet check-in:
+             * with the server naming it one too, it sends stats and device
+             * details by itself. Needs the cable, like clear-login. */
+            bool on = strcmp(s->line, "bench-on") == 0;
+            esp_err_t err = fleet_set_bench(on);
+            ESP_LOGW(TAG, "serial: bench board %s", err == ESP_OK ? (on ? "on" : "off") : esp_err_to_name(err));
         } else if (s->n) {
-            ESP_LOGI(TAG, "serial: unknown command (try clear-login)");
+            ESP_LOGI(TAG, "serial: unknown command (try clear-login, bench-on, bench-off)");
         }
     }
     s->n = 0;

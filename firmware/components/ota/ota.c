@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ota.h"
 #include "ota_notes.h"
+#include "ota_version.h"
 #include "board.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -58,6 +59,7 @@ static ota_status_t     s_st;
 static SemaphoreHandle_t s_lock;
 static QueueHandle_t     s_q;
 static char              s_url[256];
+static bool              s_install_automatic;   /* do_install() was started by maybe_auto_install */
 static volatile uint32_t s_requests;     /* HTTP requests completed this boot */
 static SemaphoreHandle_t s_tls;          /* see ota_tls_take() */
 static volatile bool     s_reboot_due;   /* an automatic install finished */
@@ -70,7 +72,7 @@ static volatile int64_t  s_channel_heard_us = -1;
 #define CHANNEL_FRESH_US    (48LL * 60 * 60 * 1000000)
 static void do_install(void);
 
-typedef enum { REQ_CHECK, REQ_INSTALL } req_t;
+typedef enum { REQ_CHECK, REQ_CHECK_AUTO, REQ_INSTALL } req_t;
 
 #define NVS_NS         "upsa"
 #define NVS_KEY_AUTO   "ota_auto"
@@ -86,10 +88,14 @@ typedef enum { REQ_CHECK, REQ_INSTALL } req_t;
  * enough that a security fix is noticed within a day. The first check waits a
  * minute after boot so it never competes with Wi-Fi association or the UPS
  * enumerating. */
-#define CHECK_INTERVAL_MS   (12 * 60 * 60 * 1000)
+#define CHECK_INTERVAL_S    (12 * 60 * 60)
 /* Dev and debug boards are kept current: a new build reaches them the same day. */
-#define AUTO_INTERVAL_MS    (3 * 60 * 60 * 1000)
-#define FIRST_CHECK_MS      (60 * 1000)
+#define AUTO_INTERVAL_S     (3 * 60 * 60)
+#define FIRST_CHECK_S       60
+/* Seconds to ticks. Not pdMS_TO_TICKS(12 h in ms): that multiplies by the tick
+ * rate in 32 bits first, and 43,200,000 ms x 100 wraps to a 250 second wait.
+ * tools/test/test_ota_intervals.py keeps it that way. */
+#define S_TO_TICKS(s)       ((TickType_t)(s) * pdMS_TO_TICKS(1000))
 
 /* What a freshly installed image must survive before the rollback is given up.
  * Long enough to cross the failures seen in practice -- a crash on the first
@@ -111,8 +117,10 @@ static void set_state(ota_state_t st, const char *err)
 /* Scan text for "key" : "value" and return just past the value, or NULL if
  * it is not all there yet. GitHub pretty-prints ("key": "value"), so any
  * whitespace around the colon is allowed. */
-static const char *json_str(const char *p, const char *key, char *out, size_t cap)
+static const char *json_str(const char *p, const char *key, char *out, size_t cap,
+                            bool *not_string)
 {
+    if (not_string) *not_string = false;
     char pat[24];
     snprintf(pat, sizeof(pat), "\"%s\"", key);
     const char *s = strstr(p, pat);
@@ -122,7 +130,12 @@ static const char *json_str(const char *p, const char *key, char *out, size_t ca
     if (*s != ':') return NULL;
     s++;
     while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
-    if (*s != '"') return NULL;
+    if (*s != '"') {
+        /* A value that is there but not a string (null on a draft) is not the
+         * same as a value that has not arrived yet. */
+        if (not_string && *s) *not_string = true;
+        return NULL;
+    }
     s++;
     const char *e = strchr(s, '"');
     if (!e) return NULL;
@@ -176,11 +189,19 @@ static esp_err_t newest_tag(char *best, size_t cap)
             const char *t = strstr(p, "\"tag_name\"");
             const char *a = strstr(p, "\"published_at\"");
             if (t && (!a || t < a)) {
-                if (!(q = json_str(p, "tag_name", v, sizeof(v)))) break;   /* cut off */
+                if (!(q = json_str(p, "tag_name", v, sizeof(v), NULL))) break;   /* cut off */
                 strlcpy(cur_tag, v, sizeof(cur_tag));
                 p = q;
             } else if (a) {
-                if (!(q = json_str(p, "published_at", v, sizeof(v)))) break;
+                bool nonstr;
+                if (!(q = json_str(p, "published_at", v, sizeof(v), &nonstr))) {
+                    if (!nonstr) break;                    /* cut off */
+                    /* "published_at": null -- this release has no date, so it
+                     * cannot win; step over it and keep reading. */
+                    cur_tag[0] = '\0';
+                    p = a + strlen("\"published_at\"");
+                    continue;
+                }
                 /* ISO 8601 in UTC compares as text. */
                 if (cur_tag[0] && strcmp(v, best_at) > 0) {
                     strlcpy(best_at, v, sizeof(best_at));
@@ -224,6 +245,7 @@ static esp_err_t fetch_latest(char *tag, size_t tag_cap, char *url, size_t url_c
         char newest[48];
         esp_err_t e = newest_tag(newest, sizeof(newest));
         if (e != ESP_OK) return e;
+        if (!ota_tag_ok(newest)) { ESP_LOGW(TAG, "release tag refused"); return ESP_ERR_INVALID_RESPONSE; }
         snprintf(api, sizeof(api), GH_TAG "%s", newest);
     } else {
         strlcpy(api, GH_API, sizeof(api));
@@ -286,6 +308,13 @@ static esp_err_t fetch_latest(char *tag, size_t tag_cap, char *url, size_t url_c
     const cJSON *jtag = cJSON_GetObjectItemCaseSensitive(rel, "tag_name");
     if (cJSON_IsString(jtag)) {
         strlcpy(tag, jtag->valuestring, tag_cap);
+        /* The tag reaches the page and the URL below: a name release.yml
+         * could not have made is refused, not shown. */
+        if (!ota_tag_ok(tag)) {
+            ESP_LOGW(TAG, "release tag refused");
+            cJSON_Delete(root);
+            return ESP_ERR_INVALID_RESPONSE;
+        }
 
         const cJSON *jbody = cJSON_GetObjectItemCaseSensitive(rel, "body");
         const cJSON *jhtml = cJSON_GetObjectItemCaseSensitive(rel, "html_url");
@@ -309,6 +338,10 @@ static esp_err_t fetch_latest(char *tag, size_t tag_cap, char *url, size_t url_c
             const cJSON *dl   = cJSON_GetObjectItemCaseSensitive(a, "browser_download_url");
             if (cJSON_IsString(name) && cJSON_IsString(dl) &&
                 strcmp(name->valuestring, want) == 0) {
+                if (!ota_url_ok(dl->valuestring)) {
+                    ESP_LOGW(TAG, "download address refused (not https from GitHub)");
+                    break;
+                }
                 strlcpy(url, dl->valuestring, url_cap);
                 err = ESP_OK;
                 break;
@@ -337,12 +370,26 @@ static bool is_release_version(const char *v)
  * offered on the page rather than retried forever. */
 static void maybe_auto_install(const char *tag)
 {
-    bool go;
+    bool go, named;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     go = s_st.auto_install && s_st.channel != OTA_CH_PRODUCTION &&
          !s_st.dev_build && !s_st.pending_verify;
+    named = s_st.target[0] != '\0';
     xSemaphoreGive(s_lock);
     if (!go) return;
+    /* A release the fleet server names installs by itself only if it is
+     * provably newer than what is running, so a bad directive cannot walk
+     * boards backwards. The dev channel's newest-by-date pick is not named,
+     * and a person pressing Install is never checked here. */
+    if (named && !ota_tag_newer(tag, s_st.running)) {
+        ESP_LOGW(TAG, "%s offered, not installed automatically: not provably newer than %s",
+                 tag, s_st.running);
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        strlcpy(s_st.error, "Not installed automatically: not newer than this version",
+                sizeof(s_st.error));
+        xSemaphoreGive(s_lock);
+        return;
+    }
     if (s_channel_heard_us < 0 ||
         esp_timer_get_time() - s_channel_heard_us > CHANNEL_FRESH_US) {
         ESP_LOGW(TAG, "%s offered, not installed: the fleet server has not confirmed "
@@ -370,8 +417,12 @@ static void maybe_auto_install(const char *tag)
 
     ESP_LOGW(TAG, "installing %s automatically (%s channel, attempt %u)",
              tag, ota_channel_name(s_st.channel), tries + 1);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_install_automatic = true;
+    xSemaphoreGive(s_lock);
     do_install();
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_install_automatic = false;
     s_reboot_due = s_st.state == OTA_INSTALLED;
     xSemaphoreGive(s_lock);
 }
@@ -382,6 +433,10 @@ static void do_check(bool asked)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     before = s_st.state;
     xSemaphoreGive(s_lock);
+
+    /* The other slot is already written and the boot partition switched: a
+     * check must not replace "restart to finish" with a newer verdict. */
+    if (before == OTA_INSTALLED) return;
 
     if (asked) {
         /* An explicit check means "look again", including at a release this
@@ -442,6 +497,16 @@ static void do_install_gated(void)
 
     if (!url[0]) { set_state(OTA_FAILED, "check for an update first"); return; }
 
+    /* esp_https_ota_begin refuses while the running image is on trial, and
+     * says nothing useful about why. */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool on_trial = s_st.pending_verify;
+    xSemaphoreGive(s_lock);
+    if (on_trial) {
+        set_state(OTA_FAILED, "the new firmware is still on trial; try again in a few minutes");
+        return;
+    }
+
     set_state(OTA_DOWNLOADING, NULL);
     ESP_LOGI(TAG, "installing %s", url);
 
@@ -486,11 +551,11 @@ static void do_install_gated(void)
     }
     if (strncmp(incoming.project_name, BOARD_IMAGE_NAME,
                 sizeof(incoming.project_name)) != 0) {
-        ESP_LOGE(TAG, "REFUSED: image is \"%s\", this board runs \"%s\"",
+        ESP_LOGE(TAG, "REFUSED: image is \"%.32s\", this board runs \"%s\"",
                  incoming.project_name, BOARD_IMAGE_NAME);
         esp_https_ota_abort(h);
         char why[96];
-        snprintf(why, sizeof(why), "built as \"%s\", this board runs \"%s\"",
+        snprintf(why, sizeof(why), "built as \"%.32s\", this board runs \"%s\"",
                  incoming.project_name, BOARD_IMAGE_NAME);
         /* Remember the tag, so the periodic check stops putting an Install
          * button in front of someone for an image that cannot be installed.
@@ -503,7 +568,38 @@ static void do_install_gated(void)
         set_state(OTA_INCOMPATIBLE, why);
         return;
     }
-    ESP_LOGI(TAG, "image identity ok: %s %s",
+    /* The name is right; is it the release it was published as? A signed
+     * older build uploaded under a newer tag passes every other check. */
+    char tag[48];
+    bool automatic;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    strlcpy(tag, s_st.latest, sizeof(tag));
+    automatic = s_install_automatic;
+    xSemaphoreGive(s_lock);
+    bool wrong_tag = !ota_image_matches_tag(incoming.version, tag);
+    /* An automatic install must also be a step forward from what is running;
+     * a person pressing Install can still go back, to a release that is
+     * honestly what it says. */
+    bool not_newer = automatic && !ota_tag_newer(incoming.version, s_st.running);
+    if (wrong_tag || not_newer) {
+        ESP_LOGE(TAG, "REFUSED: image says %.32s, published as %s%s",
+                 incoming.version, tag, not_newer && !wrong_tag ? " (not newer)" : "");
+        esp_https_ota_abort(h);
+        char why[96];
+        if (wrong_tag) {
+            snprintf(why, sizeof(why), "built as %.31s, published as %.31s", incoming.version, tag);
+            /* Remembered, as with a wrong project name, so it is not offered again. */
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            strlcpy(s_st.refused, tag, sizeof(s_st.refused));
+            xSemaphoreGive(s_lock);
+            set_state(OTA_INCOMPATIBLE, why);
+        } else {
+            snprintf(why, sizeof(why), "not installed automatically: %.31s is not newer", incoming.version);
+            set_state(OTA_FAILED, why);
+        }
+        return;
+    }
+    ESP_LOGI(TAG, "image identity ok: %.32s %.32s",
              incoming.project_name, incoming.version);
 
     int total = esp_https_ota_get_image_size(h);
@@ -523,10 +619,23 @@ static void do_install_gated(void)
     err = esp_https_ota_finish(h);
     if (err != ESP_OK) {
         /* A signature or magic-byte failure lands here, which is the case this
-         * exists to catch: refuse it rather than boot it. */
+         * exists to catch: refuse it rather than boot it. In a signed build
+         * (sdkconfig.defaults.signed) esp_ota_end() also checks the image's
+         * signature against the key this running app was signed with, and a
+         * missing, wrong or broken signature is ESP_ERR_OTA_VALIDATE_FAILED
+         * too. The boot slot is not changed; this board keeps running. */
+#if CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT
+        if (err == ESP_ERR_OTA_VALIDATE_FAILED) {
+            ESP_LOGE(TAG, "REFUSED: the image is not signed with this board's update key, or is damaged");
+        }
+        set_state(OTA_FAILED, err == ESP_ERR_OTA_VALIDATE_FAILED
+                  ? "refused: not signed with the project's key, or damaged; nothing was installed"
+                  : "could not finish the install");
+#else
         set_state(OTA_FAILED, err == ESP_ERR_OTA_VALIDATE_FAILED
                   ? "the image failed validation and was not installed"
                   : "could not finish the install");
+#endif
         return;
     }
 
@@ -570,13 +679,14 @@ void ota_tls_give(void)
 
 static void ota_task(void *arg)
 {
-    TickType_t wait = pdMS_TO_TICKS(FIRST_CHECK_MS);
+    TickType_t wait = S_TO_TICKS(FIRST_CHECK_S);
 
     for (;;) {
         req_t req;
         if (xQueueReceive(s_q, &req, wait) == pdTRUE) {
-            if (req == REQ_CHECK) do_check(true);     /* a person asked */
-            else                  do_install();
+            if (req == REQ_CHECK)           do_check(true);    /* a person asked */
+            else if (req == REQ_CHECK_AUTO) do_check(false);   /* the fleet moved us */
+            else                            do_install();
         } else {
             /* The timer fired. Only look if permitted and actually online. */
             bool may;
@@ -588,7 +698,7 @@ static void ota_task(void *arg)
             xSemaphoreGive(s_lock);
             if (may && netmgr_state() == NETMGR_STA_CONNECTED) do_check(false);
         }
-        wait = pdMS_TO_TICKS(s_st.auto_install ? AUTO_INTERVAL_MS : CHECK_INTERVAL_MS);
+        wait = S_TO_TICKS(s_st.auto_install ? AUTO_INTERVAL_S : CHECK_INTERVAL_S);
         /* An automatic install runs the new image at once: nobody is there to
          * press Restart. It goes on trial and rolls back by itself if bad. */
         if (s_reboot_due) {
@@ -692,16 +802,7 @@ const char *ota_channel_name(ota_channel_t ch)
     return ch == OTA_CH_DEV ? "dev" : ch == OTA_CH_DEBUG ? "debug" : "production";
 }
 
-/* A tag as release.yml makes them: v, a digit, then letters, digits, dots and
- * dashes. Anything else from the server is ignored rather than put in a URL. */
-static bool tag_ok(const char *t)
-{
-    if (!t || t[0] != 'v' || !isdigit((unsigned char)t[1]) || strlen(t) > 31) return false;
-    for (const char *p = t; *p; p++) {
-        if (!isalnum((unsigned char)*p) && *p != '.' && *p != '-') return false;
-    }
-    return true;
-}
+#define tag_ok ota_tag_ok
 
 esp_err_t ota_set_channel(ota_channel_t ch, const char *target, bool auto_install)
 {
@@ -737,7 +838,7 @@ esp_err_t ota_set_channel(ota_channel_t ch, const char *target, bool auto_instal
     ESP_LOGI(TAG, "update channel %s%s%s, %s", ota_channel_name(ch),
              tgt[0] ? " -> " : "", tgt, auto_install ? "installs automatically" : "offers only");
     /* Look again now rather than in up to twelve hours. */
-    return enqueue(REQ_CHECK);
+    return enqueue(REQ_CHECK_AUTO);
 }
 
 void ota_note_proven(void)

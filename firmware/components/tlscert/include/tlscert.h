@@ -43,10 +43,12 @@ bool tlscert_stale(void);
 bool tlscert_refresh(void);
 
 /* The server certificate and its key, DER, for esp-tls. false before
- * tlscert_load() has succeeded. Buffers stay valid for the life of the
- * program: a renewal makes new ones and leaves these in place, so a TLS
- * session that is being set up while it happens is not left reading freed
- * memory. (A renewal is rare: an address change, or every two years.) */
+ * tlscert_load() has succeeded. Buffers stay valid until the
+ * certificate's replacement: a renewal makes new ones and leaves these in
+ * place until the renewal after it, an hour or more later, so a TLS session
+ * that is being set up while it happens is not left reading freed memory.
+ * (An address change re-issues at most once an hour; otherwise a renewal comes
+ * every two years.) */
 bool tlscert_get(const uint8_t **crt, size_t *crt_len,
                  const uint8_t **key, size_t *key_len);
 

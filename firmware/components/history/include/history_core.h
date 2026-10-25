@@ -78,6 +78,14 @@ hist_smp_t hist_encode(const hist_in_t *in);
 /* How many readings a mapped sector holds: the first unwritten slot. */
 uint32_t hist_count(const uint8_t *sector);
 
+/* When a sector's first reading was, on the chart's clock: UTC if the board
+ * has one (`clock`, `now_t` UTC now), else this boot's uptime + 1 (`now_t`
+ * uptime + 1). `up` is this boot's uptime now; `seq0` the newest sector's
+ * number when this boot began, so a sector numbered past it is this boot's.
+ * 0 is "cannot be placed". */
+uint32_t hist_sector_time(const hist_hdr_t *h, uint32_t seq0, bool clock,
+                          uint32_t now_t, uint32_t up);
+
 /* The sector with the highest sequence number in `nsec` mapped sectors, or
  * -1 if none has a valid header. */
 int32_t hist_newest(const uint8_t *base, uint32_t nsec, uint32_t *seq);

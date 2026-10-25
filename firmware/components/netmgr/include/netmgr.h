@@ -10,12 +10,13 @@
  *
  * Reconnection is not optional. Several existing ESP32 NUT servers never
  * recover from an AP reboot and need a physical reset; a device in a closet
- * behind a UPS must not have that failure mode.
+ * behind a UPS must not have that failure mode (project requirement).
  */
 #ifndef UPSA_NETMGR_H
 #define UPSA_NETMGR_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include "esp_err.h"
 
 typedef enum {
@@ -31,6 +32,11 @@ netmgr_state_t netmgr_state(void);
 /* In setup because the stored network would not have this board for half an
  * hour, not because it has none (netmgr.c, "Rescue"). */
 bool netmgr_rescue(void);
+
+/* True if local_addr (network byte order, a connection's getsockname()) is
+ * the setup/rescue SoftAP's own address. The AP is open, so NUT and /metrics
+ * refuse anything that arrives on it. False when the AP is not running. */
+bool netmgr_local_is_ap(uint32_t local_addr);
 
 /* Called by the web UI setup form. Two behaviours:
  *

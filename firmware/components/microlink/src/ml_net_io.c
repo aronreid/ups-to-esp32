@@ -153,7 +153,9 @@ void ml_net_io_task(void *arg) {
             int n = ml_recvfrom(ml->disco_sock4, udp_buf, sizeof(udp_buf), 0,
                              (struct sockaddr *)&src_addr, &addr_len);
             if (n > 0) {
-                uint8_t *pkt_data = malloc(n);
+                /* local patch (T9): PSRAM like the DERP queue payloads; a
+                 * sub-4 KB malloc() goes to internal RAM first. */
+                uint8_t *pkt_data = ml_psram_malloc(n);
                 if (pkt_data) {
                     memcpy(pkt_data, udp_buf, n);
                     uint32_t src_ip = ntohl(src_addr.sin_addr.s_addr);
@@ -170,7 +172,9 @@ void ml_net_io_task(void *arg) {
             int n = ml_recvfrom(ml->stun_sock, udp_buf, sizeof(udp_buf), 0,
                              (struct sockaddr *)&src_addr, &addr_len);
             if (n > 0) {
-                uint8_t *pkt_data = malloc(n);
+                /* local patch (T9): PSRAM like the DERP queue payloads; a
+                 * sub-4 KB malloc() goes to internal RAM first. */
+                uint8_t *pkt_data = ml_psram_malloc(n);
                 if (pkt_data) {
                     memcpy(pkt_data, udp_buf, n);
                     ml_rx_packet_t pkt = {
@@ -194,7 +198,9 @@ void ml_net_io_task(void *arg) {
             int n = ml_recvfrom(ml->stun_sock6, udp_buf, sizeof(udp_buf), 0,
                              (struct sockaddr *)&src_addr6, &addr_len);
             if (n > 0) {
-                uint8_t *pkt_data = malloc(n);
+                /* local patch (T9): PSRAM like the DERP queue payloads; a
+                 * sub-4 KB malloc() goes to internal RAM first. */
+                uint8_t *pkt_data = ml_psram_malloc(n);
                 if (pkt_data) {
                     memcpy(pkt_data, udp_buf, n);
                     ml_rx_packet_t pkt = {

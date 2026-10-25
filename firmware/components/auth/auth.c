@@ -7,6 +7,8 @@
 #include "mbedtls/sha256.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "lwip/sockets.h"
+#include "netmgr_ap.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -43,6 +45,25 @@ static void hash_pass(const uint8_t salt[AUTH_SALT_LEN], const char *pass,
         mbedtls_sha256_finish(&c, out);
     }
     mbedtls_sha256_free(&c);
+}
+
+/* Who is on the other end of a socket, as the lockout's key: the IPv4
+ * address, or the last 32 bits of an IPv6 one folded with the rest; 0 if the
+ * socket cannot say. */
+uint32_t auth_src_of_fd(int fd)
+{
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof(ss);
+    if (fd < 0 || getpeername(fd, (struct sockaddr *)&ss, &sl) != 0) return 0;
+    uint32_t v4 = netmgr_sockaddr_v4(&ss, sl);
+    if (v4) return v4;
+#if LWIP_IPV6
+    if (ss.ss_family == AF_INET6) {
+        const uint32_t *w = (const uint32_t *)&((struct sockaddr_in6 *)&ss)->sin6_addr;
+        return w[0] ^ w[1] ^ w[2] ^ w[3];
+    }
+#endif
+    return 0;
 }
 
 static int64_t now_us(void) { return esp_timer_get_time(); }
@@ -116,15 +137,24 @@ static auth_result_t from_core(authc_result_t r)
     return r == AUTHC_OK ? AUTH_OK : r == AUTHC_LOCKED ? AUTH_LOCKED : AUTH_BAD;
 }
 
-auth_result_t auth_check(const char *user, const char *pass)
+bool auth_username(char *out, size_t cap)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    authc_result_t r = authc_check(&s_a, user, pass, now_us(), hash_pass);
+    bool on = authc_enabled(&s_a);
+    if (on) strlcpy(out, s_a.user, cap);
+    xSemaphoreGive(s_lock);
+    return on;
+}
+
+auth_result_t auth_check(uint32_t src, const char *user, const char *pass)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    authc_result_t r = authc_check(&s_a, src, user, pass, now_us(), hash_pass);
     xSemaphoreGive(s_lock);
     return from_core(r);
 }
 
-auth_result_t auth_login(const char *user, const char *pass,
+auth_result_t auth_login(uint32_t src, const char *user, const char *pass,
                          char token[AUTH_TOKEN_LEN + 1])
 {
     uint8_t rnd[AUTH_TOKEN_LEN / 2];
@@ -134,7 +164,7 @@ auth_result_t auth_login(const char *user, const char *pass,
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
     int64_t t = now_us();
-    authc_result_t r = authc_check(&s_a, user, pass, t, hash_pass);
+    authc_result_t r = authc_check(&s_a, src, user, pass, t, hash_pass);
     if (r == AUTHC_OK) authc_issue(&s_a, token, t);
     xSemaphoreGive(s_lock);
     if (r != AUTHC_OK) token[0] = '\0';
@@ -156,10 +186,10 @@ void auth_logout(const char *token)
     xSemaphoreGive(s_lock);
 }
 
-authc_nut_t auth_nut_write(const char *user, const char *pass)
+authc_nut_t auth_nut_write(uint32_t src, const char *user, const char *pass)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    authc_nut_t r = authc_nut_write(&s_a, user, pass, now_us(), hash_pass);
+    authc_nut_t r = authc_nut_write(&s_a, src, user, pass, now_us(), hash_pass);
     xSemaphoreGive(s_lock);
     return r;
 }

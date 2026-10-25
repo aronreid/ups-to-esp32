@@ -38,6 +38,7 @@ typedef struct {
     tailnet_state_t state;
     bool enabled;
     bool key_set;         /* the key itself is never handed out */
+    bool registered;      /* registered; the auth key has been erased */
     char ip[16];          /* tailnet address, "" until connected */
     int peers;
 } tailnet_status_t;

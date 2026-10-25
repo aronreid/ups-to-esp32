@@ -103,7 +103,10 @@ extern "C" {
  * the Frankfurt->Nuremberg mesh hop — but it BROKE the tailscale-105 session
  * (no WG handshake completed, both runtime-config and code-level). Frankfurt(4)
  * works (the mesh relays fine, ~0.3 Mbit). Reverted. The real fix needs proper
- * netcheck + per-peer home-region relaying, not a single hard-coded region. */
+ * netcheck + per-peer home-region relaying, not a single hard-coded region.
+ * local patch (T4): kept as this firmware's default home DERP on purpose; it
+ * is the only region with a record of working here, and nothing in this tree
+ * measures a better one. See ../tailnet/README.md, "Home DERP region". */
 #define ML_DERP_REGION          4       /* Frankfurt (fra) - closer to EU + matches typical peer home DERP */
 #define ML_DERP_HOST            "derp4.tailscale.com"
 #define ML_DERP_PORT            443
@@ -458,8 +461,10 @@ typedef struct {
     mbedtls_ssl_config ssl_conf;
     mbedtls_entropy_context entropy;
     mbedtls_ctr_drbg_context ctr_drbg;
-    bool connected;
-    volatile bool rx_parked;        /* reader sets true when NOT touching the ssl context */
+    volatile bool connected;
+    /* local patch: the reader holds rx_lock for every touch of ssl/sockfd;
+     * the writer takes it before freeing them (was a 200 ms rx_parked wait). */
+    SemaphoreHandle_t rx_lock;
     uint64_t last_recv_ms;          /* For keepalive watchdog */
 } ml_derp_conn_t;
 
@@ -648,6 +653,7 @@ struct microlink_s {
     /* Key expiry (parsed from MapResponse self-node) */
     int64_t key_expiry_epoch;       /* Unix epoch seconds, 0 = no expiry */
     bool key_expired;               /* true if Node.Expired == true */
+    bool node_key_rejected;         /* RegisterResponse.NodeKeyExpired (local patch) */
 
     /* Resolved timing (set during init from config, 0 = default) */
     uint32_t t_disco_heartbeat_ms;
@@ -789,6 +795,8 @@ void ml_peer_nvs_deinit(void);
 esp_err_t ml_peer_nvs_save(const ml_peer_t *peer);
 int ml_peer_nvs_load_all(ml_peer_t *peers, int max_peers);
 esp_err_t ml_peer_nvs_remove(const uint8_t public_key[32]);
+/* local patch (T6): save/remove mark dirty; this writes NVS once. */
+esp_err_t ml_peer_nvs_flush(void);
 esp_err_t ml_peer_nvs_clear(void);
 
 #ifdef CONFIG_ML_ZERO_COPY_WG

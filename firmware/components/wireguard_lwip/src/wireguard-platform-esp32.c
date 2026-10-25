@@ -6,6 +6,9 @@
 #include "wireguard-platform.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "wg_load.h"
 #include "lwip/sys.h"
 #include <string.h>
 
@@ -77,11 +80,27 @@ void wireguard_random_bytes(void *bytes, size_t size) {
  * Load Management
  * ========================================================================== */
 
+static int64_t s_init_ts[WG_LOAD_RING];
+static int s_init_next;
+
+void wireguard_platform_note_initiation(void) {
+    s_init_ts[s_init_next] = esp_timer_get_time();
+    s_init_next = (s_init_next + 1) % WG_LOAD_RING;
+}
+
 bool wireguard_is_under_load() {
-    // For now, always return false (not under load)
-    // Could be enhanced to check:
-    // - Free heap memory
-    // - CPU usage
-    // - Number of active connections
-    return false;
+    // A burst of valid-mac1 initiations: ask for mac2 (a cookie round trip)
+    // before doing any public-key work. See wg_load.h.
+    //
+    // Low memory is only LOGGED for now: the right threshold has not been
+    // measured on a Rev B board with Tailscale, and a guess that sits above
+    // its normal free heap would put every handshake through the cookie round
+    // trip. Once measured, make the check below count as load.
+    static bool said_low;
+    if (!said_low && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < WG_LOAD_MIN_HEAP) {
+        said_low = true;
+        ESP_LOGW("wg", "internal heap below %d bytes with the WireGuard responder active",
+                 WG_LOAD_MIN_HEAP);
+    }
+    return wg_under_load_window(s_init_ts, WG_LOAD_RING, esp_timer_get_time());
 }

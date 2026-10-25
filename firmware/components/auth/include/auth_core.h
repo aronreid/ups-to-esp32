@@ -22,6 +22,11 @@
  * the web login and NUT's PASSWORD, so neither is a way round the other. */
 #define AUTH_MAX_FAILS       5
 #define AUTH_LOCKOUT_US      (60LL * 1000000)
+/* The count is kept per source address, so one noisy host cannot lock the
+ * owner or Home Assistant out. A small fixed table; a board-wide count with a
+ * higher threshold is the backstop for an attacker using many addresses. */
+#define AUTH_SRC_SLOTS       8
+#define AUTH_GLOBAL_MAX_FAILS 25
 
 typedef void (*authc_hash_fn)(const uint8_t salt[AUTH_SALT_LEN], const char *pass,
                               uint8_t out[AUTH_HASH_LEN]);
@@ -31,8 +36,9 @@ typedef struct {
     uint8_t salt[AUTH_SALT_LEN];
     uint8_t hash[AUTH_HASH_LEN];
     struct { char tok[AUTH_TOKEN_LEN + 1]; int64_t last_us; } tokens[AUTH_TOKENS];
-    int fails;
+    int fails;                      /* board-wide backstop, all sources */
     int64_t locked_until_us;
+    struct { uint32_t src; int fails; int64_t locked_until_us, last_us; } srcs[AUTH_SRC_SLOTS];
 } authc_t;
 
 typedef enum { AUTHC_OK, AUTHC_BAD, AUTHC_LOCKED } authc_result_t;
@@ -57,7 +63,9 @@ bool authc_shape_ok(const char *user, const char *pass);
 void authc_set(authc_t *a, const char *user, const uint8_t salt[AUTH_SALT_LEN],
                const uint8_t hash[AUTH_HASH_LEN]);
 
-authc_result_t authc_check(authc_t *a, const char *user, const char *pass,
+/* src identifies who is asking (an IPv4 address, or a fold of an IPv6 one; 0 if
+ * unknown, which shares one slot). Failures are counted per src. */
+authc_result_t authc_check(authc_t *a, uint32_t src, const char *user, const char *pass,
                            int64_t now_us, authc_hash_fn hash);
 
 /* Remember a token the caller generated; the oldest idle one makes room. */
@@ -66,9 +74,17 @@ bool authc_token_ok(authc_t *a, const char *tok, int64_t now_us);
 void authc_revoke(authc_t *a, const char *tok);
 
 /* user and pass are what the client sent with USERNAME and PASSWORD on this
- * connection, NULL if it sent none. */
-authc_nut_t authc_nut_write(authc_t *a, const char *user, const char *pass,
+ * connection, NULL if it sent none. A wrong pair counts against `src` only,
+ * not toward the board-wide lockout that stops the web login (authc_check). */
+authc_nut_t authc_nut_write(authc_t *a, uint32_t src, const char *user, const char *pass,
                             int64_t now_us, authc_hash_fn hash);
+
+/* Is the Host a request was sent to one of the board's own names? Strips an
+ * optional ":port" and one trailing dot, compares without regard to case.
+ * Under DNS rebinding a hostile page's Origin and Host are both its own name,
+ * so Origin == Host (authc_origin_ok) cannot tell it from the board's page;
+ * this can. */
+bool authc_host_ok(const char *host, const char *const *allowed, int n);
 
 /* A browser sends Origin on a cross-site POST; a script like curl sends none.
  * Allowed: no Origin at all, or one naming the host the request was sent to.

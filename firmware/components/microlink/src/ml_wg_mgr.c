@@ -26,6 +26,8 @@
 #include "lwip/ip_addr.h"
 #include "lwip/ip.h"
 #include "lwip/tcpip.h"
+#include "lwip/priv/tcpip_priv.h"   /* tcpip_api_call(): synchronous hand-off to the TCPIP thread */
+#include "lwip/sys.h"               /* sys_thread_tcpip(): "am I the TCPIP thread" */
 #include "nacl_box.h"
 #include "wireguardif.h"
 #include "wireguard.h"
@@ -43,30 +45,336 @@ static const char *TAG = "ml_wg_mgr";
 static void disco_send_call_me_maybe(microlink_t *ml, int peer_idx);
 static void disco_send_ping_to_peer(microlink_t *ml, int peer_idx, bool force);
 
-/* lwIP requires netif state changes to happen in tcpip_thread context.
- * ESP-IDF v5.5+ asserts this strictly (LWIP_ASSERT_CORE_LOCKED). With
- * CONFIG_LWIP_TCPIP_CORE_LOCKING=n we cannot LOCK_TCPIP_CORE() the
- * wg_mgr task, so route the bring-up calls through tcpip_callback_with_block. */
-static void wg_netif_bring_up_cb(void *ctx)
+/* ============================================================================
+ * TCPIP-thread ownership (ups-driver local patch)
+ *
+ * This firmware builds lwIP with CONFIG_LWIP_TCPIP_CORE_LOCKING=n, so the raw
+ * API (udp_sendto, netif_set_*, netif_remove, netif_list itself) and the
+ * lwIP timers are only safe from the TCPIP thread; there is no core lock a
+ * task could take instead. The vendored code called all of that from this
+ * task, and it shared `struct wireguard_device` (peers, keypairs, the
+ * ChaCha20-Poly1305 sending counter) between this task and the TCPIP thread
+ * with no lock: TX in wireguardif_output() runs on TCPIP, while RX decrypt,
+ * keypair rotation, keepalives and handshakes ran here. Two concurrent
+ * encrypts on one keypair reuse a nonce; a torn keypair copy makes garbage.
+ *
+ * Fix shape: the TCPIP thread is the single owner of the WireGuard device
+ * and of every raw lwIP call. This task only hands over packets and
+ * commands, synchronously, through tcpip_api_call(): the message lives on
+ * the caller's stack (no memp allocation that could fail, so a keypair
+ * destroy or a shutdown is never dropped), the caller sleeps until the
+ * TCPIP thread has run the function, and the TCPIP mailbox is FIFO, so
+ * anything lwIP posted to itself before our call (a decrypted packet handed
+ * to tcpip_input(), say) has been processed when the call returns. That
+ * ordering is what makes the two-phase teardown at the end of
+ * ml_wg_mgr_task() safe without a generation counter.
+ *
+ * Why synchronous and not tcpip_callback(): a one-way message needs a heap
+ * context per call and can fail with ERR_MEM, the shutdown ordering would
+ * then need its own fence, and the per-packet round trip (two context
+ * switches, tens of microseconds) is nothing next to the ChaCha20 decrypt it
+ * carries. It also gives natural backpressure: this task cannot flood the
+ * 64-entry TCPIP mailbox (CONFIG_LWIP_TCPIP_RECVMBOX_SIZE) faster than lwIP
+ * drains it.
+ *
+ * Handshakes (X25519, about 40 ms a peer at 160 MHz) now also run on the
+ * TCPIP thread, as upstream already did for the lazy initiation inside
+ * wireguardif_output(). That is deliberate: computing a handshake here and
+ * installing only the result would need a split-phase handshake state
+ * machine in the vendored protocol code, and the alternative (a device
+ * mutex) would have TCPIP's TX path wait out the same 40 ms on the lock.
+ * The cost is a pause of all lwIP traffic for one handshake, a few times a
+ * minute at most; wireguardif_periodic() already throttles initiations to
+ * one per 400 ms tick. sdkconfig.defaults.tailscale gives the TCPIP task
+ * 1 KB more stack for it.
+ *
+ * Thread ownership after this change:
+ *   struct wireguard_device and everything in it (peers[], keypairs,
+ *   counters, handshake state, endpoints)   TCPIP thread only, through
+ *                                            these wrappers or lwIP itself.
+ *   netif_list, netif flags, netif address  TCPIP thread only.
+ *   s_wg_output_pcb and udp_sendto() on it  TCPIP thread only
+ *                                            (wg_udp_output_cb is reached
+ *                                            only from device code).
+ *   ml->wg_netif                            written on the TCPIP thread
+ *                                            (attach/detach callbacks); read
+ *                                            by this task between its own
+ *                                            attach and detach calls, which
+ *                                            sequences it by construction.
+ *   ml->peers[] (the DISCO view)            this task, as before.
+ *   Diagnostics only: dev->peers[i].last_rx, last_tx, last_initiation_tx,
+ *   keypair .valid and .keypair_millis are read by this task without the
+ *   hand-off (the trust-expiry policy and the 10 s snapshot). Each is an
+ *   aligned 32-bit or bool load, atomic on the S3; a stale or mixed
+ *   snapshot of two fields only affects a log line or a DISCO re-probe
+ *   decision, never the crypto. dev->public_key is constant after init.
+ *
+ * wg_on_tcpip() runs fn(ctx) on the TCPIP thread and returns when it has
+ * run. If the caller already is the TCPIP thread (sys_thread_tcpip() asks
+ * lwIP's port), fn runs inline: posting to our own mailbox and waiting
+ * would deadlock. Nothing may block inside an fn (no vTaskDelay, no socket
+ * call, no NVS write): the TCPIP thread is every other network user's.
+ * ========================================================================== */
+
+typedef struct {
+    struct tcpip_api_call_data call;    /* first: tcpip_api_call() hands this back */
+    void (*fn)(void *ctx);
+    void *ctx;
+} wg_tcpip_msg_t;
+
+static err_t wg_tcpip_trampoline(struct tcpip_api_call_data *call)
 {
-    struct netif *netif = (struct netif *)ctx;
-    netif_set_up(netif);
-    netif_set_link_up(netif);
+    wg_tcpip_msg_t *m = (wg_tcpip_msg_t *)call;
+    m->fn(m->ctx);
+    return ERR_OK;
 }
 
-/* Same TCPIP-context rule applies to udp_new() and any UDP-PCB field writes.
- * Allocate the WG output PCB (and stamp its local_port + tos) on the lwIP
- * thread so the asserts in udp.c don't fire on ESP-IDF v5.5+. */
-static void wg_udp_pcb_create_cb(void *ctx)
+static void wg_on_tcpip(void (*fn)(void *ctx), void *ctx)
 {
-    struct udp_pcb **out = (struct udp_pcb **)ctx;
-    struct udp_pcb *pcb = udp_new();
-    if (pcb) {
-        /* Source port matches the DISCO socket; tos=0xB8 = DSCP 46 (EF) */
-        pcb->local_port = 51820;
-        pcb->tos = 0xB8;
+    if (sys_thread_tcpip(LWIP_CORE_LOCK_QUERY_HOLDER)) {
+        fn(ctx);                        /* already the TCPIP thread */
+        return;
     }
-    *out = pcb;
+    wg_tcpip_msg_t m = { .fn = fn, .ctx = ctx };
+    err_t err = tcpip_api_call(wg_tcpip_trampoline, &m.call);
+    /* With LWIP_NETCONN_SEM_PER_THREAD (ESP-IDF's setting) the only failure
+     * is the first-use allocation of this task's wait semaphore; lwIP's own
+     * socket API has the same exposure. fn did not run; nothing to undo. */
+    if (err != ERR_OK) {
+        ESP_LOGE(TAG, "tcpip_api_call failed: %d", (int)err);
+    }
+}
+
+/* Raw UDP PCB the WireGuard device sends through (magicsock mode). Created
+ * once, on the TCPIP thread, by wg_netif_attach_cb(); never udp_bind()ed, so
+ * it takes no incoming packets; kept across stop/start cycles. */
+static struct udp_pcb *s_wg_output_pcb = NULL;
+
+/* --- wrappers: the signatures of the wireguardif_* calls they carry ------- */
+
+typedef struct {
+    struct netif *netif;
+    u8_t peer_index;
+    err_t (*op)(struct netif *, u8_t);
+    err_t result;
+} wg_peer_op_ctx_t;
+
+static void wg_peer_op_cb(void *arg)
+{
+    wg_peer_op_ctx_t *c = (wg_peer_op_ctx_t *)arg;
+    c->result = c->op(c->netif, c->peer_index);
+}
+
+static err_t wg_tcpip_peer_op(err_t (*op)(struct netif *, u8_t), struct netif *netif, u8_t peer_index)
+{
+    wg_peer_op_ctx_t c = { .netif = netif, .peer_index = peer_index, .op = op, .result = ERR_ARG };
+    wg_on_tcpip(wg_peer_op_cb, &c);
+    return c.result;
+}
+
+static err_t wg_tcpip_connect(struct netif *netif, u8_t peer_index)
+{
+    return wg_tcpip_peer_op(wireguardif_connect, netif, peer_index);
+}
+
+static err_t wg_tcpip_connect_derp(struct netif *netif, u8_t peer_index)
+{
+    return wg_tcpip_peer_op(wireguardif_connect_derp, netif, peer_index);
+}
+
+static err_t wg_tcpip_remove_peer(struct netif *netif, u8_t peer_index)
+{
+    return wg_tcpip_peer_op(wireguardif_remove_peer, netif, peer_index);
+}
+
+/* wireguardif_connect() and then peer->active = false, as one TCPIP-thread
+ * step: the DISCO PONG handler fires one direct handshake and keeps the
+ * retry cadence itself instead of wireguardif's 5 s timer. */
+static err_t wg_connect_passive_op(struct netif *netif, u8_t peer_index)
+{
+    err_t r = wireguardif_connect(netif, peer_index);
+    struct wireguard_device *dev = (struct wireguard_device *)netif->state;
+    if (dev && peer_index < WIREGUARD_MAX_PEERS) {
+        dev->peers[peer_index].active = false;
+    }
+    return r;
+}
+
+static err_t wg_tcpip_connect_passive(struct netif *netif, u8_t peer_index)
+{
+    return wg_tcpip_peer_op(wg_connect_passive_op, netif, peer_index);
+}
+
+typedef struct {
+    struct netif *netif;
+    u8_t peer_index;
+    ip_addr_t *ip;
+    u16_t *port;
+    err_t result;
+} wg_peer_is_up_ctx_t;
+
+static void wg_peer_is_up_cb(void *arg)
+{
+    wg_peer_is_up_ctx_t *c = (wg_peer_is_up_ctx_t *)arg;
+    c->result = wireguardif_peer_is_up(c->netif, c->peer_index, c->ip, c->port);
+}
+
+static err_t wg_tcpip_peer_is_up(struct netif *netif, u8_t peer_index, ip_addr_t *current_ip, u16_t *current_port)
+{
+    wg_peer_is_up_ctx_t c = { .netif = netif, .peer_index = peer_index,
+                              .ip = current_ip, .port = current_port, .result = ERR_ARG };
+    wg_on_tcpip(wg_peer_is_up_cb, &c);
+    return c.result;
+}
+
+typedef struct {
+    struct netif *netif;
+    u8_t peer_index;
+    const ip_addr_t *ip;
+    const ip_addr_t *mask;
+    u16_t port;
+    err_t result;
+} wg_peer_addr_ctx_t;
+
+static void wg_update_endpoint_cb(void *arg)
+{
+    wg_peer_addr_ctx_t *c = (wg_peer_addr_ctx_t *)arg;
+    c->result = wireguardif_update_endpoint(c->netif, c->peer_index, c->ip, c->port);
+}
+
+static err_t wg_tcpip_update_endpoint(struct netif *netif, u8_t peer_index, const ip_addr_t *ip, u16_t port)
+{
+    wg_peer_addr_ctx_t c = { .netif = netif, .peer_index = peer_index, .ip = ip, .port = port, .result = ERR_ARG };
+    wg_on_tcpip(wg_update_endpoint_cb, &c);
+    return c.result;
+}
+
+static void wg_add_allowed_ip_cb(void *arg)
+{
+    wg_peer_addr_ctx_t *c = (wg_peer_addr_ctx_t *)arg;
+    c->result = wireguardif_add_allowed_ip(c->netif, c->peer_index, c->ip, c->mask);
+}
+
+static err_t wg_tcpip_add_allowed_ip(struct netif *netif, u8_t peer_index, const ip_addr_t *ip, const ip_addr_t *mask)
+{
+    wg_peer_addr_ctx_t c = { .netif = netif, .peer_index = peer_index, .ip = ip, .mask = mask, .result = ERR_ARG };
+    wg_on_tcpip(wg_add_allowed_ip_cb, &c);
+    return c.result;
+}
+
+typedef struct {
+    struct netif *netif;
+    struct wireguardif_peer *peer;
+    u8_t *peer_index;
+    err_t result;
+} wg_add_peer_ctx_t;
+
+static void wg_add_peer_cb(void *arg)
+{
+    wg_add_peer_ctx_t *c = (wg_add_peer_ctx_t *)arg;
+    c->result = wireguardif_add_peer(c->netif, c->peer, c->peer_index);
+}
+
+static err_t wg_tcpip_add_peer(struct netif *netif, struct wireguardif_peer *p, u8_t *peer_index)
+{
+    wg_add_peer_ctx_t c = { .netif = netif, .peer = p, .peer_index = peer_index, .result = ERR_ARG };
+    wg_on_tcpip(wg_add_peer_cb, &c);
+    return c.result;
+}
+
+static void wg_periodic_cb(void *arg)
+{
+    wireguardif_periodic((struct netif *)arg);
+}
+
+static void wg_tcpip_periodic(struct netif *netif)
+{
+    wg_on_tcpip(wg_periodic_cb, netif);
+}
+
+typedef struct {
+    void *device;
+    struct pbuf *p;
+    const ip_addr_t *addr;
+    u16_t port;
+} wg_rx_ctx_t;
+
+static void wg_network_rx_cb(void *arg)
+{
+    wg_rx_ctx_t *c = (wg_rx_ctx_t *)arg;
+    wireguardif_network_rx(c->device, NULL, c->p, c->addr, c->port);   /* frees p */
+}
+
+/* Hand one received WireGuard datagram to the device. Takes the pbuf. */
+static void wg_tcpip_network_rx(void *device, struct pbuf *p, const ip_addr_t *addr, u16_t port)
+{
+    wg_rx_ctx_t c = { .device = device, .p = p, .addr = addr, .port = port };
+    wg_on_tcpip(wg_network_rx_cb, &c);
+}
+
+/* --- netif attach / detach ----------------------------------------------- */
+
+typedef struct {
+    microlink_t *ml;
+    struct netif *netif;
+} wg_netif_ctx_t;
+
+/* Splice the fully configured netif into netif_list and bring it up. This is
+ * what netif_add() does (minus the init callback it insists on), and it has
+ * to run on the TCPIP thread: ip_route() walks netif_list for every packet.
+ * ml->wg_netif is published here, last, so the TCPIP thread never sees a
+ * half-configured device and nothing else sees it before lwIP does. The
+ * output PCB is created here too (udp_new() is raw API). */
+static void wg_netif_attach_cb(void *arg)
+{
+    wg_netif_ctx_t *c = (wg_netif_ctx_t *)arg;
+    if (!s_wg_output_pcb) {
+        struct udp_pcb *pcb = udp_new();
+        if (pcb) {
+            /* Source port matches the DISCO socket; tos=0xB8 = DSCP 46 (EF).
+             * Not udp_bind()ed: incoming 51820 stays with the DISCO BSD
+             * socket; udp_sendto() only needs local_port set. */
+            pcb->local_port = 51820;
+            pcb->tos = 0xB8;
+        } else {
+            ESP_LOGE(TAG, "udp_new() for the WG output PCB failed");
+        }
+        s_wg_output_pcb = pcb;
+    }
+    c->netif->next = netif_list;
+    netif_list = c->netif;
+    netif_set_up(c->netif);
+    netif_set_link_up(c->netif);
+    c->ml->wg_netif = c->netif;
+}
+
+/* Teardown phase 1: unpublish and take the netif out of lwIP. After this
+ * returns no new lwIP work can reach the netif: it is not in netif_list
+ * (ip_route() cannot pick it), ml->wg_netif is NULL (nothing in this
+ * component hands it packets or commands), and the periodic timer, had the
+ * vendored code armed one, is cancelled. Packets lwIP already queued to
+ * itself for this netif (tcpip_input() from an earlier decrypt) are still
+ * in the mailbox; they touch only the netif struct, which stays allocated
+ * until phase 2 has drained them. */
+static void wg_netif_detach_cb(void *arg)
+{
+    wg_netif_ctx_t *c = (wg_netif_ctx_t *)arg;
+    c->ml->wg_netif = NULL;
+    wireguardif_shutdown(c->netif);
+    netif_set_link_down(c->netif);
+    netif_set_down(c->netif);
+    netif_remove(c->netif);
+}
+
+/* Teardown phase 2: free the device (every peer's keypairs). Posted after
+ * phase 1 returned, so the FIFO mailbox has delivered every message queued
+ * before it, including any tcpip_input() of a packet decrypted before the
+ * detach. The netif struct itself is freed by the caller once this returns,
+ * for the same reason. */
+static void wg_device_free_cb(void *arg)
+{
+    wg_netif_ctx_t *c = (wg_netif_ctx_t *)arg;
+    wireguardif_free(c->netif);
 }
 
 /* DISCO message types */
@@ -152,7 +460,11 @@ static err_t wg_derp_output_cb(const uint8_t *peer_public_key,
                                 const uint8_t *data, size_t len, void *ctx) {
     microlink_t *ml = (microlink_t *)ctx;
     if (!ml || !ml->derp.connected) {
-        ESP_LOGW(TAG, "DERP output cb: not connected, dropping %d bytes", (int)len);
+        /* local patch (T5): one line per 32 drops, not one per packet. */
+        static uint32_t s_derp_down_drops = 0;
+        if ((++s_derp_down_drops & 0x1F) == 1)
+            ESP_LOGW(TAG, "DERP output cb: not connected, dropping %d bytes (%lu so far)",
+                     (int)len, (unsigned long)s_derp_down_drops);
         return ERR_CONN;
     }
 
@@ -170,8 +482,9 @@ static err_t wg_derp_output_cb(const uint8_t *peer_public_key,
          * the DERP send path is proven working — this fires per handshake init
          * (incl. offline DERP peers retrying ~every 5s) and was steady SD noise.
          * To re-trace the egress, set WG_HS_TRACE=1 in wireguardif.c: its
-         * [WG_OUT_OK path=DERP derp_fn=1] line is the equivalent signal. */
-        ESP_LOGI(TAG, "WG INIT -> %s len=%d key=%02x%02x%02x%02x%02x%02x%02x%02x",
+         * [WG_OUT_OK path=DERP derp_fn=1] line is the equivalent signal.
+         * local patch (T5): this firmware logs at INFO, so DEBUG it is. */
+        ESP_LOGD(TAG, "WG INIT -> %s len=%d key=%02x%02x%02x%02x%02x%02x%02x%02x",
                  hostname, (int)len,
                  peer_public_key[0], peer_public_key[1],
                  peer_public_key[2], peer_public_key[3],
@@ -206,13 +519,13 @@ static err_t wg_derp_output_cb(const uint8_t *peer_public_key,
     return (err == ESP_OK) ? ERR_OK : ERR_MEM;
 }
 
-/* Called by wireguard-lwip when sending via external UDP socket (magicsock).
- * Uses raw lwIP udp_sendto() instead of BSD sendto() to avoid deadlock
- * when called from the TCPIP thread context (via tcpip_input → ip_input →
- * icmp/tcp reply → wireguardif_output → this callback). BSD sendto() posts
- * a message to the TCPIP thread and waits, which deadlocks if we're already
- * on that thread. */
-static struct udp_pcb *s_wg_output_pcb = NULL;
+/* wg_udp_output_cb below is called by wireguard-lwip for every packet it
+ * sends over direct UDP (magicsock): data from wireguardif_output(), and
+ * keepalives, handshake initiations and responses from the RX and periodic
+ * paths. All of those now run on the TCPIP thread (see the ownership note
+ * at the top of this file), which is the only thread the raw udp_sendto()
+ * on s_wg_output_pcb is legal from. BSD sendto() cannot be used here: it
+ * posts to the TCPIP thread and waits, a deadlock from that thread. */
 
 /* Pin the magicsock WG output PCB to a specific upstream netif via
  * udp_bind_netif. Called from main code to support Phase 1.5e exit-node
@@ -229,7 +542,7 @@ esp_err_t microlink_pin_wg_output_netif(microlink_t *ml, struct netif *upstream)
      * ml_bind_sock_to_upstream(). upstream == NULL (exit-node off) clears it. */
     if (ml) ml->upstream_netif = (void *)upstream;
     if (!s_wg_output_pcb) return ESP_ERR_INVALID_STATE;
-    tcpip_callback_with_block(pin_wg_output_cb, (void *)upstream, 1);
+    wg_on_tcpip(pin_wg_output_cb, (void *)upstream);   /* synchronous; see the ownership note */
     return ESP_OK;
 }
 
@@ -258,16 +571,28 @@ static err_t wg_udp_output_cb(uint32_t dest_ip, uint16_t dest_port,
     microlink_t *ml = (microlink_t *)ctx;
     if (!ml) return ERR_CONN;
 
-    /* Log WG packets sent via direct UDP */
+    /* Log WG packets sent via direct UDP.
+     * local patch (T5): DEBUG; at INFO this was one 115200-baud console line
+     * per packet, on the TCPIP thread. */
     uint32_t ip_host = ntohl(dest_ip);
-    ESP_LOGI(TAG, "WG UDP TX: %d bytes -> %d.%d.%d.%d:%d type=%d",
+    (void)ip_host;   /* unused when DEBUG is compiled out */
+    ESP_LOGD(TAG, "WG UDP TX: %d bytes -> %d.%d.%d.%d:%d type=%d",
              (int)len,
              (int)((ip_host >> 24) & 0xFF), (int)((ip_host >> 16) & 0xFF),
              (int)((ip_host >> 8) & 0xFF), (int)(ip_host & 0xFF),
              (int)dest_port,
              len >= 1 ? data[0] : -1);
 
-    /* Use raw PCB to send — safe from any thread context */
+    /* Raw PCB send: TCPIP thread only. The caller chain guarantees it; the
+     * check is cheap (a task-handle compare) and reports a regression once. */
+    if (!sys_thread_tcpip(LWIP_CORE_LOCK_QUERY_HOLDER)) {
+        static bool reported = false;
+        if (!reported) {
+            reported = true;
+            ESP_LOGE(TAG, "wg_udp_output_cb off the TCPIP thread; packet dropped");
+        }
+        return ERR_IF;
+    }
     if (!s_wg_output_pcb) return ERR_CONN;
 
     /* Throughput-stability fix (2026-05-24, re-applied after the WiFi
@@ -366,31 +691,15 @@ static esp_err_t wg_init_interface(microlink_t *ml) {
     IP4_ADDR(&netif->netmask.u_addr.ip4, 255, 192, 0, 0);     /* /10 */
     IP4_ADDR(&netif->gw.u_addr.ip4, 0, 0, 0, 0);
 
-    /* Use tcpip_input so decrypted packets are posted to the TCPIP thread.
-     * Required for TCP (esp_http_server sockets) — ip_input from the wg_mgr
-     * thread accesses TCP PCB state without synchronization.  The WG output
-     * callback uses raw udp_sendto (not BSD sendto) to avoid deadlock. */
+    /* tcpip_input: the device hands a decrypted packet to lwIP as a mailbox
+     * message rather than calling ip_input() inline. The decrypt itself now
+     * runs on the TCPIP thread (wg_tcpip_network_rx), so this is a post to
+     * our own mailbox: it keeps the 2026-05-24 throughput behaviour and
+     * keeps ip_input() out of the receive path's call depth. */
     netif->input = tcpip_input;
 
-    /* Add to lwIP netif list (bypass netif_add which wants init callback) */
-    netif->next = netif_list;
-    netif_list = netif;
-
-    /* Bring interface up via tcpip_thread (see wg_netif_bring_up_cb above) */
-    tcpip_callback_with_block(wg_netif_bring_up_cb, netif, 1);
-
-    /* Create raw UDP PCB for WG output (avoids BSD sendto deadlock on TCPIP
-     * thread).  Bind to port 51820 to match the DISCO socket source port.
-     * The existing BSD disco_sock4 is only used from the wg_mgr task for
-     * DISCO/STUN; this raw PCB is used from the TCPIP thread for WG output. */
-    if (!s_wg_output_pcb) {
-        /* Allocate + configure on tcpip_thread (see wg_udp_pcb_create_cb above).
-         * Avoiding udp_bind keeps WG responses on the DISCO BSD socket;
-         * udp_sendto only needs local_port set on the PCB. */
-        tcpip_callback_with_block(wg_udp_pcb_create_cb, &s_wg_output_pcb, 1);
-    }
-
-    /* Register output callbacks for magicsock mode */
+    /* Register output callbacks for magicsock mode. Device fields, written
+     * before lwIP can see the netif, so no hand-off is needed yet. */
     wireguardif_set_derp_output(netif, wg_derp_output_cb, ml);
     wireguardif_set_udp_output(netif, wg_udp_output_cb, ml);
 
@@ -410,7 +719,14 @@ static esp_err_t wg_init_interface(microlink_t *ml) {
     }
 #endif
 
-    ml->wg_netif = netif;
+    /* Everything above configured a netif lwIP cannot see yet. Attach it on
+     * the TCPIP thread (wg_netif_attach_cb): output PCB, netif_list splice,
+     * up, and only then ml->wg_netif. Synchronous: from here on
+     * ml->wg_netif is set and the device is live. */
+    {
+        wg_netif_ctx_t actx = { .ml = ml, .netif = netif };
+        wg_on_tcpip(wg_netif_attach_cb, &actx);
+    }
 
     /* Verify WG device public key matches our expected key */
     {
@@ -433,14 +749,25 @@ static esp_err_t wg_init_interface(microlink_t *ml) {
     return ESP_OK;
 }
 
+/* Keep the netif address equal to the control plane's VPN IP. The write is
+ * netif_set_ipaddr() on the TCPIP thread (it also moves TCP PCBs that held
+ * the old address; the bare store into netif->ip_addr this replaces did
+ * not, and came from the wrong thread). A no-op when already equal, so the
+ * 10 s self-heal in the task loop can simply call it. */
+static void wg_set_vpn_ip_cb(void *arg) {
+    microlink_t *ml = (microlink_t *)arg;
+    struct netif *netif = (struct netif *)ml->wg_netif;
+    if (!netif || ml->vpn_ip == 0) return;
+    ip4_addr_t want;
+    ip4_addr_set_u32(&want, lwip_htonl(ml->vpn_ip));
+    if (!ip4_addr_cmp(&want, netif_ip4_addr(netif))) {
+        netif_set_ipaddr(netif, &want);
+    }
+}
+
 static void wg_update_vpn_ip(microlink_t *ml) {
     if (ml->wg_netif && ml->vpn_ip != 0) {
-        struct netif *netif = (struct netif *)ml->wg_netif;
-        uint8_t a = (ml->vpn_ip >> 24) & 0xFF;
-        uint8_t b = (ml->vpn_ip >> 16) & 0xFF;
-        uint8_t c = (ml->vpn_ip >> 8) & 0xFF;
-        uint8_t d = ml->vpn_ip & 0xFF;
-        IP4_ADDR(&netif->ip_addr.u_addr.ip4, a, b, c, d);
+        wg_on_tcpip(wg_set_vpn_ip_cb, ml);
     }
 }
 
@@ -551,7 +878,7 @@ static void wg_register_peer(microlink_t *ml, ml_peer_t *p) {
         wg_peer.keep_alive = 25;
 
         u8_t wg_peer_idx = WIREGUARDIF_INVALID_INDEX;
-        err_t wg_err = wireguardif_add_peer(netif, &wg_peer, &wg_peer_idx);
+        err_t wg_err = wg_tcpip_add_peer(netif, &wg_peer, &wg_peer_idx);
 
         if (wg_err == ERR_OK && wg_peer_idx != WIREGUARDIF_INVALID_INDEX) {
             p->wg_peer_index = wg_peer_idx;
@@ -587,7 +914,7 @@ static void wg_register_peer(microlink_t *ml, ml_peer_t *p) {
                 ip_addr_set_zero_ip4(&any_mask);
                 IP_SET_TYPE_VAL(any_ip, IPADDR_TYPE_V4);
                 IP_SET_TYPE_VAL(any_mask, IPADDR_TYPE_V4);
-                err_t r = wireguardif_add_allowed_ip(netif, wg_peer_idx,
+                err_t r = wg_tcpip_add_allowed_ip(netif, wg_peer_idx,
                                                       &any_ip, &any_mask);
                 ESP_LOGI(TAG, "Exit-node attach 0.0.0.0/0 for %s -> %d",
                          p->hostname, (int)r);
@@ -598,39 +925,9 @@ static void wg_register_peer(microlink_t *ml, ml_peer_t *p) {
                  * the 105-style hairpin-NAT peers never produce a direct-UDP
                  * PONG so the existing has_direct_path-gated handshake never
                  * fires. Fire one DERP handshake init right now. */
-                wireguardif_connect_derp(netif, (u8_t)wg_peer_idx);
+                wg_tcpip_connect_derp(netif, (u8_t)wg_peer_idx);
                 p->derp_fallback_active = true;
                 ESP_LOGW(TAG, "Exit-node DERP handshake init -> %s", p->hostname);
-            }
-
-            /* Accept-routes companion: attach any subnet routes the peer
-             * advertises to its WG allowed_ips so the WG layer accepts
-             * incoming packets with source in those CIDRs and (more
-             * importantly) emits outgoing packets to those CIDRs over this
-             * peer's tunnel. The project-side route hook only chooses the
-             * WG netif as the egress — wireguard-lwip then picks the
-             * matching peer using allowed_ips. Without this, the hook
-             * would route to WG and WG would drop the packet because no
-             * peer claims that prefix. */
-            for (int r = 0; r < p->subnet_route_count; r++) {
-                uint8_t plen = p->subnet_routes[r].prefix_len;
-                if (plen == 0 || plen > 32) continue;
-                uint32_t mask_hbo = (plen == 32) ? 0xFFFFFFFFUL
-                                                 : (0xFFFFFFFFUL << (32 - plen));
-                ip_addr_t net_ip, net_mask;
-                IP_SET_TYPE_VAL(net_ip, IPADDR_TYPE_V4);
-                IP_SET_TYPE_VAL(net_mask, IPADDR_TYPE_V4);
-                ip4_addr_set_u32(ip_2_ip4(&net_ip),
-                                 lwip_htonl(p->subnet_routes[r].network));
-                ip4_addr_set_u32(ip_2_ip4(&net_mask), lwip_htonl(mask_hbo));
-                err_t er = wireguardif_add_allowed_ip(netif, wg_peer_idx,
-                                                      &net_ip, &net_mask);
-                ESP_LOGI(TAG, "Subnet-route attach %lu.%lu.%lu.%lu/%u -> %s = %d",
-                         (unsigned long)((p->subnet_routes[r].network >> 24) & 0xFF),
-                         (unsigned long)((p->subnet_routes[r].network >> 16) & 0xFF),
-                         (unsigned long)((p->subnet_routes[r].network >> 8)  & 0xFF),
-                         (unsigned long)( p->subnet_routes[r].network        & 0xFF),
-                         plen, p->hostname, (int)er);
             }
         } else {
             ESP_LOGW(TAG, "wireguardif_add_peer failed: %d", wg_err);
@@ -681,7 +978,7 @@ static int add_peer(microlink_t *ml, const ml_peer_update_t *update) {
                 ESP_LOGW(TAG, "Evicting LRU peer %s (%s) for priority peer %s",
                          ml->peers[evict_idx].hostname, evict_ip, update->hostname);
                 if (ml->peers[evict_idx].wg_peer_index >= 0 && ml->wg_netif) {
-                    wireguardif_remove_peer((struct netif *)ml->wg_netif,
+                    wg_tcpip_remove_peer((struct netif *)ml->wg_netif,
                                             ml->peers[evict_idx].wg_peer_index);
                 }
                 ml->peers[evict_idx].active = false;
@@ -815,7 +1112,7 @@ static void remove_peer(microlink_t *ml, const ml_peer_update_t *update) {
     /* Remove from wireguard-lwip */
     if (ml->wg_netif && ml->peers[idx].wg_peer_index >= 0) {
         struct netif *netif = (struct netif *)ml->wg_netif;
-        wireguardif_remove_peer(netif, (u8_t)ml->peers[idx].wg_peer_index);
+        wg_tcpip_remove_peer(netif, (u8_t)ml->peers[idx].wg_peer_index);
     }
 
     char ip_str[16];
@@ -891,6 +1188,9 @@ static void process_peer_updates(microlink_t *ml) {
         }
         free(update);
     }
+    /* local patch (T6): one NVS write for the whole batch, not one per peer.
+     * Runs on wg_mgr, whose stack is internal (flash writes need that). */
+    ml_peer_nvs_flush();
 }
 
 /* ============================================================================
@@ -1044,7 +1344,8 @@ static void disco_send_ping_to_peer(microlink_t *ml, int peer_idx, bool force) {
                         p->endpoints[i].port == p->best_port) continue;
                     int ret = disco_udp_sendto(ml, pkt, pkt_len, p->endpoints[i].ip, p->endpoints[i].port);
                     if (!direct_sent) {  /* Log only first direct send per peer */
-                        ESP_LOGI(TAG, "  direct probe -> %d.%d.%d.%d:%d (%d eps, ret=%d)",
+                        /* local patch (T5): every probe round, so DEBUG. */
+                        ESP_LOGD(TAG, "  direct probe -> %d.%d.%d.%d:%d (%d eps, ret=%d)",
                                  (int)((p->endpoints[i].ip >> 24) & 0xFF),
                                  (int)((p->endpoints[i].ip >> 16) & 0xFF),
                                  (int)((p->endpoints[i].ip >> 8) & 0xFF),
@@ -1212,7 +1513,7 @@ static void process_disco_pong(microlink_t *ml, const ml_rx_packet_t *pkt,
                 ip_addr_t ep_ip;
                 IP_SET_TYPE_VAL(ep_ip, IPADDR_TYPE_V4);
                 ip4_addr_set_u32(ip_2_ip4(&ep_ip), htonl(pkt->src_ip));
-                wireguardif_update_endpoint(netif, (u8_t)p->wg_peer_index,
+                wg_tcpip_update_endpoint(netif, (u8_t)p->wg_peer_index,
                                              &ep_ip, pkt->src_port);
 
                 /* Only call connect (forces handshake) if:
@@ -1220,7 +1521,7 @@ static void process_disco_pong(microlink_t *ml, const ml_rx_packet_t *pkt,
                  * 2. The endpoint actually changed (avoid re-handshake on every heartbeat PONG) */
                 ip_addr_t cur_ip;
                 u16_t cur_port;
-                err_t is_up = wireguardif_peer_is_up(netif, (u8_t)p->wg_peer_index,
+                err_t is_up = wg_tcpip_peer_is_up(netif, (u8_t)p->wg_peer_index,
                                                        &cur_ip, &cur_port);
                 if (is_up == ERR_OK) {
                     /* Check if endpoint actually changed */
@@ -1308,15 +1609,10 @@ static void process_disco_pong(microlink_t *ml, const ml_rx_packet_t *pkt,
                                      (now - p->last_init_handshake_ms > INITIAL_HANDSHAKE_RETRY_MS);
                     if (first_try || retry_due) {
                         p->last_init_handshake_ms = now;
-                        wireguardif_update_endpoint(netif, (u8_t)p->wg_peer_index,
+                        wg_tcpip_update_endpoint(netif, (u8_t)p->wg_peer_index,
                                                      &ep_ip, pkt->src_port);
-                        wireguardif_connect(netif, (u8_t)p->wg_peer_index);
-                        {
-                            struct wireguard_device *dev = (struct wireguard_device *)netif->state;
-                            if (dev && p->wg_peer_index < WIREGUARD_MAX_PEERS) {
-                                dev->peers[p->wg_peer_index].active = false;
-                            }
-                        }
+                        /* connect, then peer->active = false, one TCPIP step */
+                        wg_tcpip_connect_passive(netif, (u8_t)p->wg_peer_index);
                         ESP_LOGI(TAG, "WG direct handshake %s to %s",
                                  first_try ? "init" : "retry", p->hostname);
                     }
@@ -1416,11 +1712,16 @@ static void process_disco_packet(microlink_t *ml, const ml_rx_packet_t *pkt) {
     if (nacl_box_open_afternm(plaintext, ciphertext, ciphertext_len, nonce, shared) != 0) {
         /* The sender is a known peer, so a MAC failure means OUR key material
          * for it is stale (#31); the prefix lets it be correlated externally. */
-        ESP_LOGW(TAG, "DISCO decrypt failed (from %s via %s, disco_key=%02x%02x%02x%02x...)",
-                 ml->peers[sender_idx].hostname,
-                 pkt->via_derp ? "DERP" : "direct",
-                 sender_disco_key[0], sender_disco_key[1],
-                 sender_disco_key[2], sender_disco_key[3]);
+        static uint64_t last_bad_mac_log_ms = 0;
+        uint64_t bad_now_ms = ml_get_time_ms();
+        if (bad_now_ms - last_bad_mac_log_ms > 10000) {
+            last_bad_mac_log_ms = bad_now_ms;
+            ESP_LOGW(TAG, "DISCO decrypt failed (from %s via %s, disco_key=%02x%02x%02x%02x...)",
+                     ml->peers[sender_idx].hostname,
+                     pkt->via_derp ? "DERP" : "direct",
+                     sender_disco_key[0], sender_disco_key[1],
+                     sender_disco_key[2], sender_disco_key[3]);
+        }
         free(plaintext);
         return;
     }
@@ -1550,7 +1851,8 @@ static void process_disco_packet(microlink_t *ml, const ml_rx_packet_t *pkt) {
  * ========================================================================== */
 
 static void process_wg_packet(microlink_t *ml, const ml_rx_packet_t *pkt) {
-    ESP_LOGI(TAG, "WG RX: %d bytes, via_derp=%d, type=%d, from=%02x%02x%02x%02x",
+    /* local patch (T5): per received packet, so DEBUG, not INFO. */
+    ESP_LOGD(TAG, "WG RX: %d bytes, via_derp=%d, type=%d, from=%02x%02x%02x%02x",
              (int)pkt->len, pkt->via_derp,
              pkt->len >= 4 ? pkt->data[0] : -1,
              pkt->src_pubkey[0], pkt->src_pubkey[1], pkt->src_pubkey[2], pkt->src_pubkey[3]);
@@ -1566,11 +1868,9 @@ static void process_wg_packet(microlink_t *ml, const ml_rx_packet_t *pkt) {
         return;
     }
 
-    /* Allocate PBUF_RAM and copy data so the pbuf OWNS its data.
-     * This is required because wireguardif decrypts in-place and then
-     * calls ip_input → tcpip_input which posts to the TCPIP thread.
-     * With PBUF_REF the backing data would be freed before the TCPIP
-     * thread processes the packet. */
+    /* Allocate PBUF_RAM and copy data so the pbuf OWNS its data: the device
+     * decrypts into a fresh pbuf and posts that to tcpip_input(), and this
+     * one is freed by wireguardif_network_rx() when it is done with it. */
     struct pbuf *p = pbuf_alloc(PBUF_RAW, pkt->len, PBUF_RAM);
     if (!p) {
         free(pkt->data);
@@ -1588,8 +1888,10 @@ static void process_wg_packet(microlink_t *ml, const ml_rx_packet_t *pkt) {
         ip4_addr_set_u32(ip_2_ip4(&addr), htonl(pkt->src_ip));
     }
 
-    /* Call WG RX handler — pbuf is PBUF_RAM so data survives async delivery */
-    wireguardif_network_rx(device, NULL, p, &addr, pkt->src_port);
+    /* Hand the datagram to the device on the TCPIP thread, which owns the
+     * peer and keypair state it will touch (decrypt, keypair rotation, the
+     * keepalive or handshake reply it may send). Returns when done. */
+    wg_tcpip_network_rx(device, p, &addr, pkt->src_port);
 }
 
 /* ============================================================================
@@ -1734,11 +2036,11 @@ esp_err_t ml_wg_mgr_trigger_handshake(microlink_t *ml, uint32_t dest_vpn_ip) {
     struct netif *netif = (struct netif *)ml->wg_netif;
 
     /* Don't destroy an existing valid session */
-    err_t is_up = wireguardif_peer_is_up(netif, (u8_t)p->wg_peer_index, NULL, NULL);
+    err_t is_up = wg_tcpip_peer_is_up(netif, (u8_t)p->wg_peer_index, NULL, NULL);
     if (is_up == ERR_OK) return ESP_OK;
 
     /* Path 1: DERP (reliable fallback) */
-    wireguardif_connect_derp(netif, (u8_t)p->wg_peer_index);
+    wg_tcpip_connect_derp(netif, (u8_t)p->wg_peer_index);
     ESP_LOGW(TAG, "WG handshake triggered (DERP) to %s", p->hostname);
 
     /* Path 2: Direct UDP (if DISCO has a known endpoint).
@@ -1749,9 +2051,9 @@ esp_err_t ml_wg_mgr_trigger_handshake(microlink_t *ml, uint32_t dest_vpn_ip) {
         ip_addr_t ep_ip;
         IP_SET_TYPE_VAL(ep_ip, IPADDR_TYPE_V4);
         ip4_addr_set_u32(ip_2_ip4(&ep_ip), htonl(p->best_ip));
-        wireguardif_update_endpoint(netif, (u8_t)p->wg_peer_index,
+        wg_tcpip_update_endpoint(netif, (u8_t)p->wg_peer_index,
                                      &ep_ip, p->best_port);
-        wireguardif_connect(netif, (u8_t)p->wg_peer_index);
+        wg_tcpip_connect(netif, (u8_t)p->wg_peer_index);
         ESP_LOGW(TAG, "WG handshake triggered (direct) to %s at %d.%d.%d.%d:%d",
                  p->hostname,
                  (int)((p->best_ip >> 24) & 0xFF), (int)((p->best_ip >> 16) & 0xFF),
@@ -1771,7 +2073,7 @@ bool ml_wg_mgr_peer_is_up(microlink_t *ml, uint32_t vpn_ip) {
     struct netif *netif = (struct netif *)ml->wg_netif;
     ip_addr_t cur_ip;
     u16_t cur_port;
-    bool up = wireguardif_peer_is_up(netif, (u8_t)p->wg_peer_index, &cur_ip, &cur_port) == ERR_OK;
+    bool up = wg_tcpip_peer_is_up(netif, (u8_t)p->wg_peer_index, &cur_ip, &cur_port) == ERR_OK;
     if (up) {
         /* Verify WG internal peer key matches our DISCO peer */
         struct wireguard_device *dev = (struct wireguard_device *)netif->state;
@@ -1886,13 +2188,13 @@ static void disco_periodic_probes(microlink_t *ml) {
                     bool session_up = false;
                     if (ml->wg_netif && p->wg_peer_index >= 0) {
                         struct netif *netif = (struct netif *)ml->wg_netif;
-                        session_up = (wireguardif_peer_is_up(netif, (u8_t)p->wg_peer_index,
+                        session_up = (wg_tcpip_peer_is_up(netif, (u8_t)p->wg_peer_index,
                                                              NULL, NULL) == ERR_OK);
                         if (session_up) {
                             ESP_LOGI(TAG, "Direct path to %s expired (last_rx=%ums), "
                                           "reverting to DERP", p->hostname,
                                      (unsigned)last_rx_age_ms);
-                            wireguardif_connect_derp(netif, (u8_t)p->wg_peer_index);
+                            wg_tcpip_connect_derp(netif, (u8_t)p->wg_peer_index);
                             ESP_LOGI(TAG, "  WG session active, falling back to DERP for %s", p->hostname);
                         }
                     }
@@ -1938,13 +2240,13 @@ static void disco_periodic_probes(microlink_t *ml) {
         if (p->wg_peer_index >= 0 && ml->wg_netif && p->online &&
             now - p->peer_added_ms > 30000) {
             struct netif *netif = (struct netif *)ml->wg_netif;
-            err_t up = wireguardif_peer_is_up(netif, (u8_t)p->wg_peer_index,
+            err_t up = wg_tcpip_peer_is_up(netif, (u8_t)p->wg_peer_index,
                                                 NULL, NULL);
             bool first_attempt = !p->derp_fallback_active;
             bool attempt_due = (p->last_derp_attempt_ms == 0) ||
                                (now - p->last_derp_attempt_ms > 30000);
             if (up != ERR_OK && attempt_due) {
-                wireguardif_connect_derp(netif, (u8_t)p->wg_peer_index);
+                wg_tcpip_connect_derp(netif, (u8_t)p->wg_peer_index);
                 p->derp_fallback_active = true;
                 p->last_derp_attempt_ms = now;
                 ESP_LOGW(TAG, "DERP handshake %s -> %s (no WG session in %llus)",
@@ -1991,7 +2293,7 @@ static void disco_periodic_probes(microlink_t *ml) {
             now - p->last_ping_sent_ms > ml->t_disco_heartbeat_ms) {
             bool session_up = false;
             if (ml->wg_netif && p->wg_peer_index >= 0) {
-                session_up = (wireguardif_peer_is_up((struct netif *)ml->wg_netif,
+                session_up = (wg_tcpip_peer_is_up((struct netif *)ml->wg_netif,
                                                      (u8_t)p->wg_peer_index, NULL, NULL) == ERR_OK);
             }
             if (session_up) {
@@ -2074,7 +2376,8 @@ static void dump_wg_state_snapshot(microlink_t *ml) {
         uint32_t ep_ip_u32 = ip_addr_isany(&wp->ip) ? 0 : ip4_addr_get_u32(ip_2_ip4(&wp->ip));
         uint64_t last_pong_age = p->last_pong_recv_ms ? (now_ms - p->last_pong_recv_ms) : 0;
 
-        ESP_LOGW(TAG,
+        /* local patch (T5): every 10 s per peer, so DEBUG, not WARN. */
+        ESP_LOGD(TAG,
             "[WG_SNAP] %s wgi=%d ep=%u.%u.%u.%u:%u "
             "curr=%c(age=%lums cnt=%lu) prev=%c(age=%lums) "
             "lastrx=%lums lasttx=%lums lastinit=%lums "
@@ -2094,7 +2397,7 @@ static void dump_wg_state_snapshot(microlink_t *ml) {
             (unsigned long long)last_pong_age);
     }
 
-    ESP_LOGW(TAG,
+    ESP_LOGD(TAG,   /* local patch (T5): periodic, DEBUG */
         "[WG_SNAP_SUM] peers=%d linkup=%d active_probes=%d oldest_probe_age=%llums "
         "heap_internal_free=%u",
         ml->peer_count, linkup_peers, active_probes,
@@ -2273,14 +2576,19 @@ void ml_wg_mgr_task(void *arg) {
             process_wg_packet(ml, &wg_pkt);
         }
 
-        /* Run WireGuard periodic processing (handshakes, keepalives, rekeys).
-         * This runs on OUR task stack (8KB) instead of the lwIP TCPIP thread (3-8KB),
-         * preventing heavy crypto (X25519, ChaCha20-Poly1305) from monopolizing
-         * the TCPIP thread and blocking all socket operations system-wide. */
+        /* Run WireGuard periodic processing (handshakes, keepalives, rekeys)
+         * on the TCPIP thread, synchronously; this task only sets the pace.
+         * It used to run here to keep X25519 off the TCPIP thread, but that
+         * made keypair rotation and keepalive sends race TX and used the raw
+         * API from the wrong thread (see the ownership note at the top). The
+         * one-initiation-per-tick throttle inside wireguardif_periodic()
+         * bounds the pause at about one handshake per 400 ms. The SLOW log
+         * below now measures time the TCPIP thread was held, which is what
+         * matters for the rest of the board. */
         uint64_t now = ml_get_time_ms();
         if (ml->wg_netif && now - last_wg_periodic_ms >= 400) {
             uint64_t t0 = now;
-            wireguardif_periodic((struct netif *)ml->wg_netif);
+            wg_tcpip_periodic((struct netif *)ml->wg_netif);
             uint64_t dt = ml_get_time_ms() - t0;
             last_wg_periodic_ms = now;
             /* Throughput-collapse diag: only log when actually slow (>30ms),
@@ -2338,7 +2646,8 @@ void ml_wg_mgr_task(void *arg) {
              * without the per-packet logging that helped starve the host
              * loop in the first place (#46). */
             if (disco_rx_10s > 0) {
-                ESP_LOGI(TAG, "DISCO: %lu packets in 10 s (%lu.%lu/s), %lu iterations budget-capped",
+                /* local patch (T5): every 10 s in normal use, so DEBUG. */
+                ESP_LOGD(TAG, "DISCO: %lu packets in 10 s (%lu.%lu/s), %lu iterations budget-capped",
                          (unsigned long)disco_rx_10s, (unsigned long)(disco_rx_10s / 10),
                          (unsigned long)(disco_rx_10s % 10), (unsigned long)budget_hits_10s);
             }
@@ -2355,22 +2664,19 @@ void ml_wg_mgr_task(void *arg) {
     }
     #undef WG_MGR_BUDGET_LEFT
 
-    /* Shutdown WireGuard interface. ml->wg_netif goes NULL first so the
-     * zero-copy input path and the accessors stop looking at the netif
-     * before it is torn down, not after it was freed. */
+    /* Shut the WireGuard interface down, in two synchronous TCPIP-thread
+     * steps (see wg_netif_detach_cb / wg_device_free_cb): first unpublish
+     * and remove the netif, then free the device once the mailbox has
+     * drained whatever lwIP queued for it in between. Both calls block this
+     * task until they have run, and neither can fail to be delivered, so
+     * no callback can run after the free and nothing is leaked. The struct
+     * wireguard_device behind netif->state (every peer's keypairs; ~14.7 KB
+     * on the S3 build) used to leak on each stop/start cycle. */
     if (ml->wg_netif) {
-        struct netif *netif = (struct netif *)ml->wg_netif;
-        ml->wg_netif = NULL;
-        wireguardif_shutdown(netif);
-        netif_set_link_down(netif);
-        netif_set_down(netif);
-        vTaskDelay(pdMS_TO_TICKS(100));
-        netif_remove(netif);
-        /* The struct wireguard_device behind netif->state (every peer's
-         * keypairs; ~14.7 KB on the S3 build) was never released: only the
-         * netif around it was, so each stop/start cycle leaked it. */
-        wireguardif_free(netif);
-        free(netif);
+        wg_netif_ctx_t dctx = { .ml = ml, .netif = (struct netif *)ml->wg_netif };
+        wg_on_tcpip(wg_netif_detach_cb, &dctx);
+        wg_on_tcpip(wg_device_free_cb, &dctx);
+        free(dctx.netif);
     }
 
     ESP_LOGI(TAG, "WG Manager task exiting");

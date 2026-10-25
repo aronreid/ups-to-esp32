@@ -356,6 +356,7 @@ esp_err_t ml_noise_read_msg2(ml_noise_state_t *state, const uint8_t *msg, size_t
                                   NULL) != 0) {
         ESP_LOGE(TAG, "Noise msg2 auth tag verification failed");
         memset(k, 0, 32);
+        memset(state->local_ephemeral_private, 0, 32);   /* the handshake is over */
         return ESP_ERR_INVALID_MAC;
     }
     noise_mix_hash(state->h, msg + offset, ciphertext_len);
@@ -367,6 +368,9 @@ esp_err_t ml_noise_read_msg2(ml_noise_state_t *state, const uint8_t *msg, size_t
     state->handshake_complete = true;
 
     memset(k, 0, 32);
+    /* Both DHs that used the ephemeral private key are done: nothing may
+     * outlive the handshake that could be read back to recover its keys. */
+    memset(state->local_ephemeral_private, 0, 32);
     ESP_LOGI(TAG, "Noise handshake complete - transport keys derived");
     return ESP_OK;
 }

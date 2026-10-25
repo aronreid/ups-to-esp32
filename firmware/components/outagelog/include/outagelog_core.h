@@ -101,6 +101,33 @@ typedef struct {
 /* Find the end of the log in `nslots` records of mapped flash. */
 void olog_scan(const uint8_t *base, uint32_t nslots, olog_scan_t *out);
 
+/* ---- writing ---- */
+
+/* What a write left in its slot, read back through the map. */
+typedef enum {
+    OLOG_WR_GOOD,           /* the record is there and valid */
+    OLOG_WR_UNTOUCHED,      /* the slot still reads erased: nothing was programmed */
+    OLOG_WR_TORN,           /* something was programmed, but not the record */
+} olog_wr_res_t;
+
+#define OLOG_AHEAD_MAX       8                  /* slots failed writes may use */
+#define OLOG_BACKOFF_MIN_US  (1LL * 1000000)    /* the wait after a failure, doubling */
+#define OLOG_BACKOFF_MAX_US  (300LL * 1000000)  /* to this */
+
+typedef struct {
+    uint32_t ahead;         /* slots used by failed writes since the last good one */
+    int64_t  backoff_us;    /* the wait now, 0 while writes go in */
+    int64_t  retry_us;      /* no write before this */
+    bool     halted;        /* the flash keeps failing: no more writes this boot */
+} olog_wr_t;
+
+/* May a record be written now, into a slot whose sector would first have to
+ * be erased (`needs_erase`)? */
+bool     olog_wr_may(olog_wr_t *w, bool needs_erase, int64_t now_us);
+/* After a write (or a failed erase, as UNTOUCHED). Returns how many slots
+ * the log moves on: 1, or 0 to write the same slot again. */
+uint32_t olog_wr_done(olog_wr_t *w, olog_wr_res_t res, int64_t now_us);
+
 /* ---- the state machine ---- */
 
 typedef struct {
@@ -108,6 +135,7 @@ typedef struct {
     bool  onbatt;           /* OB */
     bool  lowbatt;          /* LB */
     bool  testing;          /* a self-test is running */
+    bool  clock;            /* the board's clock is set (SNTP) */
     float charge, load, runtime, vin, vbat;   /* UPS_VALUE_ABSENT if not reported */
 } olog_in_t;
 
@@ -125,6 +153,10 @@ typedef struct {
     /* Set by olog_resume(): an outage was open when this board went down. */
     bool       resume;
     uint8_t    resume_reason;   /* OLOG_END_POWER_LOST or OLOG_END_RESTART */
+    /* The first sample after the restart, seen on battery and held back
+     * until the clock is set (see olog_step). */
+    bool       held;
+    olog_rec_t held_rec;
 } olog_sm_t;
 
 /* Pick up an outage that was still open when the board went down. `last` is
@@ -136,7 +168,8 @@ void olog_resume(olog_sm_t *sm, const olog_rec_t *last, bool power_lost);
  * and returns how many. Each has type, flags, outage, uptime_s and readings
  * filled; the caller adds seq, boot and epoch -- except on an OLOG_F_COPIED
  * END, whose boot, uptime and epoch are the last record's and stay as given
- * -- then seals and appends it. */
+ * -- then seals and appends it. The epoch is for the record's uptime_s, not
+ * for now: a resumed sample can be held up to OLOG_RESUME_US for the clock. */
 int olog_step(olog_sm_t *sm, const olog_in_t *in, int64_t now_us, olog_rec_t out[2]);
 
 /* ---- the index ---- */
@@ -144,6 +177,7 @@ int olog_step(olog_sm_t *sm, const olog_in_t *in, int64_t now_us, olog_rec_t out
 typedef struct {
     uint32_t outage;
     uint32_t first_slot;    /* where its first record is */
+    uint32_t last_slot;     /* and its last */
     uint32_t start_epoch, end_epoch;   /* 0 unknown */
     uint32_t start_up, end_up;         /* uptime of first and last record */
     uint16_t start_boot, end_boot;
@@ -168,6 +202,14 @@ typedef struct {
 
 void olog_index_init(olog_index_t *ix, olog_outage_t *store, size_t cap, uint32_t min_seq);
 void olog_index_add(olog_index_t *ix, const olog_rec_t *r, uint32_t slot);
+/* Index every record on the ring in `nslots` of mapped flash, oldest first
+ * from the sector olog_scan() found. Returns the newest record, NULL if there
+ * is none; `*live` counts the records at or above the index's min_seq. */
+const olog_rec_t *olog_index_build(olog_index_t *ix, const uint8_t *base, uint32_t nslots,
+                                   const olog_scan_t *sc, uint32_t *live);
+/* The sector whose first slot is `first` is about to be erased: forget
+ * what goes with it. */
+void olog_index_forget(olog_index_t *ix, uint32_t first, uint32_t nslots);
 /* i = 0 is the newest. NULL past the end. */
 const olog_outage_t *olog_index_get(const olog_index_t *ix, size_t i);
 const olog_outage_t *olog_index_find(const olog_index_t *ix, uint32_t outage);

@@ -81,4 +81,27 @@ static inline void nut_quote(char *dst, size_t cap, const char *src)
     dst[o] = '\0';
 }
 
+/* How long a read may wait on a connection. Until it has completed a command
+ * only `first_s`; after that `idle_s`. A client that connects and sends
+ * nothing holds a worker for as little as it can. */
+static inline int nut_conn_timeout_s(bool seen_cmd, int first_s, int idle_s)
+{
+    return seen_cmd ? idle_s : first_s;
+}
+
+/* The line in `text` (lines end in "\n") that BEGINS with `want`, or NULL.
+ * Not strstr(): a USB device chooses its model string, and one named
+ * 'VAR ups ups.status ' would otherwise be found inside the line that quotes
+ * it, ahead of the real ups.status. */
+static inline const char *nut_find_line(const char *text, const char *want)
+{
+    size_t wl = strlen(want);
+    for (const char *p = text; p && *p; ) {
+        if (strncmp(p, want, wl) == 0) return p;
+        p = strchr(p, '\n');
+        if (p) p++;
+    }
+    return NULL;
+}
+
 #endif

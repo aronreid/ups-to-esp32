@@ -1,180 +1,121 @@
-# Rev A schematic specification
+# Rev A schematic, net by net
 
-Everything needed to draw the Rev A schematic in KiCad without making design
-decisions at the keyboard. Nets are named; connections are given by **pin
-function name**, not module pin number, because that is how KiCad symbols are
-wired and because transcribing pin numbers from memory is how boards get built
-wrong. Physical pin numbers are verified once, against datasheets, using the
-checklist at the end.
+Every net and pin of the Rev A board, as built. Connections are given by
+**pin function name** as well as pin number, because that is how KiCad
+symbols are wired. Physical pin numbers were verified against the part
+datasheets and against the KiCad symbols the schematic uses; the per-part
+tables record both. The schematic itself is [`schematic.pdf`](schematic.pdf).
 
-Companion to `hardware.md`, which holds the BOM, costing and layout constraints.
-
----
-
-## 1. Load switch: AP2171W, with FLAG
-
-**Superseded decision, recorded because the reasoning matters at order time.**
-
-A SOT-23-5 load switch has room for `IN`, `OUT`, `GND`, `EN` and **exactly one**
-of `ILIM` or `FLAG`. That was first worked out as an argument about the
-SY6280AAC; it is confirmed by the AP2171W, whose verified pinout is
-1=`OUT`, 2=`GND`, 3=`FLG`, 4=`EN`, 5=`IN`: FLAG, no ILIM.
-
-Rev A now uses the **AP2171W**, for a blunt reason: it has a KiCad symbol with a
-verified pinout, and the SY6280AAC does not. Inventing a pinout for a part that
-goes to fabrication is not a risk worth taking to save a few cents. Fault
-reporting comes back on GPIO5 as a result, and firmware carries
-`BOARD_HAS_VBUS_FAULT 1` again.
-
-**Checked against the datasheet.** The AP2171W limits at **1.5 A typical** (the datasheet's
-figure; a distributor listing saying 1.0 A is the *recommended continuous load*,
-not the limit). The polyfuse was raised from 500 mA to **2 A hold** so the switch
-limits first and the bridge survives a shorted UPS: the whole point of having a
-switch. That leaves only 5% margin over the 1.9 A fault case, which is tolerable
-rather than comfortable: into a dead short the AP2171W dissipates ~7 W in a
-SOT-23-5 and thermally duty-cycles within milliseconds, so the *average* fault
-current sits far below the limit, and a polyfuse needs seconds above hold to
-trip. `tools/test/test_power.py` asserts the relationship.
-
-### The original argument, for the record
-
-`hardware.md` assigns both an `ILIM` resistor and a `FLAG` output to an
-SY6280AAC in SOT-23-5. A 5-pin package cannot carry six functions: `IN`, `OUT`,
-`GND`, `EN`, `ILIM` and `FLAG`. One of them does not exist on the part. This
-holds regardless of the exact pinout, so it needs settling before the schematic
-is drawn.
-
-Three ways out:
-
-| Option | Keeps | Loses | Cost |
-|---|---|---|---|
-| **A. Keep SY6280AAC, drop FLAG** | adjustable current limit | fault reporting; GPIO5 freed | no change |
-| **B. Keep SY6280AAC, drop ILIM** | fault reporting | trip point fixed by the part | no change |
-| **C. Move to a SOT-23-6 switch** | both | none | +$0.02, new LCSC part |
-
-**Recommendation: A.** Firmware already detects a wedged UPS by counting failed
-polls and power-cycles VBUS on that basis: `ups_hid.c` does not need `FLAG` to
-do its job. An overcurrent event is self-protecting because the switch limits
-current whether or not anything is listening. Losing the fault line costs a
-diagnostic nicety; losing a correct trip point risks nuisance tripping on the
-UPS's inrush.
-
-The firmware change was one line, `BOARD_HAS_VBUS_FAULT 0` for Rev A.
-`board_vbus_fault` already returned false on boards without the line, so the
-web UI and status LEDs needed no change.
-
-The accepted cost: a genuine overcurrent is indistinguishable from a wedged UPS
-interface. Both look like failed polls and both get a VBUS power-cycle.
-
-**Option A was taken.** GPIO5 is left unconnected and brought to the expansion
-pads, and firmware already carries `BOARD_HAS_VBUS_FAULT 0` for Rev A.
+Companion to [`hardware.md`](hardware.md), which holds the pin map, power
+tree, layout constraints and the OLED header warning, and
+[`BOM.md`](BOM.md), which holds the parts.
 
 ---
 
-## 2. Decisions resolved
-
-Closing out `hardware.md`'s open questions:
-
-| # | Question | Decision |
-|---|---|---|
-| 1 | USB-C / USB-A LCSC codes | **Chosen and stock-checked :** `C165948` and `C2880618`. Re-check stock at order time. |
-| 2 | USB-A vertical or right-angle | **Right-angle.** A UPS is floor- or wall-adjacent; this wants to sit flat. |
-| 3 | ~~SY6280 ILIM value~~ | **Moot.** The AP2171W has no ILIM; its limit is fixed at 1.5 A, and the polyfuse was raised to 2 A to suit. |
-| 4 | OLED pull-ups with no module fitted | **Safe.** Two 4.7k to 3V3 idle high, drawing ~1.4mA total when a module is absent. One board build covers both cases. |
-| 5 | 2-pin 5V input header | **Dropped.** J5 pins 2 and 3 already carry 5 V and GND, and a bare header paralleling USB-C VBUS with no ORing diode lets one 5 V supply be pushed into another. |
-| 6 | Reverse-polarity / backfeed Schottky | **Omit.** A series Schottky costs 0.3–0.4 V off the 5 V rail. The AP2171W has **reverse current blocking** built in, which settles the backfeed question the original note deferred. |
-
----
-
-## 3. Net list
+## 1. Net list
 
 31 nets, of which these carry the design. `GND` is a plane on both layers.
 
 | Net | Members |
 |---|---|
-| `5V_RAW` | USB-C `VBUS` (all VBUS pins tied); 2-pin header pin 1; polyfuse pin A |
-| `+5V` | polyfuse pin B; AP2114H `VIN`; AP2171W `IN`; C4 22µF |
-| `+3V3` | AP2114H `VOUT` + tab; module `3V3`; CH340C `VCC` **and `V3`** (see §5); OLED header `VCC`; R3, R4, R5, R6, R12 pull-ups; C2 100µF, C5 22µF, C3/C6/C9 100nF |
-| `VBUS_A` | AP2171W `OUT`; USB-A `VBUS`; USBLC6_A `VBUS`; C7 100µF + C8 100nF |
+| `5V_RAW` | USB-C `VBUS` (all VBUS pins tied); USBLC6_C `VBUS`; polyfuse F1 pin A |
+| `+5V` | F1 pin B; AP2114H `VIN`; AP2171W `IN`; J5 pin 2; C4 22 µF |
+| `+3V3` | AP2114H `VOUT` + tab; module `3V3`; CH340C `VCC` **and `V3`** (see §3); J3 pin 1; J5 pin 1; R3, R4, R5, R6, R12 pull-ups; C2 100 µF, C5 22 µF, C3/C6/C9 100 nF |
+| `VBUS_A` | AP2171W `OUT`; USB-A `VBUS`; USBLC6_A `VBUS`; C7 100 µF + C8 100 nF |
 | `USB_DM` | module `IO19`; USBLC6_A `I/O1`; USB-A `D-` |
 | `USB_DP` | module `IO20`; USBLC6_A `I/O2`; USB-A `D+` |
 | `UART_TX` | module `TXD0` (IO43); CH340C `RXD` |
 | `UART_RX` | module `RXD0` (IO44); CH340C `TXD` |
 | `PROG_DM` | USB-C `D-` (both pairs tied); USBLC6_C `I/O1`; CH340C `UD-` |
 | `PROG_DP` | USB-C `D+` (both pairs tied); USBLC6_C `I/O2`; CH340C `UD+` |
-| `EN` | module `EN`; R_EN_PU to 3V3; C_EN 1µF to GND; SW_RESET to GND; Q1 collector |
-| `IO0` | module `IO0`; R_IO0_PU to 3V3; SW_BOOT to GND; Q2 collector |
-| `DTR` | CH340C `DTR#`; R_Q1B to Q1 base; Q2 emitter |
-| `RTS` | CH340C `RTS#`; R_Q2B to Q2 base; Q1 emitter |
-| `VBUS_EN` | module `IO4`; AP2171W `EN`; R11 100k **pull-down**, the switch must be off before firmware runs |
+| `EN` | module `EN`; R3 10k to 3V3; C1 1 µF to GND; SW1 RESET to GND; Q1 collector |
+| `IO0` | module `IO0`; R4 10k to 3V3; SW2 BOOT to GND; Q2 collector |
+| `DTR` | CH340C `DTR#`; R1 1k to Q1 base; Q2 emitter |
+| `RTS` | CH340C `RTS#`; R2 1k to Q2 base; Q1 emitter |
+| `VBUS_EN` | module `IO4`; AP2171W `EN`; R11 100k **pull-down**: the switch is off before firmware runs |
 | `VBUS_FAULT` | module `IO5`; AP2171W `FLG` (open drain, active low); R12 10k pull-up to `+3V3` |
-| `SDA` | module `IO8`; OLED header `SDA`; R_SDA_PU to 3V3 |
-| `SCL` | module `IO9`; OLED header `SCL`; R_SCL_PU to 3V3 |
-| `LED_STAT` | module `IO48`; R7 1k to D3 **yellow** anode (see §5 for why not green) |
+| `SDA` | module `IO8`; J3 pin 3; R5 4.7k to 3V3 |
+| `SCL` | module `IO9`; J3 pin 4; R6 4.7k to 3V3 |
+| `LED_STAT` | module `IO48`; R7 1k to D3 **yellow** anode |
 | `LED_FAULT` | module `IO47`; R8 1k to D4 red anode |
-| `EXP_IO10`–`EXP_IO13` | module `IO10`–`IO13`; J5 expansion header pins 4–7 |
+| `EXP_IO10` to `EXP_IO13` | module `IO10` to `IO13`; J5 pins 4 to 7 |
+| `CC1`, `CC2` | USB-C `CC1`, `CC2`; R9, R10 5.1k to GND, each its own net |
 
 `CC1` and `CC2` each get their own 5.1k to GND and go nowhere else. They are
-what make the connector a sink; without them no charger supplies 5V.
+what make the connector a sink; without them no charger supplies 5 V.
 
 ---
 
-## 4. Power tree
+## 2. Power tree
 
 ```
 USB-C VBUS ── polyfuse 2A hold ──┬── AP2114H-3.3 ── 3V3 ── module, CH340C,
- │ OLED, LEDs
+ │ OLED, LEDs, J5 pin 1
+ ├── J5 pin 2
  └── AP2171W ── VBUS_A ── USB-A ── UPS
  EN ← IO4 (active high, pulled down)
  FLG → IO5 (open drain, pulled up)
 ```
 
-The 2-pin 5 V input header was **dropped**: J5 pins 2 and 3 already carry 5 V and
-GND, and a bare header paralleling USB-C VBUS with no ORing diode lets one 5 V
-supply be pushed into another.
+Worst case on `5V` is about 500 mA: S3 350 mA transmit peak, CH340C 20 mA,
+OLED 20 mA when fitted, LEDs 10 mA, UPS interface under 100 mA.
 
-Worst case on `5V` is ~500mA: S3 ~350mA transmit peak, CH340C ~20mA, OLED ~20mA
-when fitted, LEDs ~10mA, UPS interface <100mA.
+There is no separate 5 V input header. J5 pins 2 and 3 carry 5 V and GND; a
+bare header paralleling USB-C VBUS with no ORing diode would let one 5 V
+supply be pushed into another, so none is fitted.
+
+No reverse-polarity or backfeed Schottky: a series diode costs 0.3 to 0.4 V
+off the 5 V rail, and the AP2171W blocks reverse current itself.
 
 ---
 
-## 5. Per-part connections
+## 3. Per-part connections
 
-### ESP32-S3-WROOM-1-N4
+### ESP32-S3-WROOM-1-N4 (U1)
 
 Pin numbers verified against KiCad's `RF_Module:ESP32-S3-WROOM-1` symbol (41
-pins), which is the symbol the schematic uses.
+pins), which is the symbol the schematic uses, and against the Espressif
+datasheet. The module needs 3.0 to 3.6 V and a supply good for 500 mA; it gets
+3.3 V from a 1 A regulator.
 
 | Pin | Symbol name | Net | Notes |
 |---|---|---|---|
 | 1, 40, 41 | `GND` | `GND` | all three, plus the footprint's thermal pad, multiple vias |
-| 2 | `3V3` | `3V3` | 100µF bulk **physically adjacent**, plus 100nF |
-| 3 | `EN` | `EN` | 10k to 3V3, 1µF to GND, tact switch to GND |
+| 2 | `3V3` | `3V3` | 100 µF bulk **physically adjacent**, plus 100 nF |
+| 3 | `EN` | `EN` | 10k to 3V3, 1 µF to GND, tact switch to GND |
 | 4 | `IO4` | `VBUS_EN` | AP2171W EN, **active high**, 100k pull-down so VBUS is off at boot |
 | 5 | `IO5` | `VBUS_FAULT` | AP2171W FLG, open drain active low, 10k pull-up |
 | 12 | `IO8` | `SDA` | 4.7k pull-up |
 | 13 | `USB_D-` (IO19) | `USB_DM` | fixed by silicon |
 | 14 | `USB_D+` (IO20) | `USB_DP` | fixed by silicon |
-| 15 | `IO3` | n/a | **leave unconnected**, strapping |
-| 16 | `IO46` | n/a | **leave unconnected**, strapping |
+| 15 | `IO3` | n/a | **unconnected**, strapping |
+| 16 | `IO46` | n/a | **unconnected**, strapping |
 | 17 | `IO9` | `SCL` | 4.7k pull-up |
+| 18 to 21 | `IO10` to `IO13` | `EXP_IO10` to `13` | J5 expansion header |
 | 24 | `IO47` | `LED_FAULT` | 1k series, red |
 | 25 | `IO48` | `LED_STAT` | 1k series, yellow |
-| 26 | `IO45` | n/a | **leave unconnected**, strapping |
-| 27 | `IO0` | `IO0` | 10k to 3V3, tact switch to GND, strapping |
-| 18–21 | `IO10`–`IO13` | `EXP_IO10`–`13` | J5 expansion header |
-| 28–31 | `IO35`–`IO38` | unconnected | free only because the N4 has no PSRAM |
+| 26 | `IO45` | n/a | **unconnected**, strapping |
+| 27 | `IO0` | `IO0` | 10k to 3V3, tact switch to GND, strapping, no capacitor |
+| 28 to 31 | `IO35` to `IO38` | unconnected | free only because the N4 has no PSRAM |
 | 36 | `RXD0` (IO44) | `UART_RX` | from CH340C TXD |
 | 37 | `TXD0` (IO43) | `UART_TX` | to CH340C RXD |
 
-Note the symbol exposes IO19/IO20 as `USB_D-`/`USB_D+`. `IO26`–`IO32` are not
-brought out by the module; the SPI flash consumes them.
+The symbol exposes IO19/IO20 as `USB_D-`/`USB_D+`. `IO26` to `IO32` are
+consumed by the module's SPI flash and are not brought out. `IO3`, `IO45` and
+`IO46` float so their internal pull-downs select 3.3 V `VDD_SPI` and normal
+boot.
 
-`IO26`–`IO32` are consumed by the module's SPI flash and are not brought out.
+Two Espressif checklist recommendations are not followed, on purpose. There
+is no 499 Ω series resistor on U0TXD: the line runs a few centimetres to a
+USB-serial bridge on the same board at 115200 baud, and the radio is inside a
+pre-certified module. If the board ever goes for formal emissions testing,
+this is the first thing to add. There are no series resistor or capacitor
+footprints on the USB lines: that guidance is aimed at high-speed USB, and
+this board is full speed only.
 
-### CH340C (SOP-16)
+### CH340C (U2, SOP-16)
 
-Verified against KiCad's `Interface_USB:CH340C` symbol.
+Verified against KiCad's `Interface_USB:CH340C` symbol and the WCH datasheet.
 
 | Pin | Name | Net |
 |---|---|---|
@@ -184,56 +125,45 @@ Verified against KiCad's `Interface_USB:CH340C` symbol.
 | 4 | `V3` | **`3V3`** (see note) |
 | 5 | `UD+` | `PROG_DP` |
 | 6 | `UD-` | `PROG_DM` |
-| 7, 8 | `NC` | unconnected: confirms the **C** variant's internal crystal |
+| 7, 8 | `NC` | unconnected: the **C** variant has an internal crystal |
 | 13 | `~DTR` | `DTR` |
 | 14 | `~RTS` | `RTS` |
 | 16 | `VCC` | `3V3` |
-| 9–12, 15 | `~CTS`, `~DSR`, `~RI`, `~DCD`, `R232` | unconnected |
+| 9 to 12, 15 | `~CTS`, `~DSR`, `~RI`, `~DCD`, `R232` | unconnected |
 
-The symbol types `V3` as a power **output**, which is the 5V-operation case
-where it sources 3.3V. At 3.3V operation it is an input and ties to `VCC`.
+**The `V3` pin behaves differently by supply voltage.** At 3.3 V operation
+it is an input and ties to `VCC`, which is the datasheet's own instruction;
+at 5 V it is an output and needs 100 nF to GND instead. This design runs the
+CH340C at **3.3 V**, so `V3` ties to `3V3`. That also means `TXD`/`RXD` are
+3.3 V logic and need no level shifting to the S3, which is why the part is on
+the 3.3 V rail. The KiCad symbol types `V3` as a power output, which is the
+5 V case; expect ERC to remark on it. The part draws 4 to 12 mA.
 
-**The `V3` pin is a classic failure.** It behaves differently by supply voltage:
-tie `V3` to `VCC` when running the part at 3.3V, or decouple it with 100nF to
-GND when running at 5V. This design runs the CH340C at **3.3V**, so `V3` ties to
-`3V3`. That also means `TXD`/`RXD` are 3.3V logic and need no level shifting to
-the S3, which is why the part is on the 3.3V rail in the first place.
+`TXD`/`RXD` cross: the CH340C's TXD drives the module's RXD0.
 
-Note `TXD`/`RXD` cross: the CH340C's TXD drives the module's RXD0.
-
-### Auto-reset (2 × MMBT3904, esptool-compatible)
+### Auto-reset (Q1, Q2: 2 x MMBT3904, esptool-compatible)
 
 Verified against KiCad's `Transistor_BJT:MMBT3904` (parent `Q_NPN_BEC`):
 **pin 1 = B, pin 2 = E, pin 3 = C.**
 
 | Transistor | Base (1) | Emitter (2) | Collector (3) |
 |---|---|---|---|
-| Q1 | `DTR` via 1k | `RTS` | `EN` |
-| Q2 | `RTS` via 1k | `DTR` | `IO0` |
+| Q1 | `DTR` via R1 1k | `RTS` | `EN` |
+| Q2 | `RTS` via R2 1k | `DTR` | `IO0` |
 
-The cross-coupled emitters are the whole trick: both transistors stay off when
-DTR and RTS are at the same level, so a normal serial session never resets the
-board. Only the opposing-level sequence esptool drives pulls `EN` or `IO0` low.
+The cross-coupled emitters are the whole trick: both transistors stay off
+when DTR and RTS are at the same level, so a normal serial session never
+resets the board. Only the opposing-level sequence esptool drives pulls `EN`
+or `IO0` low. The CH340C drives each base through 1 kΩ, about 2.6 mA, far
+more than the collectors' 0.3 mA needs to saturate.
 
-### AP2114H-3.3 (SOT-223)
+### AP2114H-3.3 (U3, SOT-223)
 
 Verified against the Diodes AP2114 datasheet pin table: the **H** package is
-**1 = GND, 2 = VOUT, 3 = VIN**, tab = `VOUT`. The schematic uses KiCad's generic
-`Regulator_Linear:AP1117-33` symbol, which has identical pin numbering; the
-*value* is what reaches the BOM. Give the tab ≥100mm² of pour, and note the pour
-is on the *output* rail.
-
-**Order the H, never the HA.** `AP2114HA` is the same SOT-223 with
-**1 = VIN, 2 = GND, 3 = VOUT**: fitting it puts the input rail onto ground. Both
-are stocked at LCSC. `tools/test/test_bom.py` pins `C150716`.
-
-**Why not the AMS1117**, which this was until : same package, same
-pinout, but 1200 mV of dropout against the AP2114H's 450 mV. USB may legally
-deliver 4.75 V at the port and a thin metre of cable at half an amp costs another
-200 mV, which left the AMS1117 with **10 mV** of headroom, on a part feeding a
-chip that draws 350 mA bursts every time it transmits. That is the most reported
-failure of AMS1117-powered ESP32 boards, and it presents as random resets that
-look like a firmware bug. `tools/test/test_power.py` now checks this headroom.
+**1 = GND, 2 = VOUT, 3 = VIN**, tab = `VOUT`. The schematic uses KiCad's
+generic `Regulator_Linear:AP1117-33` symbol, which has identical pin
+numbering; the *value* is what reaches the BOM. The tab has at least 100 mm²
+of pour, and the pour is on the *output* rail.
 
 | Pin | Name | Net |
 |---|---|---|
@@ -241,11 +171,21 @@ look like a firmware bug. `tools/test/test_power.py` now checks this headroom.
 | 2 | `VO` + tab | `3V3` |
 | 3 | `VI` | `5V` |
 
-### AP2171W (SOT-23-5)
+**Order the H, never the HA.** `AP2114HA` is the same SOT-223 with
+**1 = VIN, 2 = GND, 3 = VOUT**: fitting it puts the input rail onto ground.
+Both are stocked at LCSC. The AP2114H is also chosen over the AMS1117, which
+shares the package and pinout, for dropout: 450 mV against 1200 mV. See
+[`BOM.md`](BOM.md), *Parts that must not be substituted*.
+
+### AP2171W (U4, SOT-23-5)
 
 Verified against KiCad's `Power_Management:AP2171W` and the Diodes datasheet:
-**1 = OUT, 2 = GND, 3 = FLG, 4 = EN, 5 = IN.** No `ILIM`: the limit is fixed at
-1.5 A typical by the part.
+**1 = OUT, 2 = GND, 3 = FLG, 4 = EN, 5 = IN.** There is no `ILIM` pin; the
+limit is fixed by the part at 1.5 A typical (1.1 A minimum, 1.9 A maximum).
+Input range 2.7 to 5.5 V. `EN` reads high above 2.0 V and gets 3.3 V. `FLG`
+is open drain, active low on over-current or over-temperature, with a 7 ms
+deglitch. The output rises in 0.6 ms typical, and the switch blocks reverse
+current.
 
 | Pin | Signal | Net |
 |---|---|---|
@@ -255,114 +195,107 @@ Verified against KiCad's `Power_Management:AP2171W` and the Diodes datasheet:
 | 4 | `EN` | `VBUS_EN`, **active high**, 100k pull-down |
 | 5 | `IN` | `+5V` |
 
+Firmware reads `VBUS_FAULT` active low (`BOARD_HAS_VBUS_FAULT 1` in
+`components/board`) and drives `VBUS_EN` high to power the UPS.
+
 **Order the AP217 1W, never the AP216 1W.** They share the package and the
-pinout and differ *only* in enable polarity: AP2161 is active **low**, so with
-R11 pulling `EN` to ground it would sit switched on at power-up, and
-`board_vbus_set(true)` driving the pin high would turn VBUS **off**. The UPS
-would never enumerate and the power-cycle recovery would run backwards. Both are
-stocked at LCSC; `tools/test/test_bom.py` pins `C110466`.
+pinout and differ *only* in enable polarity: AP2161 is active **low**, so
+with R11 pulling `EN` to ground it would sit switched on at power-up, and
+firmware driving the pin high would turn VBUS **off**. The UPS would never
+enumerate and the power-cycle recovery would run backwards. Both are stocked
+at LCSC.
 
-### USBLC6-2SC6 ×2
+### USBLC6-2SC6 x2 (D1, D2)
 
-One per connector, placed **on the connector side** of the pair, never the MCU
-side. `VBUS` pin to that connector's 5V net, `GND` to ground, `I/O1`/`I/O2` in
-series with D-/D+.
+One per connector, placed **on the connector side** of the pair, never the
+MCU side. `VBUS` pin to that connector's 5 V net, `GND` to ground,
+`I/O1`/`I/O2` in series with D-/D+.
 
-Verified against KiCad's `Power_Protection:USBLC6-2SC6` (parent `USBLC6-2P6`):
-**1 = I/O1, 2 = GND, 3 = I/O2, 4 = I/O2, 5 = VBUS, 6 = I/O1.** Pins 1/6 are the
-same line and 3/4 are the other, which is what lets the part sit in-line with
-the pair without stubs: route in on 1, out on 6.
+Verified against KiCad's `Power_Protection:USBLC6-2SC6` (parent `USBLC6-2P6`)
+and the ST datasheet: **1 = I/O1, 2 = GND, 3 = I/O2, 4 = I/O2, 5 = VBUS,
+6 = I/O1.** Pins 1/6 are the same line and 3/4 are the other, which is what
+lets the part sit in-line with the pair without stubs: route in on 1, out on
+6. Reverse standoff 5.25 V, breakdown 6.1 V; 5.25 V is exactly USB's maximum,
+which is the point of the part. Leakage at that voltage is tens of nanoamps.
 
 | Instance | I/O1 (1, 6) | I/O2 (3, 4) | VBUS (5) | GND (2) |
 |---|---|---|---|---|
-| USBLC6_C (USB-C) | `PROG_DM` | `PROG_DP` | `5V_RAW` | `GND` |
-| USBLC6_A (USB-A) | `USB_DM` | `USB_DP` | `VBUS_A` | `GND` |
+| D1, USBLC6_C (USB-C) | `PROG_DM` | `PROG_DP` | `5V_RAW` | `GND` |
+| D2, USBLC6_A (USB-A) | `USB_DM` | `USB_DP` | `VBUS_A` | `GND` |
 
 ### Connectors
 
-**USB-C 16P (sink):** all `VBUS` pins tied to `5V_RAW`; all `GND` tied; `D+`
-pairs tied together, `D-` pairs tied together, to `PROG_DP`/`PROG_DM`; `CC1` and
-`CC2` each 5.1k to GND; `SBU1`/`SBU2` unconnected; shield to `GND`.
+**J1, USB-C 16P (sink), HRO TYPE-C-31-M-12:** all `VBUS` pins tied to
+`5V_RAW`; all `GND` tied; `D+` pairs tied together, `D-` pairs tied together,
+to `PROG_DP`/`PROG_DM`; `CC1` and `CC2` each 5.1k to GND; `SBU1`/`SBU2`
+unconnected; shield to `GND`.
 
-**USB-A right-angle (host):** `VBUS` → `VBUS_A`, `D-` → `USB_DM`,
-`D+` → `USB_DP`, `GND` → `GND`, shield to `GND`.
+**J2, USB-A right-angle (host), XKB U231-091N-4BLRA00-S:** `VBUS` to
+`VBUS_A`, `D-` to `USB_DM`, `D+` to `USB_DP`, `GND` to `GND`, shield to
+`GND`. The five SuperSpeed contacts are unconnected.
 
-**OLED header, 4-pin 2.54mm:** `VCC` → `3V3`, `GND` → `GND`, `SDA`, `SCL`.
-Through-hole. Economic PCBA fits these by hand ($3.50 labour plus $0.0173 a
-joint), so it is a few cents on top of a once-per-order fee, not a blocker.
+**J3, OLED socket, 4-pin 2.54 mm female, from pin 1:** `3V3`, `GND`, `SDA`,
+`SCL`. This is not the order most 0.96" SSD1306 modules print; read
+[`hardware.md`](hardware.md), *OLED header J3*, before plugging one in. The
+two 4.7k pull-ups idle high with no module fitted, so one board build covers
+both cases.
+
+**J5, expansion, 7-pin 2.54 mm male, from pin 1:** `3V3`, `5V`, `GND`,
+`IO10`, `IO11`, `IO12`, `IO13`.
+
+J3 and J5 are through-hole and are not in the placement file.
 
 ---
 
-## 6. Decoupling
+## 4. Decoupling
 
 | Location | Parts |
 |---|---|
-| Module `3V3` | C5 22µF + C9 100nF, as close as the RESET button allows (~11mm) |
-| Regulator in / out | C4 22µF in, C2 100µF out, + C3 100nF |
-| `VBUS_A` | C7 **100µF** + C8 100nF, at the USB-A connector |
-| CH340C `VCC` | 100nF |
-| `EN` | 1µF to GND (with the 10k pull-up) |
-| Each USBLC6 | 100nF on its VBUS pin |
-| OLED header `VCC` | 100nF |
+| Module `3V3` | C5 22 µF + C9 100 nF, as close as the RESET button allows (about 11 mm) |
+| Regulator in / out | C4 22 µF in, C2 100 µF out, + C3 100 nF |
+| `VBUS_A` | C7 **100 µF** + C8 100 nF, at the load switch and USB-A connector |
+| CH340C `VCC` | C6 100 nF |
+| `EN` | C1 1 µF to GND (with the 10k pull-up) |
 
-Bulk capacitance at the module's 3V3 pin is the single most important passive on
-the board. Wi-Fi transmit bursts are why ESP32 designs brown out.
+Bulk capacitance at the module's 3V3 pin is the single most important passive
+on the board. Wi-Fi transmit bursts are why ESP32 designs brown out.
 
 **Every capacitance here is a nominal that has to be derated before it means
-anything.** Class-II ceramics lose capacitance under DC bias, worst near their
-rating: C7's 100µF 6.3V part measures nearer 38µF on a 5V rail. Voltage ratings
-are part of the value in the schematic for exactly this reason, and
-`tools/test/test_power.py` derates before judging anything. See `BOM.md`.
+anything.** Class-II ceramics lose capacitance under DC bias, worst near
+their rating: C7's 100 µF 6.3 V part measures nearer 38 µF on a 5 V rail.
+Voltage ratings are part of the value in the schematic for exactly this
+reason. See [`BOM.md`](BOM.md), *Capacitor voltage ratings*.
 
 ---
 
-## 7. Verify before ordering
+## 5. Checks before ordering
 
-**Pinouts, all verified, against primary datasheets as well as the symbols:**
+Pinouts, verified against primary datasheets as well as the KiCad symbols:
 
-- [x] **ESP32-S3-WROOM-1**: Espressif datasheet. Pin 36 is `RXD0`, 37 is `TXD0`; IO19/20 are `USB_D-`/`D+`.
-- [x] **CH340C**: 3.3V operation with `V3` tied to `VCC` is the datasheet's own instruction. Draws 4–12mA.
-- [x] **USBLC6-2SC6**: standoff 5.25V, breakdown 6.1V. 5.25V is exactly USB's maximum, which is the point of the part.
-- [x] **AP2114H-3.3**: Diodes datasheet pin table. H package, tab is `VOUT`. **Not HA.**
-- [x] **AP2171W**: Diodes datasheet. 1=OUT, 2=GND, 3=FLG, 4=EN, 5=IN, enable **active high**. **Not AP2161W.**
-- [x] **MMBT3904**: 1=B, 2=E, 3=C. Cross-coupled emitters give the esptool truth table.
-- [x] **Connector pinouts**: `tools/test/test_connectors.py` checks J1 and J2 against the USB spec on every build, including that CC1 and CC2 stay separate nets.
+- **ESP32-S3-WROOM-1**: pin 36 is `RXD0`, 37 is `TXD0`; IO19/20 are
+  `USB_D-`/`D+`.
+- **CH340C**: 3.3 V operation with `V3` tied to `VCC`.
+- **USBLC6-2SC6**: standoff 5.25 V, breakdown 6.1 V.
+- **AP2114H-3.3**: H package, tab is `VOUT`. **Not HA.**
+- **AP2171W**: 1 = OUT, 2 = GND, 3 = FLG, 4 = EN, 5 = IN, enable **active
+  high**. **Not AP2161W.**
+- **MMBT3904**: 1 = B, 2 = E, 3 = C.
+- **J1 and J2** against the USB specification, including that CC1 and CC2 stay
+  separate nets.
 
-Electrical suitability was audited separately. Pinout is not the same question,
-and the AMS1117's dropout proved it. See **`docs/datasheet-audit.md`**.
+Needs a human with a browser, every order:
 
-**Still needs a human with a browser:**
+- **Placement rotation** against JLC's assembly preview; the preview is the
+  only authority. See [`jlcpcb.md`](jlcpcb.md).
+- **D1 to D4 polarity** against the render. Pin 1 is the cathode; D3 and D4
+  carry a bar across the cathode end on silk.
+- **Basic vs Extended** per BOM line.
 
-- [ ] **CPL rotation** against JLC's assembly preview. `tools/test/check_cpl_rotation.py` lists the placements in package families where KiCad and JLC disagree; the preview is the only authority.
-- [ ] **D1–D4 polarity** against the render. Each carries a pin-1 dot on silk (pin 1 is the cathode); the stock footprint marks are kept as well.
-- [ ] **Basic vs Extended** per BOM line: JLC charges ~$3 per unique extended part per order.
+ERC flags the intentionally unconnected pins (`IO3`, `IO45`, `IO46`, the
+CH340C's unused modem lines, `SBU1`/`SBU2`). They carry no-connect flags
+rather than a suppressed rule, so a forgotten net still shows up.
 
-Ordered connectors, stock checked :
-
-| Part | Chosen | LCSC |
-|---|---|---|
-| USB-C 16P sink | HRO TYPE-C-31-M-12 | `C165948` |
-| USB-A right-angle | XKB U231-091N-4BLRA00-S (USB 3.0 9P, used as 2.0, the smallest SMD A receptacle available) | `C2880618` |
-
-## 8. ERC and DFM checks
-
-Once drawn, these are mechanical:
-
-```sh
-bash tools/test/run-all.sh # 16 checks, ERC and netlist among them
-```
-
-The BOM is **not** exported from the schematic with `kicad-cli`. `tools/gen-bom.py`
-derives `hardware/bom/bom.csv` and `cpl.csv` from the same table that generates
-the schematic, on every build, because a hand-exported BOM sat stale here for
-days and still named the AP2161W when it was finally read.
-
-Expect ERC to flag the intentionally unconnected pins (`IO3`, `IO45`, `IO46`,
-CH340C's unused modem lines, `SBU1`/`SBU2`). Mark them with no-connect flags
-rather than suppressing the rule, so a genuinely forgotten net still shows up.
-
-Before ordering, confirm against `hardware.md` §layout: antenna keepout with the
-module at a board edge and no copper beneath it, D+/D- routed as tight matched
-pairs over continuous ground, and ≥100mm² of copper on the regulator tab.
-There are **no mounting holes**: the enclosure uses case clips, to keep the
-board at 36 × 58 mm.
+Layout, from [`hardware.md`](hardware.md): antenna keep-out with the module at
+a board edge and no copper beneath it, D+/D- as tight matched pairs over
+continuous ground, at least 100 mm² of copper on the regulator tab, and no
+mounting holes: the enclosure holds the 36 x 58 mm board by its edges.

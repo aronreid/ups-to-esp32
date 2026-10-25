@@ -88,6 +88,9 @@ typedef struct {
     uint32_t node[HID_PATH_MAX_DEPTH];
 } hid_path_t;
 #define HID_MAX_PATHS 64
+/* Instances read per Main item; Report Count above it still advances the bit
+ * cursor but produces no more fields (NUT has the same limit). */
+#define HID_MAX_REPORT_COUNT 255
 
 /* A real APC Back-UPS RS 1000G yields 86 power/battery fields across 44 report
  * IDs, so 48 silently truncated. A PowerCOM (0d9f:0004) yields 189 once

@@ -64,7 +64,8 @@ esp_err_t outagelog_clear(void);
 /* UTC seconds now, or 0 if the board's clock has not been set. */
 uint32_t outagelog_epoch_now(void);
 
-/* This boot's number, counted in NVS by outagelog_start(); 0 before it. */
+/* This boot's number, counted in NVS by outagelog_start(); 0 before it, or
+ * if NVS would not keep it: 0 is "unknown", never the same boot as another. */
 uint16_t outagelog_boot(void);
 
 #endif /* CONFIG_UPSA_OUTAGE_LOG */

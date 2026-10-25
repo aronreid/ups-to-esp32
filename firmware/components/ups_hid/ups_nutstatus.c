@@ -11,6 +11,7 @@
 void ups_nutstatus_apply(uint32_t *bits, int token, bool clear)
 {
     if (token < 0 || token >= NST_COUNT) return;
+    if (token == NST_ONLINE || token == NST_OFFLINE) *bits |= NST_POWER_SEEN;
     /* "Only neuter the other if we know the opposite to be true." */
     if (!clear) {
         if (token == NST_ONLINE)          *bits &= ~NST(NST_OFFLINE);
@@ -42,6 +43,7 @@ void ups_nutstatus_string(uint32_t b, int charge, char *out, size_t cap)
     if (b & NST(NST_OFFLINE)) word(out, cap, "OB");
     if (!(b & NST(NST_ONLINE))) {
         if (b & NST(NST_OFFLINE))      word(out, cap, "OB");
+        else if (b & NST_POWER_SEEN)   word(out, cap, "OB");  /* a lookup cleared ONLINE */
         else if (b & NST(NST_DISCHRG)) word(out, cap, "OB");  /* no power state, discharging */
     } else if (b & NST(NST_DISCHRG)) {
         word(out, cap, "OL");          /* onlinedischarge_* off: NUT's default */

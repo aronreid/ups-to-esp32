@@ -1,8 +1,7 @@
 # Reference captures
 
 A real UPS's USB HID report descriptor, decoded, with the NUT variable mapping
-derived from it. Kept because the firmware's parser is tested against it (see
-`tools/test/test_parser.py` and `tools/test/test_descriptor.py`), and because a
+derived from it. Kept because the firmware's parser is checked against it, and because a
 worked example of a Power Device descriptor is hard to come by.
 
 | File | What it is |
@@ -19,4 +18,4 @@ nothing the VID, PID and model string do not.
 
 Host-side `ioreg` and `system_profiler` dumps are deliberately not committed:
 they carry the capturing machine's own serial numbers and account details.
-`tools/capture-ups.sh` writes them locally and `.gitignore` keeps them there.
+`.gitignore` keeps them out.

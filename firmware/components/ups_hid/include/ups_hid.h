@@ -10,7 +10,7 @@
  * Owns the whole device lifecycle: enumerate, fetch and parse the report
  * descriptor, then poll Feature reports on an interval. Survives the UPS being
  * unplugged, replugged or power-cycled mid-session without a reboot -- that is
- * a hard requirement, not a nicety.
+ * a hard requirement, not a nicety (project requirement).
  */
 esp_err_t ups_hid_start(void);
 
@@ -73,6 +73,12 @@ esp_err_t ups_hid_quiet(bool quiet);
 /* What this boot lets USB do after repeated crashes with a UPS attached
  * (usb_guard.h): 0 normal, 1 enumerated but not polled, 2 USB off. */
 int ups_hid_guard_level(void);
+
+/* True when the USB polling task has not been round its loop for a minute:
+ * stuck inside ESP-IDF's USB host driver, where nothing in this firmware can
+ * unblock it. The caller restarts the board. False before the task starts and
+ * when USB is off. */
+bool ups_hid_task_hung(void);
 
 /* NUT variables from NUT's per-vendor tables (ups_vartab.h), beyond the fixed
  * set in ups_data_t. Count includes ones not read yet; _get() returns false

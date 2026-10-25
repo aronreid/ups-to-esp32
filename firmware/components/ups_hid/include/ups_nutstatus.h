@@ -27,13 +27,20 @@ enum {
 };
 #define NST(x) (1u << (x))
 
+/* Not one of NUT's tokens: set once any lookup has set or cleared ONLINE or
+ * OFFLINE, so the bits say whether the UPS reported its power state at all.
+ * NUT says OB whenever ONLINE is clear; this port keeps "" (stale) for a UPS
+ * that never reported one, and OB once it has. */
+#define NST_POWER_SEEN NST(NST_COUNT)
+_Static_assert(NST_COUNT < 32, "NST_POWER_SEEN needs a free bit");
+
 /* process_boolean_info(): set or clear one token, and neuter its opposite
  * where NUT does (online/offline, fullycharged/notfullycharged). */
 void ups_nutstatus_apply(uint32_t *bits, int token, bool clear);
 
 /* ups_status_set(): the ups.status words. `charge` is battery.charge, or -1
- * if unknown (CHRG then needs a FullyCharged usage). Empty if the UPS gives
- * no power state and is not discharging. */
+ * if unknown (CHRG then needs a FullyCharged usage). Empty if the UPS has
+ * never given a power state and is not discharging. */
 void ups_nutstatus_string(uint32_t bits, int charge, char *out, size_t cap);
 
 /* ups_alarm_set(): the ups.alarm text, "" for none. */
