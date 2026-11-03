@@ -104,6 +104,10 @@ int         ups_hid_modbus_state(void);
 bool ups_hid_nut_status(char *status, size_t scap, char *alarm, size_t acap,
                         const char **reason);
 
+/* The NUT status tokens (ups_nutstatus.h NST() bits) behind ups_hid_nut_status(),
+ * published with it. False when that is false. */
+bool ups_hid_nut_bits(uint32_t *bits);
+
 /* UPS_CMD_BATTERY_DATE takes the HID packed form: bits 0-4 day, 5-8 month,
  * 9-15 year since 1980. ESP_OK means the UPS ACKed the transfer, NOT that it
  * kept the value -- read battery_mfr_date back to find out. */

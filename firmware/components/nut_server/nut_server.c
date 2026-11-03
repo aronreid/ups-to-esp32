@@ -1013,6 +1013,16 @@ static void nut_listen_task(void *arg)
 
 int nut_server_clients(void) { return (int)s_clients; }
 
+bool nut_server_ups_status(const ups_data_t *d, char *status, size_t cap)
+{
+    if (stale(d)) {
+        if (cap) status[0] = '\0';
+        return false;
+    }
+    nut_status_string(d, status, cap);
+    return true;
+}
+
 const char *nut_server_ups_name(void) { return NUT_UPS_NAME; }
 
 esp_err_t nut_server_start(uint16_t port)

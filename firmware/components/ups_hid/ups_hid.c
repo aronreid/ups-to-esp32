@@ -1266,6 +1266,7 @@ static uint32_t s_st_bits;                  /* NUT's ups_status: persists */
 static bool     s_nst_valid;                /* readers take s_lock */
 static char     s_nst_status[64], s_nst_alarm[200];
 static const char *s_nst_reason;
+static uint32_t s_nst_bits;                 /* the tokens behind them, for SNMP's alarms */
 
 /* Another table variable's current value, for the corrections that depend on
  * one (a CyberPower's battery.voltage on its battery.voltage.nominal). Runs in
@@ -1462,6 +1463,7 @@ static void nst_publish(float charge)
         strlcpy(s_nst_status, st, sizeof(s_nst_status));
         strlcpy(s_nst_alarm, al, sizeof(s_nst_alarm));
         s_nst_reason = ups_nutstatus_transfer_reason(s_st_bits);
+        s_nst_bits = s_st_bits;
         s_nst_valid = true;
     }
     xSemaphoreGive(s_lock);
@@ -1512,6 +1514,16 @@ bool ups_hid_nut_status(char *status, size_t scap, char *alarm, size_t acap, con
         strlcpy(alarm, s_nst_alarm, acap);
         *reason = s_nst_reason;
     }
+    xSemaphoreGive(s_lock);
+    return ok;
+}
+
+bool ups_hid_nut_bits(uint32_t *bits)
+{
+    if (!s_lock) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool ok = s_nst_valid;
+    if (ok) *bits = s_nst_bits;
     xSemaphoreGive(s_lock);
     return ok;
 }

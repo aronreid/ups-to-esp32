@@ -9,7 +9,10 @@
 #ifndef UPSA_NUT_SERVER_H
 #define UPSA_NUT_SERVER_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include "esp_err.h"
+#include "ups_data.h"
 
 #define NUT_DEFAULT_PORT 3493
 
@@ -22,5 +25,10 @@ esp_err_t nut_server_start(uint16_t port);
  * rather than guessed. */
 int nut_server_clients(void);
 const char *nut_server_ups_name(void);
+
+/* ups.status exactly as a NUT client would get it, and true; or false (and
+ * "") when NUT would answer DATA-STALE. Lets SNMP agree with NUT about what
+ * the UPS is doing, on the same rules, without a second copy of them. */
+bool nut_server_ups_status(const ups_data_t *d, char *status, size_t cap);
 
 #endif /* UPSA_NUT_SERVER_H */

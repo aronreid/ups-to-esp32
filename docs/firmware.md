@@ -318,6 +318,9 @@ network with no internet route.
 | `/api/auth/login` | POST | `{user, pass}` → `{token}` |
 | `/api/auth/logout` | POST | forget this browser's token |
 | `/api/auth/set` | POST | `{user, pass}` creates the login (the first time, no login needed) or changes it |
+| `/api/snmp` | GET | SNMP settings and counters; never the community |
+| `/api/snmp` | POST | `{agent, traps, community, trap_host, trap_port, location, contact}`, every field optional; an empty community keeps the saved one |
+| `/api/snmp/test` | POST | send a warmStart trap to the saved receiver |
 
 Every POST is refused if a browser sent it from another page (its `Origin`
 names a different host): otherwise any web page open anywhere on the LAN could
@@ -569,6 +572,112 @@ scrape_configs:
   - job_name: ups
     static_configs:
       - targets: ["ups-esp32-XXXX.local:80"]
+```
+
+## SNMP
+
+`components/snmp` is an SNMP v2c agent on UDP 161 and a trap sender, for
+monitoring tools that speak SNMP rather than NUT (LibreNMS, PRTG, Zabbix,
+Observium, Nagios). Both are **off** until the owner turns them on in the SNMP
+card on the Connect page, and neither works without a community the owner
+sets: there is no default `public`. The protocol and the MIB are in
+`snmp_core.c`, which has no ESP-IDF code; `snmp.c` holds the settings and the
+task.
+
+**Read only.** A SET is answered `notWritable` (`noSuchName` to v1) and changes
+nothing. The community crosses the network in clear text, so anything that
+could turn the UPS's outlets off stays behind the login and NUT. SNMPv1 GET and
+GETNEXT are answered too; SNMPv3 is not.
+
+**What it answers.** The MIB-2 system group (`sysDescr` names the board and
+firmware, `sysObjectID` is the UPS-MIB, `sysName` the hostname, `sysLocation`
+and `sysContact` from the page) and the RFC 1628 UPS-MIB:
+
+| Group | Objects |
+|---|---|
+| `upsIdent` | manufacturer, model, UPS firmware (`ups.firmware`), board firmware, name |
+| `upsBattery` | status, seconds on battery, minutes remaining, charge, voltage, temperature |
+| `upsInput` | line bads (transfers to battery since start-up), one input line: frequency, voltage, current |
+| `upsOutput` | source, frequency, one output line: voltage, current, power, load |
+| `upsAlarm` | alarms present, and the alarm table |
+| `upsTest` | test id (only "no tests initiated"), spin lock, results summary and detail, start time, elapsed time |
+| `upsConfig` | nominal input voltage and frequency, nominal output voltage and frequency, rated VA, rated power, low battery time, audible alarm, low and high transfer voltages |
+
+Values come from the same snapshot as NUT and are judged by the same rules:
+`nut_server_ups_status()` gives SNMP NUT's own `ups.status`, or says NUT would
+answer DATA-STALE. A value the UPS does not report is **absent**
+(`noSuchInstance`, and left out of a walk), never 0. `upsOutputPower` is the
+measured figure only, never load times rating. While the UPS cannot be read,
+readings are absent, `upsBatteryStatus` is `unknown`, and the alarms the UPS
+last reported stay in the table alongside `upsAlarmCommunicationsLost`:
+clearing them would tell a receiver "back on mains" that nobody saw.
+`upsSecondsOnBattery` follows that held alarm, so it keeps counting.
+`upsEstimatedMinutesRemaining` is at least 1 (its type is PositiveInteger). A test's
+start and elapsed time are known only for a test the board saw begin.
+
+| `ups.status` / reading | Alarm (`upsWellKnownAlarms`) |
+|---|---|
+| `OB` | `upsAlarmOnBattery` (2) |
+| `LB` | `upsAlarmLowBattery` (3) |
+| `RB` | `upsAlarmBatteryBad` (1) |
+| `OVER` | `upsAlarmOutputOverload` (8) |
+| `BYPASS` | `upsAlarmOnBypass` (9) |
+| `OFF` | `upsAlarmUpsOutputOff` (14) |
+| `CAL`, or a test running | `upsAlarmTestInProgress` (24) |
+| last test failed | `upsAlarmDiagnosticTestFailed` (19) |
+| cannot read the UPS | `upsAlarmCommunicationsLost` (20), after a 90 s start-up grace |
+| `ups.alarm` "Temperature too high!" | `upsAlarmTempBad` (5) |
+| `ups.alarm` "Battery charger fail!" | `upsAlarmChargerFailed` (13) |
+| `ups.alarm` "Fan failure!" | `upsAlarmFanFailure` (16) |
+| `ups.alarm` "Internal UPS fault!" | `upsAlarmGeneralFault` (18) |
+| `ups.alarm` "Awaiting power!" | `upsAlarmAwaitingPower` (21) |
+| `ups.alarm` "Shutdown imminent!" | `upsAlarmShutdownImminent` (23) |
+| `ups.alarm` "Battery voltage too low!" or "too high!" | `upsAlarmBatteryBad` (1) |
+| battery depleted | `upsAlarmDepletedBattery` (4), and `upsBatteryStatus` `batteryDepleted` |
+
+An alarm's row index is its well-known number, so a condition always has the
+same row. The `ups.alarm` faults come from the same status tokens NUT uses, so
+they appear only for a UPS read through NUT's status table.
+
+**Traps** are SNMPv2-Trap PDUs to one IPv4 receiver (port 162 unless changed),
+with `sysUpTime.0` and `snmpTrapOID.0` first:
+
+| Trap | When | Objects |
+|---|---|---|
+| `coldStart` | once after start-up, if traps were on then | `sysName.0` |
+| `upsTrapOnBattery` (`.33.2.1`) | on battery, then every minute until it is not | minutes remaining, seconds on battery, low battery time |
+| `upsTrapTestCompleted` (`.33.2.2`) | a self-test finished | test id, spin lock, results summary, detail, start time, elapsed time |
+| `upsTrapAlarmEntryAdded` (`.33.2.3`) | any alarm above appears, except on battery and test in progress | `upsAlarmId`, `upsAlarmDescr` |
+| `upsTrapAlarmEntryRemoved` (`.33.2.4`) | any alarm above clears, including on battery, except test in progress | `upsAlarmId`, `upsAlarmDescr` |
+| `warmStart` | the page's *Send a test trap* | `sysName.0` |
+
+These are RFC 1628's object lists, in its order; an object the UPS does not
+report is left out of the trap, not sent as 0. The test trap is a `warmStart`
+because the project has no enterprise number for a notification of its own; a
+receiver may log it as the agent restarting, and the page says so.
+
+As RFC 1628 asks, no trap for one alarm goes out within five seconds of the
+last. The board tracks what the receiver has been told, so a change held back
+by that spacing is sent once it may be, and a flap that settles inside it
+sends nothing. A receiver set up or changed on the page is told the alarms
+standing at that moment. Traps are not sent while the board is off its network;
+whatever is still different when it is back is sent then.
+
+**Exposure.** Nothing is answered or sent on the setup access point, which is
+open, or before the board has an address. Answers are limited to 20 a second
+(bursts of 40): a GETBULK answer is many times its request, which is what makes
+SNMP a favourite reflection amplifier, and a community is easy to guess. A
+request with the wrong community gets no answer and is counted; the log names
+its sender at most once a minute. A GETBULK answer is capped at one 1400-byte
+datagram, with fewer repetitions where they do not fit (RFC 3416 4.2.3).
+
+Settings are in NVS namespace `upsa`, so pressing BOOT five times clears them
+with the rest. The task and its buffers (about 8 KB of RAM) exist only once SNMP
+has been turned on.
+
+```sh
+snmpwalk -v2c -c <community> ups-esp32-XXXX.local 1.3.6.1.2.1.33
+snmptrapd -f -Lo     # with "authCommunity log <community>" in snmptrapd.conf
 ```
 
 ## Discovery

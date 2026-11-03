@@ -6,8 +6,9 @@ anywhere on the tailnet, with no subnet router and no host computer.
 
 ## Building
 
-Off by default and Rev B only (`UPSA_TAILSCALE` depends on `UPSA_BOARD_REV_B`
-and `SPIRAM`). With it off, `tailnet`, `microlink` and `wireguard_lwip` compile
+Off by default, and only on boards with Rev B's N16R8 module: Rev B and the
+PSRAM dev board (`UPSA_TAILSCALE` depends on `UPSA_BOARD_PSRAM_CLASS` and
+`SPIRAM`). With it off, `tailnet`, `microlink` and `wireguard_lwip` compile
 no sources, the web UI has no Tailscale route or JSON, and the map file has no
 MicroLink symbols.
 

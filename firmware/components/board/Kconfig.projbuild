@@ -12,9 +12,13 @@ choice UPSA_BOARD
         (docs/rev-b.md) has the same pin map on an N16R8 module -- 16 MB
         flash, 8 MB octal PSRAM -- and an OLED header in the standard module
         order. Its build must also load sdkconfig.defaults.revb, which sets
-        the flash size, the partition table and PSRAM; see that file. The
-        Freenove devkit target that firmware was brought up on before Rev A
-        was made has been removed.
+        the flash size, the partition table and PSRAM; see that file.
+
+        The two dev board choices are for people who flash a generic
+        ESP32-S3 board themselves (docs/dev-board.md). They are build from
+        source only: never a release, never offered an update, and each
+        carries its own image name so it can never take a Rev A or Rev B
+        image, or the other way round.
 
         Application code must never reference a GPIO number directly. Use
         the BOARD_* macros from board.h.
@@ -45,7 +49,34 @@ config UPSA_BOARD_REVA_OLED
 config UPSA_BOARD_REV_B
     bool "My UPS Pal, Rev B PCB (N16R8)"
 
+config UPSA_BOARD_DEV_S3
+    bool "ESP32-S3 dev board, no PSRAM (build from source)"
+    help
+        Any ESP32-S3 board with GPIO19/20 wired to a USB-A port that supplies
+        5 V to the UPS. No load switch, no status LEDs, no display: the
+        features of Rev A, with recovery by re-enumeration only. Uses the
+        4 MB partition table, so it runs on 4, 8 and 16 MB parts, with or
+        without PSRAM (PSRAM is left unused).
+
+config UPSA_BOARD_DEV_S3_PSRAM
+    bool "ESP32-S3 dev board, N16R8 (build from source)"
+    help
+        The same, on an N16R8 module: Rev B's own module, 16 MB flash and
+        8 MB octal PSRAM. Gets Rev B's features: Tailscale, HTTPS, the outage
+        log and long history. Build it with sdkconfig.defaults.revb then
+        sdkconfig.defaults.dev-s3-psram layered on top, so its flash layout
+        and memory settings are Rev B's and follow them; see that file. An
+        N8R8 or N8R2 takes the no-PSRAM choice above.
+
 endchoice
+
+# Boards with Rev B's module (N16R8: 8 MB octal PSRAM, 16 MB flash): what
+# Tailscale, HTTPS and the outage log need. Not user-visible. Rev B, and the
+# PSRAM dev board that takes Rev B's flash layout and memory settings.
+config UPSA_BOARD_PSRAM_CLASS
+    bool
+    default y if UPSA_BOARD_REV_B
+    default y if UPSA_BOARD_DEV_S3_PSRAM
 
 # The network is wired Ethernet instead of Wi-Fi. Not user-visible: a fact about
 # the board. Boards without a radio cannot offer a setup access point either.

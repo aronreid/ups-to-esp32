@@ -19,6 +19,10 @@ ordinary firmware release. Only the latest release is supported.
   and the board keeps running what it has. A build from source without the signing step
   accepts updates by name only. See [docs/updates.md](docs/updates.md#signed-updates).
 - **Failed logins are rate-limited** per device, so a stray script cannot lock you out.
+- **SNMP is off until you turn it on**, and read only: nothing over SNMP can change the
+  UPS. It is SNMP v2c, so the community travels unencrypted, like a password sent in
+  clear. Use a community that is not your login password, and do not forward UDP 161 to
+  the internet. The board answers at most 20 SNMP requests a second.
 - **Nothing answers on the setup access point** except the setup page itself. It is an
   open network, so set a board up once, at home: the Wi-Fi password and the new login
   cross the air unencrypted while you type them.
@@ -39,6 +43,7 @@ read what it stores:
 
 - your Wi-Fi password, in plain text
 - the login's password hash (salted, but a short password can be guessed offline)
+- the SNMP community, if you set one
 - on Rev B, the Tailscale key until the board has joined your tailnet (it is erased then),
   the board's identity on the tailnet, and the keys behind its own HTTPS certificate
 
@@ -49,7 +54,7 @@ What to do about it:
 - Treat the board like your router. Keep it where only people you trust can reach its
   USB-C port.
 - If a board is lost, stolen or given away, change your Wi-Fi password. Press BOOT five
-  times first if you still have it, which clears the Wi-Fi details, the login, the HTTPS
+  times first if you still have it, which clears the Wi-Fi details, the login, the SNMP settings, the HTTPS
   keys and, on Rev B, the Tailscale identity.
 - On Rev B, remove the board from your Tailscale admin page when it leaves your hands.
   Use a key that is single-use or expires: the board erases it once it has joined, but a

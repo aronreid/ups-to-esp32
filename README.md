@@ -7,8 +7,8 @@
 **Put a USB-only UPS on your network. No Raspberry Pi, no SD card, no vendor network
 card that costs more than the UPS.**
 
-Plug it into the UPS's USB port and it is a Network UPS Tools server on TCP 3493. Home
-Assistant, Synology, TrueNAS, unraid and `upsmon` connect to it the way they connect to
+Plug it into the UPS's USB port and this ESP32-S3 board is a Network UPS Tools (NUT) server on TCP 3493. Home
+Assistant, Synology, TrueNAS, unraid, Proxmox and `upsmon` connect to it the way they connect to
 `upsd`, because that is what it is.
 
 <p align="center">
@@ -53,6 +53,7 @@ The production board, Rev B. Rev A differs in memory and fuse rating; see
 | NUT server | TCP 3493, UPS name `ups`. Reads need no login. |
 | UPS input | USB HID Power Device, polled |
 | Metrics | Prometheus `/metrics`, names follow `nut_exporter` |
+| SNMP | v2c, UPS-MIB (RFC 1628), read only, with traps. Off until you set a community. |
 | Web page | live readings, battery gauge, NUT connection string and UPS controls, over HTTPS |
 | NUT commands | self-test, beeper and shutdown, if your UPS supports them. Shutdown needs `OFF` typed to arm it. |
 
@@ -85,19 +86,21 @@ The production board, Rev B. Rev A differs in memory and fuse rating; see
   the board is at `ups-esp32-XXXX.local`.
 - **Updates itself**, signed, with automatic rollback if a new version does not come up.
 - **Recovers on its own** from a Wi-Fi drop or a UPS that stops answering.
-- **Prometheus `/metrics`** and an optional OLED display.
+- **Prometheus `/metrics`**, **SNMP** with traps, and an optional OLED display.
 
 ## Works with
 
 | Client | Configuration |
 |---|---|
 | **Home Assistant** | Add the built-in **NUT** integration. Usually discovered on its own; otherwise host `ups-esp32-XXXX.local`, port `3493`, UPS name `ups`, no credentials. |
-| **Synology DSM** | Control Panel → Hardware & Power → UPS → *Network UPS server*, point at the board's address. |
+| **Synology DSM** | Control Panel → Hardware & Power → UPS → *Enable UPS support*, UPS type *Synology UPS server*, and the board's IP address as the network UPS server. |
 | **TrueNAS / unraid** | UPS service in "slave" or network mode, same address and port. |
-| **Linux** | `upsmon` / `upsc ups@ups-esp32-XXXX.local` |
+| **Linux / Proxmox** | `upsmon` / `upsc ups@ups-esp32-XXXX.local` |
 | **Prometheus** | Scrape `http://ups-esp32-XXXX.local/metrics` directly. Metric names follow `nut_exporter`, so its dashboards and alerts carry over. |
+| **LibreNMS, PRTG, Zabbix** | Turn SNMP on in the board's Connect page and set a community. Poll it as a UPS-MIB (RFC 1628) device over SNMP v2c, and give it your trap receiver's address to get on-battery, low-battery and back-on-mains traps. |
 
-Which UPSes work: [`docs/tested-ups.md`](docs/tested-ups.md).
+Which UPSes work: [`docs/tested-ups.md`](docs/tested-ups.md), or search the
+[full compatibility list](https://myupspal.com/compatibility?utm_source=github&utm_medium=readme) by model.
 
 ---
 
@@ -113,6 +116,9 @@ receiving every firmware release. See [`docs/rev-a.md`](docs/rev-a.md).
 
 Both run the same firmware from this repository; each release carries an image for each.
 
+Ready-made Rev B boards, with or without the OLED display, are sold at
+[myupspal.com](https://myupspal.com/?utm_source=github&utm_medium=readme) and ship from Canada.
+
 ---
 
 ## Getting started
@@ -125,7 +131,8 @@ Both run the same firmware from this repository; each release carries an image f
 
 The full walk-through, including the login, a fixed address and recovery, is in
 [`docs/getting-started.md`](docs/getting-started.md). Building from source:
-[`firmware/README.md`](firmware/README.md).
+[`firmware/README.md`](firmware/README.md). To run it on an ESP32-S3 dev board you
+already have: [`docs/dev-board.md`](docs/dev-board.md).
 
 Boards labelled "UPS to ESP32 Module" are the same product under its earlier name and
 update as before.
@@ -141,6 +148,7 @@ update as before.
 | [`docs/updates.md`](docs/updates.md) | how a board updates, signed images, update channels |
 | [`docs/firmware.md`](docs/firmware.md) | architecture, HID-to-NUT mapping, the protocol subset, the web API |
 | [`firmware/README.md`](firmware/README.md) | building and flashing the firmware |
+| [`docs/dev-board.md`](docs/dev-board.md) | running the firmware on a generic ESP32-S3 dev board |
 | [`docs/rev-a.md`](docs/rev-a.md) | the Rev A board: photos, case, schematic, the optional display |
 | [`docs/hardware.md`](docs/hardware.md) | Rev A specification, pin map, power tree, editing the design |
 | [`docs/hardware-schematic.md`](docs/hardware-schematic.md) | every Rev A net and pin |

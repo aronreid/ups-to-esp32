@@ -12,6 +12,7 @@
 #include "esp_wifi.h"
 #endif
 #include "nut_server.h"
+#include "snmp.h"
 #include "ota.h"
 #include "auth.h"
 #include "mbedtls/base64.h"
@@ -1324,6 +1325,92 @@ static esp_err_t post_tailscale(httpd_req_t *req)
 }
 #endif
 
+/* SNMP settings and counters. The community is never sent back: like the
+ * Tailscale key, the page only learns whether one is saved. */
+static esp_err_t get_snmp(httpd_req_t *req)
+{
+    if (!may_read(req)) return ESP_OK;
+    snmp_cfg_t c;
+    snmp_status_t st;
+    snmp_get_cfg(&c);
+    snmp_get_status(&st);
+    static char out[640];
+    char h[40], l[136], k[136];
+    snprintf(out, sizeof(out),
+             "{\"agent\":%s,\"traps\":%s,\"community_set\":%s,\"trap_host\":\"%s\",\"trap_port\":%u,"
+             "\"location\":\"%s\",\"contact\":\"%s\",\"listening\":%s,\"answered\":%lu,"
+             "\"bad_community\":%lu,\"rate_limited\":%lu,\"traps_sent\":%lu,\"trap_errors\":%lu}",
+             c.agent ? "true" : "false", c.traps ? "true" : "false",
+             c.community[0] ? "true" : "false", jesc(c.trap_host, h, sizeof(h)), c.trap_port,
+             jesc(c.location, l, sizeof(l)), jesc(c.contact, k, sizeof(k)),
+             st.listening ? "true" : "false", (unsigned long)st.agent.answered,
+             (unsigned long)st.agent.bad_community, (unsigned long)st.rate_limited,
+             (unsigned long)st.traps_sent, (unsigned long)st.trap_errors);
+    memset(&c, 0, sizeof(c));
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+}
+
+static void copy_str(const cJSON *root, const char *key, char *dst, size_t cap, bool *too_long)
+{
+    const char *v = jstr(root, key);
+    if (!v) return;
+    if (strlen(v) >= cap) *too_long = true;
+    else strlcpy(dst, v, cap);
+}
+
+/* {agent, traps, community, trap_host, trap_port, location, contact}: every
+ * field optional, an absent or empty community keeps the saved one. */
+static esp_err_t post_snmp(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[512];
+    cJSON *root = read_json(req, body, sizeof(body));
+    memset(body, 0, sizeof(body));             /* it held the community */
+    if (!root) return ESP_FAIL;
+    snmp_cfg_t c;
+    snmp_get_cfg(&c);
+    const cJSON *a = cJSON_GetObjectItemCaseSensitive(root, "agent");
+    const cJSON *t = cJSON_GetObjectItemCaseSensitive(root, "traps");
+    const cJSON *port = cJSON_GetObjectItemCaseSensitive(root, "trap_port");
+    if (cJSON_IsBool(a)) c.agent = cJSON_IsTrue(a);
+    if (cJSON_IsBool(t)) c.traps = cJSON_IsTrue(t);
+    bool too_long = false, bad_port = false;
+    const char *comm = jstr(root, "community");
+    if (comm && comm[0]) {
+        if (strlen(comm) >= sizeof(c.community)) too_long = true;
+        else strlcpy(c.community, comm, sizeof(c.community));
+    }
+    copy_str(root, "trap_host", c.trap_host, sizeof(c.trap_host), &too_long);
+    copy_str(root, "location", c.location, sizeof(c.location), &too_long);
+    copy_str(root, "contact", c.contact, sizeof(c.contact), &too_long);
+    if (port) {
+        if (cJSON_IsNumber(port) && port->valuedouble >= 1 && port->valuedouble <= 65535 &&
+            port->valuedouble == (double)(int)port->valuedouble) c.trap_port = (uint16_t)port->valueint;
+        else bad_port = true;
+    }
+    cJSON_Delete(root);
+
+    char why[120] = "";
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (too_long) strlcpy(why, "a field is too long", sizeof(why));
+    else if (bad_port) strlcpy(why, "the trap port must be 1 to 65535", sizeof(why));
+    else err = snmp_set_cfg(&c, why, sizeof(why));
+    memset(&c, 0, sizeof(c));
+    if (err != ESP_OK) return send_err(req, why[0] ? why : "could not save the settings");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t post_snmp_test(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char why[96] = "";
+    if (snmp_send_test(why, sizeof(why)) != ESP_OK) return send_err(req, why);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
 #if CONFIG_UPSA_OUTAGE_LOG
 static void chunk_emit(void *ctx, const char *text)
 {
@@ -1526,7 +1613,7 @@ static esp_err_t route(httpd_req_t *req)
 #else
 #define ROUTES_TLS 0
 #endif
-#define ROUTE_COUNT (24 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
+#define ROUTE_COUNT (27 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
 
 /* Order matters: the server tries these in turn and the wildcard route
  * matches everything, so it has to be last or it swallows the API. */
@@ -1554,6 +1641,9 @@ static const struct { const char *uri; httpd_method_t method; handler_fn fn; } R
     { "/api/auth/login",       HTTP_POST, post_auth_login },
     { "/api/auth/logout",      HTTP_POST, post_auth_logout },
     { "/api/auth/set",         HTTP_POST, post_auth_set },
+    { "/api/snmp",             HTTP_GET,  get_snmp },
+    { "/api/snmp",             HTTP_POST, post_snmp },
+    { "/api/snmp/test",        HTTP_POST, post_snmp_test },
 #if CONFIG_UPSA_TAILSCALE
     { "/api/tailscale",        HTTP_POST, post_tailscale },
 #endif

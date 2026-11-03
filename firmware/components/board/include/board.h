@@ -2,10 +2,11 @@
  *
  * Board abstraction for My UPS Pal.
  *
- * Rev A is the board that is made; Rev B (docs/rev-b.md) is its respin. Firmware
- * was brought up on a Freenove devkit before Rev A existed; that target has
- * been removed. Rev A OLED is a second firmware IDENTITY on the same PCB, for a
- * VCC-first display module; it is not a second board.
+ * Rev A is the board that is made; Rev B (docs/rev-b.md) is its respin. Rev A
+ * OLED is a second firmware IDENTITY on the same PCB, for a VCC-first display
+ * module; it is not a second board. The two DEV_S3 targets are generic
+ * ESP32-S3 boards people flash themselves (docs/dev-board.md): build from
+ * source only, never released, never offered an update.
  *
  * Every pin the application touches is named here. Application code must not
  * contain GPIO numbers, so that a future board is a new block below and
@@ -108,6 +109,45 @@
 #if !defined(CONFIG_ESPTOOLPY_FLASHSIZE_16MB) || !defined(CONFIG_SPIRAM_MODE_OCT)
 #error "Rev B needs sdkconfig.defaults.revb: 16 MB flash and octal PSRAM (see that file)"
 #endif
+
+#elif defined(CONFIG_UPSA_BOARD_DEV_S3) || defined(CONFIG_UPSA_BOARD_DEV_S3_PSRAM)
+
+/* A generic ESP32-S3 board, flashed by its owner. Nothing here is known about
+ * it except what every S3 has: the native USB pins (GPIO19/20, owned by
+ * usb_host) and the BOOT button on GPIO0. So no load switch, no FLAG line, no
+ * LEDs and no display. Without the switch, recovery of a wedged UPS falls back
+ * to closing and re-enumerating it (ups_hid's do_recover), which is the path a
+ * self-powered UPS takes on Rev A anyway.
+ *
+ * Its own OTA target and image name, so it is never offered a Rev A or Rev B
+ * image: none is published for it, and the image-name check refuses one if it
+ * ever were. The check-in reports BOARD_IMAGE_NAME, which is how the project
+ * counts these boards. */
+#if defined(CONFIG_UPSA_BOARD_DEV_S3_PSRAM)
+#define BOARD_NAME              "ESP32-S3 dev board (PSRAM)"
+#define BOARD_OTA_TARGET        "dev-s3-psram"
+#define BOARD_IMAGE_NAME        "ups-adaptor-dev-s3-psram"
+/* Rev B's module (N16R8) and memory settings: sdkconfig.defaults.revb then
+ * sdkconfig.defaults.dev-s3-psram. Without them the image is laid out for 4 MB
+ * and no PSRAM, and the Rev B features it was built for are missing. */
+#if !defined(CONFIG_ESPTOOLPY_FLASHSIZE_16MB) || !defined(CONFIG_SPIRAM_MODE_OCT)
+#error "The PSRAM dev board needs sdkconfig.defaults.revb then sdkconfig.defaults.dev-s3-psram: 16 MB flash and octal PSRAM"
+#endif
+#else
+#define BOARD_NAME              "ESP32-S3 dev board"
+#define BOARD_OTA_TARGET        "dev-s3"
+#define BOARD_IMAGE_NAME        "ups-adaptor-dev-s3"
+#endif
+#define BOARD_PIN_VBUS_EN       GPIO_NUM_NC  /* no load switch: VBUS is wired */
+#define BOARD_PIN_VBUS_FAULT    GPIO_NUM_NC
+#define BOARD_PIN_LED_STATUS    GPIO_NUM_NC  /* many have an RGB LED; not driven */
+#define BOARD_PIN_LED_FAULT     GPIO_NUM_NC
+#define BOARD_PIN_I2C_SDA       GPIO_NUM_8   /* unused: no display on this target */
+#define BOARD_PIN_I2C_SCL       GPIO_NUM_9
+#define BOARD_PIN_FACTORY_BTN   GPIO_NUM_0   /* BOOT button, as on every S3 board */
+#define BOARD_HAS_VBUS_SWITCH   0
+#define BOARD_HAS_VBUS_FAULT    0
+#define BOARD_HAS_STATUS_LEDS   0
 
 #else
 #error "No target board selected. Run idf.py menuconfig -> My UPS Pal board."

@@ -29,6 +29,11 @@ second with the first board's settings.
 | Rev A | `sdkconfig.defaults` | `ups-adaptor-reva` |
 | Rev A with the OLED fitted | `sdkconfig.defaults;sdkconfig.defaults.reva-oled` | `ups-adaptor-reva-oled` |
 | Rev B | `sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.tailscale` | `ups-adaptor-revb` |
+| ESP32-S3 dev board | `sdkconfig.defaults;sdkconfig.defaults.dev-s3` | `ups-adaptor-dev-s3` |
+| ESP32-S3 dev board, N16R8 | `sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.dev-s3-psram;sdkconfig.defaults.tailscale` | `ups-adaptor-dev-s3-psram` |
+
+The two dev board builds are built from source only and get no updates over the
+air; see [`../docs/dev-board.md`](../docs/dev-board.md).
 
 ```sh
 cd firmware

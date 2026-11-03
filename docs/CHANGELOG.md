@@ -5,6 +5,12 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- SNMP: the board can answer SNMP v2c queries with the standard UPS-MIB (RFC 1628) and send traps to a receiver: on battery (repeated each minute), back on mains, low battery, replace battery, overload, self-test finished, and losing contact with the UPS. For monitoring tools such as LibreNMS, PRTG and Zabbix. Read only: nothing over SNMP can change the UPS. Faults the UPS reports (overheating, charger or fan failure, internal fault, shutdown imminent) are SNMP alarms and traps too. Off until you turn it on in the new SNMP card on the Connect page and set a community; the card can also send a test trap. Thanks to u/ethertype on Reddit for suggesting it.
+- The firmware builds for a generic ESP32-S3 dev board, in two versions: one for any S3, and one for an N16R8 module with Tailscale, HTTPS and the outage log. These are built from source and do not update over the air. See docs/dev-board.md. Nothing changes for My UPS Pal boards.
+- The line under the title on the board's page shows just the board and firmware version. Uptime, last reset reason and crash count are still on the Debug card, which opens with `?debug` on the page address.
+
+## v0.17 -- 2026-10-25
+
 - APC Smart-UPS units that report only some readings over USB (such as the Smart-UPS X 1500 without Modbus) now show what they do report: battery voltage appears on the page, and the overview fills its row with the readings the UPS has (battery voltage, output, frequency) instead of showing runtime alone.
 - Wi-Fi: a board that had opened its rescue setup page could loop through setup: join the network, page goes away, setup page again, until it was power cycled. A successful join from the setup page now clears the count that opens rescue, so the board restarts onto the network it was given.
 - A UPS (or anything pretending to be one) can no longer stall the board with a hostile USB report descriptor (Report Count is capped at 255 per item, as NUT does), make the interface scan read past the end of a truncated configuration descriptor, or hit undefined float-to-integer conversions with an out-of-range reading.

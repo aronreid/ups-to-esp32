@@ -9,6 +9,7 @@
  *   display -> optional OLED, so bring-up messages have somewhere to go
  *   ups_hid -> raises VBUS and starts polling
  *   nut     -> last, so it never serves a snapshot that was never populated
+ *   snmp    -> after nut, whose ups.status it reports; off until turned on
  *   outagelog -> Rev B only; after ups_hid, which it reads, and its quiet hook
  *   history -> Rev B only; after outagelog, whose boot number and clock it uses
  *   tailnet -> Rev B with CONFIG_UPSA_TAILSCALE only; waits for Wi-Fi itself
@@ -18,6 +19,7 @@
 #include "netmgr.h"
 #include "ups_hid.h"
 #include "nut_server.h"
+#include "snmp.h"
 #include "auth.h"
 #include "webui.h"
 #include "ota.h"
@@ -291,6 +293,8 @@ void app_main(void)
      * still leaves the page. ota_start() most of all, as the way out. */
     if ((err = ups_hid_start()) != ESP_OK) start_failed("USB host", err);
     if ((err = nut_server_start(NUT_DEFAULT_PORT)) != ESP_OK) start_failed("NUT server", err);
+    /* An extra, like the fleet heartbeat: never start_failed()'s business. */
+    if ((err = snmp_start()) != ESP_OK) ESP_LOGE(TAG, "SNMP did not start: %s", esp_err_to_name(err));
     ota_set_quiet_hook(ups_hid_quiet);   /* no UPS USB traffic while an update writes */
     if ((err = ota_start()) != ESP_OK) start_failed("updates", err);
 #if CONFIG_UPSA_OUTAGE_LOG

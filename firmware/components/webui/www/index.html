@@ -140,6 +140,7 @@ button.btn.pri{background:var(--mint)}
 button.btn.warm{background:var(--sun)}
 button.btn.danger{background:var(--bad);color:#fff}
 button.btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
+#snmp-card input:disabled{opacity:.5;cursor:not-allowed}
 button.link{border:0;background:none;color:var(--dim);font:inherit;font-size:12px;
   text-decoration:underline;cursor:pointer;padding:0}
 .seg{display:flex;gap:4px;background:var(--soft);border:2px solid var(--line);border-radius:99px;
@@ -378,6 +379,29 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
       <div class="items" id="nut-fields" style="margin-top:10px"></div>
       <p class="note" id="nut-example"></p>
     </div>
+    <details class="card" id="snmp-card">
+      <summary><span class="k">SNMP</span><span id="snmp-sum"> </span></summary>
+      <p class="note" style="margin-top:10px">For network monitoring tools such as LibreNMS,
+        PRTG or Zabbix. SNMP v2c with the standard UPS-MIB (RFC 1628), read only: nothing over
+        SNMP can change the UPS. The community works like a password but travels unencrypted,
+        so use one that is not your login, and keep SNMP on your own network.</p>
+      <label class="chk"><input type="checkbox" id="snmp-agent"> answer queries on UDP port 161</label>
+      <label class="chk"><input type="checkbox" id="snmp-traps"> send traps (on battery, low battery, back on mains, test results)</label>
+      <label for="snmp-comm">Community <span class="note" id="snmp-commnote"></span></label>
+      <input id="snmp-comm" type="password" autocomplete="off" maxlength="32">
+      <label for="snmp-host">Trap receiver (IPv4 address)</label>
+      <input id="snmp-host" inputmode="decimal" placeholder="e.g. 192.168.x.20" maxlength="15">
+      <label for="snmp-port">Trap port</label>
+      <input id="snmp-port" inputmode="numeric" value="162" maxlength="5">
+      <label for="snmp-loc">Location <span class="note">(sysLocation, optional)</span></label>
+      <input id="snmp-loc" maxlength="63">
+      <label for="snmp-con">Contact <span class="note">(sysContact, optional)</span></label>
+      <input id="snmp-con" maxlength="63">
+      <p class="note" id="snmp-stats"></p>
+      <button class="btn pri" id="snmp-save">Save</button>
+      <button class="btn" id="snmp-test">Send a test trap</button>
+      <p class="note">The test trap is a standard warmStart, so your monitoring tool may log it as "agent restarted". The board does not restart.</p>
+    </details>
   </section>
 
   <section class="sec" id="s-network" hidden>
@@ -1501,7 +1525,11 @@ async function poll(){
     // found in the code: the panic's reason and a backtrace to decode.
     const lc = s.last_crash
       ? `<div style="font-size:11.5px;opacity:.8;margin-top:2px;word-break:break-all">last crash: ${esc(s.last_crash)}</div>` : '';
-    $('sub').innerHTML = `${s.board} · ${s.version}${upTxt}` +
+    // A customer's page shows only board and version. Uptime, reset reason and
+    // crashes are for us: our fleet boards (stats_auto) and ?debug, the same
+    // gate as the Debug card, which keeps all of them.
+    $('sub').innerHTML = !diagOn(s) ? esc(`${s.board} · ${s.version}`) :
+      `${s.board} · ${s.version}${upTxt}` +
       (rst ? `<span style="color:var(--bad)">${rst}</span>` : '') +
       (cr  ? `<span style="color:var(--bad)">${cr}</span>` : '') + lc;
 
@@ -1562,7 +1590,7 @@ async function poll(){
     fleet(s);
     vars(false);
     lastS=s;
-    const dbgOn=wantDebug||!!(s.fleet&&s.fleet.stats_auto);
+    const dbgOn=diagOn(s);
     $('dbg-card').hidden=!dbgOn;
     if(dbgOn&&$('dbg-card').open) loadDebug(s);
 
@@ -1739,8 +1767,49 @@ $('a-save').onclick=async()=>{
   toast('Restarting');
 };
 
+// The SNMP card: filled from /api/snmp when opened. The community is never
+// sent to the page; leaving the box empty keeps the saved one.
+async function loadSnmp(fill){
+  let n; try{ n=await (await get('/api/snmp')).json(); }catch(e){ return; }
+  if(n.ok===false) return;
+  const on=[n.agent&&'queries',n.traps&&'traps'].filter(Boolean).join(' and ');
+  $('snmp-sum').textContent=on?` ${on} on`:' off';
+  $('snmp-commnote').textContent=n.community_set?'(saved; leave empty to keep it)':'(none yet)';
+  $('snmp-stats').textContent=(n.agent||n.traps)?
+    `${n.listening?'Listening. ':''}${n.answered} answered, ${n.bad_community} refused (wrong community)`+
+    `${n.rate_limited?`, ${n.rate_limited} over the rate limit`:''}. Traps: ${n.traps_sent} sent`+
+    `${n.trap_errors?`, ${n.trap_errors} failed`:''}.`:'';
+  if(!fill) return;
+  $('snmp-agent').checked=n.agent; $('snmp-traps').checked=n.traps;
+  $('snmp-host').value=n.trap_host||''; $('snmp-port').value=n.trap_port||162;
+  $('snmp-loc').value=n.location||''; $('snmp-con').value=n.contact||'';
+  $('snmp-comm').value='';
+  snmpTrapUi();
+}
+// The receiver fields and the test button only mean something with traps on.
+function snmpTrapUi(){
+  const off=!$('snmp-traps').checked;
+  for(const id of ['snmp-host','snmp-port','snmp-test']) $(id).disabled=off;
+}
+$('snmp-traps').addEventListener('change',snmpTrapUi);
+$('snmp-card').addEventListener('toggle',()=>{ if($('snmp-card').open) loadSnmp(true); });
+$('snmp-save').onclick=async()=>{
+  const port=Number($('snmp-port').value.trim()||162);
+  const r=await api('/api/snmp',{agent:$('snmp-agent').checked,traps:$('snmp-traps').checked,
+    community:$('snmp-comm').value,trap_host:$('snmp-host').value.trim(),trap_port:port,
+    location:$('snmp-loc').value,contact:$('snmp-con').value});
+  toast(r.ok?'Saved':(r.error||'failed'));
+  if(r.ok){ $('snmp-comm').value=''; loadSnmp(false); }
+};
+$('snmp-test').onclick=async()=>{
+  const r=await api('/api/snmp/test');
+  toast(r.ok?'Test trap sent: it arrives as a warmStart; the board did not restart':(r.error||'failed'));
+  if(r.ok) setTimeout(()=>loadSnmp(false),500);
+};
+
 // Debug: the board's own details, from /api/debug, while the card is open.
 const wantDebug=new URLSearchParams(location.search).has('debug');
+function diagOn(s){ return wantDebug||!!(s.fleet&&s.fleet.stats_auto); }
 let dbgLast=null;
 const kb=v=>v==null?'—':`${Math.round(v/1024)} KB`;
 const secs=v=>v==null||v<0?'—':v<120?`${v}s`:v<7200?`${Math.round(v/60)} min`:`${(v/3600).toFixed(1)} h`;
