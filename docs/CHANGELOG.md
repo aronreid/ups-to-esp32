@@ -5,6 +5,10 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- The board's page no longer fails in Chrome with "Header fields are too long" (HTTP 431). Browsers send the board the cookies of any other web app at the same address, and the board refused requests whose headers came to more than 512 bytes. It now takes up to 2048. Clearing the site data for the board's address in the browser also works around it on older firmware.
+
+## v0.19 -- 2026-11-04
+
 - Beta: UPSes that speak the Megatec "Q1" text protocol over USB instead of HID can now be read, over string requests (the `0001:0000` `MEC0003` family, sold as Fry's Electronics, PowerCool and others) and Cypress-style HID (`0665:5161` and similar). The board reads on mains or battery, battery low, voltages, frequency, load and beeper state, and estimates charge from battery voltage; Q1 reports no runtime. It tries Q1 only on these USB IDs and only when the UPS gives no HID status, so HID UPSes are unaffected. No commands are sent to a Q1 UPS yet. See docs/tested-ups.md.
 - Names: a new Names card on the Network page sets the board's name and the UPS's name. The board name is used for `<name>.local`, the name in your router's client list, the HTTPS certificate, SNMP and the Tailscale device name. The UPS name is the one NUT clients use (`freezer-backup@garage-ups.local`) and the `ups` label on `/metrics`. Both are optional: left empty, the board stays `ups-esp32-XXXX` and the UPS stays `ups`. A board with a name of its own still answers to `ups-esp32-XXXX.local`, and its setup network keeps that name, so existing setups keep working. Changing the UPS name means changing it in each NUT client. Thanks to kquinsland01 for suggesting it.
 - The fixed-address checkbox in the Wi-Fi form now says it is for the new network. The Address card sets the address on the network the board is on now.

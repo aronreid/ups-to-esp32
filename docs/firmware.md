@@ -428,9 +428,9 @@ does not stop someone who can capture your network traffic.
 
 **Slow clients.** The page is served by one task, so a client that connects
 and sends nothing, or sends a request a byte at a time, can occupy it. Receive
-timeouts are 2 s, request headers are capped at 512 bytes, a request body must
+timeouts are 2 s, request headers are capped at 2048 bytes, a request body must
 arrive within 4 s, and a TLS handshake within 3 s. A single client trickling
-bytes can still hold port 80 for several minutes, one connection at a time;
+bytes can still hold port 80 for up to about an hour, one connection at a time;
 the NUT server and the update check run on their own tasks and are not
 affected. NUT connections get 20 s to send a first command, and one address
 may hold two.

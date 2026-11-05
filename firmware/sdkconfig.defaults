@@ -28,7 +28,11 @@ CONFIG_ESP_INT_WDT=y
 
 # Web UI needs a few concurrent sockets alongside NUT clients.
 CONFIG_LWIP_MAX_SOCKETS=16
-CONFIG_HTTPD_MAX_REQ_HDR_LEN=512
+# All of a request's headers share this one buffer. Chrome's own headers are
+# ~550 bytes, and browsers send cookies set by any other app on the same IP
+# (cookies ignore the port), so 512 refused real browsers with 431. 2048 also
+# bounds how long a byte-trickling client can hold port 80 (2 s per byte).
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
 
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
