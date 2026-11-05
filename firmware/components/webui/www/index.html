@@ -427,7 +427,7 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
         <p class="note">Leave this alone unless you need the board at an address that never
           changes -- for a NAS or Home Assistant pointed at its IP. A reservation in your router
           does the same job. The board checks your router answers from this address before saving it.</p>
-        <label class="chk"><input type="checkbox" id="w-static"> use a fixed address</label>
+        <label class="chk"><input type="checkbox" id="w-static"> use a fixed address<span id="w-static-new"> on the new network</span></label>
         <div class="ipf" id="w-fields">
           <label for="w-ip">Address</label><input id="w-ip" inputmode="decimal" placeholder="e.g. 192.168.x.50">
           <label for="w-mask">Subnet mask</label><input id="w-mask" inputmode="decimal" value="255.255.255.0">
@@ -468,6 +468,20 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
           <label for="a-dns">DNS server <span class="note">(blank: the gateway)</span></label><input id="a-dns" inputmode="decimal">
         </div>
       <button class="btn pri" id="a-save">Save and restart</button>
+    </details>
+    <details class="card" id="names-card" hidden>
+      <summary><span class="k">Names</span><span id="names-sum"> </span></summary>
+      <p class="note" style="margin-top:10px">The board name is how your network finds this board:
+        <code><span class="nm-h">ups-esp32</span>.local</code>, the name in your router's client list,
+        HTTPS and SNMP. The UPS name is the one NUT clients use, as in
+        <code><span class="nm-u">ups</span>@<span class="nm-h">ups-esp32</span>.local</code>.
+        Leave a box empty for the default.</p>
+      <label for="nm-host">Board name <span class="note">(letters, digits and -)</span></label>
+      <input id="nm-host" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <label for="nm-ups">UPS name <span class="note">(letters, digits, - _ and .)</span></label>
+      <input id="nm-ups" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <p class="note" id="nm-keep"></p>
+      <button class="btn pri" id="nm-save">Save and restart</button>
     </details>
     <!-- Shown only by firmware built with Tailscale, which adds s.tailscale. -->
     <details class="card" id="ts-card" hidden>
@@ -1636,6 +1650,10 @@ async function poll(){
     // The Address card is for a board already on a network; in setup the
     // fixed address goes in with the Wi-Fi details instead.
     $('addr-card').hidden=setup;
+    $('names-card').hidden=setup;
+    // From a network, this form joins a different one; the Address card is
+    // for the network the board is on now.
+    $('w-static-new').hidden=setup;
     if(setup) $('dbg-card').hidden=true;
     if(!setup && w.state===3 && sec==='network') loadNet();
     $('set-empty').hidden=!$('auth-card').hidden||!$('dbg-card').hidden;
@@ -1764,6 +1782,31 @@ $('a-save').onclick=async()=>{
   let r; try{ r=await api('/api/network',cfg); }catch(e){ r={ok:false,error:NOREACH()}; }
   if(!r.ok){ toast(r.error||'failed'); return; }
   $('sub').textContent=cfg.static?`saved, restarting on http://${cfg.ip}/`:'saved, restarting with an address from your router';
+  toast('Restarting');
+};
+
+// The Names card: filled from /api/names when opened.
+async function loadNames(){
+  let n; try{ n=await (await get('/api/names')).json(); }catch(e){ return; }
+  if(n.ok===false) return;
+  $('nm-host').value=n.host||''; $('nm-host').placeholder=n.default_host;
+  $('nm-ups').value=n.ups||''; $('nm-ups').placeholder=n.default_ups;
+  $('names-sum').textContent=` ${n.ups_now}@${n.host_now}`;
+  document.querySelectorAll('.nm-h').forEach(e=>e.textContent=n.host_now);
+  document.querySelectorAll('.nm-u').forEach(e=>e.textContent=n.ups_now);
+  $('nm-keep').textContent=`The board keeps answering to ${n.default_host}.local, and its setup `+
+    `network keeps that name. Changing the UPS name means changing it in every NUT client too.`;
+  $('nm-save').dataset.dh=n.default_host;
+}
+$('names-card').addEventListener('toggle',()=>{ if($('names-card').open) loadNames(); });
+$('nm-save').onclick=async()=>{
+  const host=$('nm-host').value.trim().toLowerCase(), ups=$('nm-ups').value.trim();
+  const h=host||$('nm-save').dataset.dh, u=ups||'ups';
+  if(!confirm(`Restart this board as ${u}@${h}.local?\n\nNUT clients and Home Assistant set up `+
+    `with the old UPS name need the new one. ${h}.local can take a minute to appear.`)) return;
+  const r=await api('/api/names',{host,ups});
+  if(!r.ok){ toast(r.error||'failed'); return; }
+  $('sub').textContent=`saved, restarting as http://${h}.local/`;
   toast('Restarting');
 };
 

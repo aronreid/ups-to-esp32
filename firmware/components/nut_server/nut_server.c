@@ -42,7 +42,8 @@ static _Atomic uint32_t s_peer_addr[8];
 typedef struct { int sock; uint32_t peer; } nut_accepted_t;
 
 #define NUT_MAX_CLIENTS 4           /* the listen() backlog, not a cap */
-#define NUT_UPS_NAME    "ups"
+/* "ups" unless the owner named it (netmgr_names_set): read once at start. */
+#define NUT_UPS_NAME    netmgr_ups_name()
 
 /* Every board serves NUT from a pool of workers, one client each. A worker is
  * made the first time that many clients are connected at once and is never

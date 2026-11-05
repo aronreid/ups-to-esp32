@@ -88,6 +88,21 @@ const char *netmgr_join_error(void);
  * sticker is the one in the router's client list. */
 const char *netmgr_hostname(void);
 
+/* Names an owner can set (netmgr_name.c). Unset, the board is the default
+ * ups-esp32-XXXX and the UPS is "ups". A board with a name of its own still
+ * answers to <default>.local, so setups made before the rename keep working;
+ * the setup AP keeps the default name, as printed on the board. */
+const char *netmgr_default_hostname(void);
+/* The NUT UPS name (ups@host) and the Prometheus ups label. */
+const char *netmgr_ups_name(void);
+/* The stored names, "" for each one left at its default. */
+void netmgr_names_get(char *host, size_t host_cap, char *ups, size_t ups_cap);
+/* Store both ("" or NULL = back to the default) and restart onto them. */
+esp_err_t netmgr_names_set(const char *host, const char *ups, char *why, size_t why_len);
+/* For netmgr.c / netmgr_eth.c only. */
+void netmgr_names_load(const char *default_host, char *host_out, size_t cap);
+void netmgr_names_mdns_alias(uint32_t ip4_addr);
+
 /* The provisioning AP's name, or "" when not provisioning. The setup page
  * shows it so someone can tell which of two boards they are talking to. */
 const char *netmgr_ap_ssid(void);

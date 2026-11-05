@@ -4,6 +4,7 @@
 #include "usb_desc_check.h"
 #include "safe_cast.h"
 #include "tripplite_legacy.h"
+#include "megatec.h"
 #include "apc_modbus.h"
 #include "status_hold.h"
 #include "test_guard.h"
@@ -136,6 +137,13 @@ static SemaphoreHandle_t        s_ctrl_done;
 /* Legacy Tripp Lite (09ae:0001): a vendor protocol instead of HID Power
  * Device, answered on the interrupt IN endpoint. See tripplite_legacy.h. */
 static bool                     s_legacy;
+/* A Megatec Q1 UPS (megatec.h): read over one of the transports below, never
+ * the HID poll. Set only after a reply that parses as a Q1 line. */
+static bool                     s_q1;
+static mq_xport_t               s_q1_xport;
+static mq_dialect_t             s_q1_dialect;
+static int                      s_q1_hunnox_step;   /* 0 = preamble not yet sent */
+static float                    s_q1_nom_batt = MQ_ABSENT;
 static uint8_t                  s_intr_ep;          /* 0 if the interface has none */
 static uint16_t                 s_intr_mps;
 static uint8_t                  s_intr_out_ep;      /* interrupt OUT, 0 if none */
@@ -201,6 +209,7 @@ static bool s_quiet;
 static esp_err_t execute_cmd(const cmd_req_t *r);
 static esp_err_t do_recover(void);
 static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *model);  /* NUT's tables */
+static void vars_clear(void);
 
 static void ctrl_cb(usb_transfer_t *xfer)
 {
@@ -687,7 +696,7 @@ static void ipipe_cb(usb_transfer_t *x)
 static void ipipe_start(void)
 {
     s_ipipe_on = false;
-    if (!s_intr_ep || s_legacy || s_guard_level != USB_GUARD_NORMAL || s_ipipe || s_quiet) return;
+    if (!s_intr_ep || s_legacy || s_q1 || s_guard_level != USB_GUARD_NORMAL || s_ipipe || s_quiet) return;
     size_t mps = s_intr_mps ? s_intr_mps : 8;
     size_t want = mps;                      /* whole packets, at least 64 bytes */
     while (want < sizeof(s_ipipe_buf)) want += mps;
@@ -853,6 +862,182 @@ static bool tl_poll(ups_data_t *d)
     return true;
 }
 
+/* ---- Megatec Q1 over USB ----------------------------------------------- */
+
+/* GET_DESCRIPTOR(String) idx, narrowed from UTF-16 by bLength. Returns the
+ * characters written, or -1. */
+static int q1_get_string(uint8_t idx, uint16_t langid, uint16_t want, char *out, size_t cap)
+{
+    uint8_t buf[256];
+    if (want > sizeof(buf)) want = sizeof(buf);
+    int n = ctrl_in(0x80, REQ_GET_DESCRIPTOR, (uint16_t)(0x0300 | idx), langid, want, buf);
+    if (n < 2) return -1;
+    size_t len = buf[0];
+    if (len > (size_t)n) len = (size_t)n;
+    size_t o = 0;
+    for (size_t i = 2; i + 1 < len && o + 1 < cap; i += 2) {
+        out[o++] = buf[i + 1] ? '?' : (char)buf[i];
+    }
+    out[o] = '\0';
+    return (int)o;
+}
+
+/* The 0001:0000 family: the command IS the string index, the reply is the
+ * string. hunnox wants a fixed preamble once and one rotating extra read
+ * before each command, in the order a Windows client was captured using
+ * (NUT nutdrv_qx); its replies are read 102 bytes at most. */
+static int q1_string_cmd(const char *cmd, char *out, size_t cap)
+{
+    uint8_t idx = mq_string_index(s_q1_dialect, cmd);
+    if (!idx) return -1;
+    char scratch[128];
+    uint16_t want = 255;
+    if (s_q1_dialect == MQ_DIALECT_HUNNOX) {
+        want = 102;
+        if (s_q1_hunnox_step == 0) {
+            q1_get_string(0x00, 0x0409, want, scratch, sizeof(scratch));
+            q1_get_string(0x00, 0x0409, want, scratch, sizeof(scratch));
+            q1_get_string(0x01, 0x0409, want, scratch, sizeof(scratch));
+            vTaskDelay(pdMS_TO_TICKS(10));
+            s_q1_hunnox_step = 1;
+        }
+        static const uint8_t rot[] = { 0x0d, 0x03, 0x0c };
+        uint8_t extra = rot[s_q1_hunnox_step - 1];
+        if (extra != idx) q1_get_string(extra, 0x0409, want, scratch, sizeof(scratch));
+        s_q1_hunnox_step = s_q1_hunnox_step % 3 + 1;
+    }
+    int tries = s_q1_dialect == MQ_DIALECT_KRAULER ? 3 : 1;
+    for (int t = 0; t < tries; t++) {
+        int n = q1_get_string(idx, 0x0409, want, out, cap);
+        if (n <= 0) continue;
+        if (n >= 10 && strncasecmp(out, "UPS No Ack", 10) == 0) continue;
+        /* krauler puts something else in the first byte; the reply is still
+         * the Q1/F/I line after it. */
+        if (s_q1_dialect == MQ_DIALECT_KRAULER) out[0] = strcmp(cmd, "Q1") == 0 ? '(' : '#';
+        return n;
+    }
+    return -1;
+}
+
+/* Cypress-style "USB to serial": the command as HID SET_REPORT(0x0200) in
+ * zero-padded 8-byte pieces, the reply from the interrupt IN endpoint in
+ * 8-byte reads until '\r'. */
+static int q1_cypress_cmd(const char *cmd, char *out, size_t cap)
+{
+    if (!s_intr_ep) return -1;
+    char line[16];
+    int len = snprintf(line, sizeof(line), "%s\r", cmd);
+    if (len <= 0 || len >= (int)sizeof(line)) return -1;
+    for (int i = 0; i < len; i += 8) {
+        uint8_t chunk[8] = { 0 };
+        memcpy(chunk, line + i, (size_t)(len - i < 8 ? len - i : 8));
+        if (!ctrl_out(0x21, REQ_SET_REPORT, 0x0200, s_hid_iface, chunk, sizeof(chunk))) return -1;
+    }
+    size_t o = 0;
+    while (o + 8 < cap) {
+        uint8_t buf[64];
+        int n = intr_in(buf, sizeof(buf), 1000);
+        if (n <= 0) break;
+        for (int i = 0; i < n && o + 1 < cap; i++) out[o++] = buf[i] ? (char)buf[i] : ' ';
+        if (memchr(out, '\r', o)) break;
+    }
+    out[o] = '\0';
+    return o ? (int)o : -1;
+}
+
+static int q1_cmd(const char *cmd, char *out, size_t cap)
+{
+    switch (s_q1_xport) {
+    case MQ_XPORT_STRING:  return q1_string_cmd(cmd, out, cap);
+    case MQ_XPORT_CYPRESS: return q1_cypress_cmd(cmd, out, cap);
+    default:               return -1;
+    }
+}
+
+/* Q1 into d. False when the UPS stops answering or answers something that is
+ * not a Q1 line (counted as a failure, like a HID read that fails). */
+static bool q1_poll(ups_data_t *d)
+{
+    char r[128];
+    int n = q1_cmd("Q1", r, sizeof(r));
+    mq_q1_t q;
+    if (n <= 0 || !mq_parse_q1(r, (size_t)n, &q)) return false;
+
+    uint32_t st = (q.bits & MQ_UTILITY_FAIL) ? (UPS_STATUS_ONBATT | UPS_STATUS_DISCHARGE)
+                                             : UPS_STATUS_ONLINE;
+    if (q.bits & MQ_BATTERY_LOW) st |= UPS_STATUS_LOWBATT;
+    d->status = st;
+    d->input_voltage   = q.input_voltage;
+    d->output_voltage  = q.output_voltage;
+    d->ups_load        = q.load;
+    d->input_frequency = q.input_frequency;
+    d->battery_voltage = q.battery_voltage;
+    /* Q1 has no charge: estimated from battery voltage, as NUT does. */
+    float c = mq_charge_estimate(q.battery_voltage, s_q1_nom_batt);
+    d->battery_charge  = c == MQ_ABSENT ? UPS_VALUE_ABSENT : c;
+    d->beeper = (q.bits & MQ_BEEPER_ON) ? UPS_BEEPER_ENABLED : UPS_BEEPER_DISABLED;
+    return true;
+}
+
+/* Try Q1 on a UPS whose USB ID is a known Q1 transport and whose HID
+ * descriptor gave no status. True, with s_q1 set, only once a reply parses as
+ * a Q1 line; otherwise nothing is left changed. */
+static bool q1_enumerate(ups_data_t *local)
+{
+    mq_xport_t x = mq_transport_for(local->vid, local->pid);
+    if (x == MQ_XPORT_NONE) return false;
+    if (x == MQ_XPORT_CYPRESS) {
+        if (!s_intr_ep) return false;
+        if (!s_intr_done) s_intr_done = xSemaphoreCreateBinary();
+        if (!s_intr_done) return false;
+    }
+    static const mq_dialect_t string_order[] = { MQ_DIALECT_HUNNOX, MQ_DIALECT_FABULA,
+                                                 MQ_DIALECT_KRAULER };
+    const mq_dialect_t *dl = string_order;
+    size_t nd = sizeof(string_order) / sizeof(string_order[0]);
+    static const mq_dialect_t krauler_only[] = { MQ_DIALECT_KRAULER };
+    if (x == MQ_XPORT_STRING && local->vid == 0x1cb0) { dl = krauler_only; nd = 1; }
+    if (x == MQ_XPORT_CYPRESS) nd = 1;          /* the dialect is not used */
+
+    char r[128];
+    mq_q1_t q;
+    s_q1_xport = x;
+    for (size_t i = 0; i < nd; i++) {
+        s_q1_dialect = dl[i];
+        s_q1_hunnox_step = 0;
+        int n = q1_cmd("Q1", r, sizeof(r));
+        if (n > 0 && mq_parse_q1(r, (size_t)n, &q)) {
+            s_q1 = true;
+            break;
+        }
+    }
+    if (!s_q1) {
+        s_q1_xport = MQ_XPORT_NONE;
+        ESP_LOGW(TAG, "%04x:%04x is a Q1 transport but did not answer Q1",
+                 local->vid, local->pid);
+        return false;
+    }
+
+    mq_rating_t rt;
+    int n = q1_cmd("F", r, sizeof(r));
+    s_q1_nom_batt = (n > 0 && mq_parse_rating(r, (size_t)n, &rt)) ? rt.battery_voltage : MQ_ABSENT;
+    char mfr[16], model[12];
+    n = q1_cmd("I", r, sizeof(r));
+    if (n > 0 && mq_parse_info(r, (size_t)n, mfr, sizeof(mfr), model, sizeof(model))) {
+        if (mfr[0]) strlcpy(local->mfr, mfr, sizeof(local->mfr));
+        if (model[0]) strlcpy(local->model, model, sizeof(local->model));
+    }
+    ESP_LOGI(TAG, "Megatec Q1 over %s%s: %.1f V in, %.1f V battery (nominal %.1f)",
+             x == MQ_XPORT_STRING ? "string requests" : "Cypress HID",
+             x != MQ_XPORT_STRING ? "" : s_q1_dialect == MQ_DIALECT_HUNNOX ? " (hunnox)"
+                 : s_q1_dialect == MQ_DIALECT_FABULA ? " (fabula)" : " (krauler)",
+             q.input_voltage, q.battery_voltage, s_q1_nom_batt);
+    /* Read-only for now: tests, beeper and shutdown are not sent until they
+     * have been tried on a real unit. */
+    local->caps = 0;
+    return true;
+}
+
 static void read_string(uint8_t index, char *out, size_t cap)
 {
     out[0] = '\0';
@@ -940,6 +1125,7 @@ static bool enumerate(void)
              s_hid_iface, s_report_desc_len);
 
     s_legacy = false;
+    s_q1 = false;
     if (local.vid == TL_VID && local.pid == TL_LEGACY_PID) {
         if (!tl_enumerate(&local)) return false;
         local.attached = true;
@@ -1001,6 +1187,20 @@ static bool enumerate(void)
     local.caps = discover_caps();
     build_poll_plan();
     bind_vars(local.vid, local.pid, local.mfr, local.model);
+    /* No status from HID and a USB ID that is known to carry Megatec Q1: try
+     * that. Never on a UPS whose descriptor does give status, so the real HID
+     * units that share these IDs stay on the HID path. */
+    s_q1 = false;
+    if (mq_should_try(local.vid, local.pid, &s_map) &&
+        q1_enumerate(&local)) {
+        vars_clear();               /* the HID table's rows are never read here */
+        local.attached = true;
+        local.last_update_us = esp_timer_get_time();
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_data = local;
+        xSemaphoreGive(s_lock);
+        return true;
+    }
     s_mb = apcmb_find_reports(s_report_desc, n, &s_mb_to, &s_mb_from);
     if (s_mb) {
         ESP_LOGI(TAG, "APC Modbus reports 0x%02x/0x%02x; requests by %s", s_mb_to, s_mb_from,
@@ -1871,7 +2071,7 @@ static void mb_publish(bool live)
  * apcmb_sched_t says. */
 static void mb_poll(void)
 {
-    if (!s_mb || s_legacy || !s_ipipe_on) return;
+    if (!s_mb || s_legacy || s_q1 || !s_ipipe_on) return;
     int64_t now = esp_timer_get_time();
     apcmb_step_t step = apcmb_sched_step(&s_mbs, now);
     if (step == APCMB_IDLE) return;
@@ -2393,6 +2593,7 @@ static void ups_task(void *arg)
             s_enum_retry = false;           /* nothing left to retry */
             s_enum_stuck = false;
             s_legacy = false;
+            s_q1 = false;
             xSemaphoreTake(s_lock, portMAX_DELAY);
             ups_data_reset(&s_data);
             xSemaphoreGive(s_lock);
@@ -2418,6 +2619,7 @@ static void ups_task(void *arg)
                     s_hid_iface = 0xFF;
                 }
                 s_legacy = false;
+                s_q1 = false;
                 if (s_dev) {
                     s_enum_stuck = true;
                 } else if (!s_enum_final) {
@@ -2466,7 +2668,7 @@ static void ups_task(void *arg)
         /* Nothing planned to read, or the guard says hands off: idle, not
          * failing. Counting it as a failure power-cycled VBUS on a UPS that
          * had simply answered nothing we map, on a backoff, forever. */
-        const bool pollable = have_dev && (s_poll_count || s_legacy || s_enum_stuck) &&
+        const bool pollable = have_dev && (s_poll_count || s_legacy || s_q1 || s_enum_stuck) &&
                               s_guard_level == USB_GUARD_NORMAL && !s_quiet;
 
         ups_data_t fresh;
@@ -2477,7 +2679,8 @@ static void ups_task(void *arg)
             xSemaphoreGive(s_lock);
             prev_runtime = fresh.battery_runtime;
             ok = s_enum_stuck ? false
-               : s_legacy     ? tl_poll(&fresh) : poll_values(&fresh);
+               : s_legacy     ? tl_poll(&fresh)
+               : s_q1         ? q1_poll(&fresh) : poll_values(&fresh);
         }
 
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -2909,6 +3112,7 @@ static esp_err_t do_recover(void)
         s_dev = NULL;
         s_hid_iface = 0xFF;
         s_legacy = false;
+        s_q1 = false;
         s_enum_stuck = false;
         s_enum_retry = false;
         s_dev_pending = true;          /* s_dev_addr is unchanged */

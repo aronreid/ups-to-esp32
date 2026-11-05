@@ -154,9 +154,9 @@ static int issue(bool ca, const char *subject, mbedtls_pk_context *subject_key,
 
     /* The server's: serverAuth, and every name it answers to in the
      * subjectAltName, which is all browsers look at (not the CN). */
-    char local[72];
+    char local[72], def_local[72];
     uint8_t ip4[4];
-    mbedtls_x509_san_list san[3];
+    mbedtls_x509_san_list san[5];
     mbedtls_asn1_sequence eku = {
         .buf = { .tag = MBEDTLS_ASN1_OID, .len = MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH),
                  .p = (unsigned char *)MBEDTLS_OID_SERVER_AUTH },
@@ -172,11 +172,29 @@ static int issue(bool ca, const char *subject, mbedtls_pk_context *subject_key,
         san[1].node.type = MBEDTLS_X509_SAN_DNS_NAME;
         san[1].node.san.unstructured_name.p = (unsigned char *)host;
         san[1].node.san.unstructured_name.len = strlen(host);
+        int last = 1;
+        /* A board with a name of its own still answers to its default one
+         * (netmgr_names_mdns_alias), so the certificate names that too. */
+        const char *def = netmgr_default_hostname();
+        if (strcmp(def, host) != 0) {
+            snprintf(def_local, sizeof(def_local), "%s.local", def);
+            san[last].next = &san[last + 1];
+            last++;
+            san[last].node.type = MBEDTLS_X509_SAN_DNS_NAME;
+            san[last].node.san.unstructured_name.p = (unsigned char *)def_local;
+            san[last].node.san.unstructured_name.len = strlen(def_local);
+            san[last].next = &san[last + 1];
+            last++;
+            san[last].node.type = MBEDTLS_X509_SAN_DNS_NAME;
+            san[last].node.san.unstructured_name.p = (unsigned char *)def;
+            san[last].node.san.unstructured_name.len = strlen(def);
+        }
         if (parse_ip(ip, ip4)) {
-            san[1].next = &san[2];
-            san[2].node.type = MBEDTLS_X509_SAN_IP_ADDRESS;
-            san[2].node.san.unstructured_name.p = ip4;
-            san[2].node.san.unstructured_name.len = 4;
+            san[last].next = &san[last + 1];
+            last++;
+            san[last].node.type = MBEDTLS_X509_SAN_IP_ADDRESS;
+            san[last].node.san.unstructured_name.p = ip4;
+            san[last].node.san.unstructured_name.len = 4;
         }
         if (!r) r = mbedtls_x509write_crt_set_subject_alternative_name(&w, san);
     }
@@ -407,7 +425,7 @@ esp_err_t tlscert_load(void)
     mbedtls_pk_init(&s_key);
 
     char name[96];
-    snprintf(name, sizeof(name), "CN=%s CA," ORG, netmgr_hostname());
+    snprintf(name, sizeof(name), "CN=%s CA," ORG, netmgr_default_hostname());
     s_ca_name = dup_spiram(name, strlen(name) + 1);
     if (!s_ca_name) return ESP_ERR_NO_MEM;
 

@@ -16,6 +16,7 @@
  * "no address yet", CONNECTED is "has one", RETRYING is "lost the link".
  */
 #include "netmgr.h"
+#include "netmgr_name.h"
 #include "netmgr_wipe.h"
 #include "board.h"
 #include "freertos/FreeRTOS.h"
@@ -50,7 +51,7 @@ static const char *TAG = "netmgr-eth";
 static netmgr_state_t s_state = NETMGR_BOOTING;
 static esp_netif_t *s_netif;
 static esp_eth_handle_t s_eth;
-static char s_host[24] = "ups-esp32";
+static char s_host[NETMGR_NAME_MAX + 1] = "ups-esp32";
 static char s_ip[16] = "0.0.0.0";
 static bool s_mdns_up;
 static int64_t s_last_online_us;
@@ -244,6 +245,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
     s_last_online_us = esp_timer_get_time();
     ESP_LOGI(TAG, "got address %s", s_ip);
     mdns_bring_up();
+    netmgr_names_mdns_alias(ev->ip_info.ip.addr);
     /* Prove a fixed address once per session, on the first time it is used. */
     static bool checked;
     if (s_ipcfg.is_static && !s_static_failed && !checked) {
@@ -266,7 +268,9 @@ esp_err_t netmgr_start(void)
 
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_ETH);
-    snprintf(s_host, sizeof(s_host), "ups-esp32-%02X%02X", mac[4], mac[5]);
+    char def_host[16];
+    snprintf(def_host, sizeof(def_host), "ups-esp32-%02X%02X", mac[4], mac[5]);
+    netmgr_names_load(def_host, s_host, sizeof(s_host));
 
     ESP_ERROR_CHECK(esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, on_eth_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ip_event, NULL));

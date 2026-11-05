@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "netmgr.h"
+#include "netmgr_name.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_wifi.h"
@@ -103,7 +104,7 @@ static netmgr_state_t s_state = NETMGR_BOOTING;
  * from the same record. Per board, because two boards both claiming
  * ups-esp32.local means a customer's bookmark reaches whichever answered
  * first. */
-static char s_host[24] = "ups-esp32";
+static char s_host[NETMGR_NAME_MAX + 1] = "ups-esp32";
 static esp_netif_t *s_sta_netif;
 static esp_netif_t *s_ap_netif;   /* NULL until the setup/rescue AP is started */
 static netmgr_join_t s_join = NETMGR_JOIN_IDLE;
@@ -476,6 +477,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base,
         s_state = NETMGR_STA_CONNECTED;
         ESP_LOGI(TAG, "connected, ip %s", s_ip);
         mdns_bring_up();   /* idempotent: survives reconnects */
+        netmgr_names_mdns_alias(e->ip_info.ip.addr);
         if (s_ipcfg.is_static && !s_static_failed) gw_check_start(s_ipcfg.gw, static_checked);
     }
 }
@@ -564,7 +566,9 @@ static void start_softap(void)
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
-    strlcpy(s_ap_ssid, s_host, sizeof(s_ap_ssid));
+    /* The printed name, even with a board name set: the setup guide and the
+     * sticker say ups-esp32-XXXX. */
+    strlcpy(s_ap_ssid, netmgr_default_hostname(), sizeof(s_ap_ssid));
 
     wifi_config_t wc = {0};
     strlcpy((char *)wc.ap.ssid, s_ap_ssid, sizeof(wc.ap.ssid));
@@ -613,7 +617,9 @@ esp_err_t netmgr_start(void)
      * the name it keeps afterwards. */
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
-    snprintf(s_host, sizeof(s_host), "ups-esp32-%02X%02X", mac[4], mac[5]);
+    char def_host[16];
+    snprintf(def_host, sizeof(def_host), "ups-esp32-%02X%02X", mac[4], mac[5]);
+    netmgr_names_load(def_host, s_host, sizeof(s_host));
 
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi_event, NULL, NULL));

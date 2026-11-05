@@ -2,9 +2,9 @@
 # build netmgr_eth.c, the same netmgr.h over a cable. Only SRCS is conditional:
 # CONFIG_ values are not yet known when IDF first walks REQUIRES.
 if(CONFIG_UPSA_NET_ETHERNET)
-    set(srcs "netmgr_eth.c")
+    set(srcs "netmgr_eth.c" "netmgr_name.c")
 else()
-    set(srcs "netmgr.c")
+    set(srcs "netmgr.c" "netmgr_name.c")
 endif()
 
 idf_component_register(

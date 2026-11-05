@@ -2,8 +2,9 @@
 
 My UPS Pal reads a UPS through the USB HID Power Device class, the same
 interface Network UPS Tools (NUT) uses, and it reads each UPS's own description
-of itself rather than a list of models. Compatibility is established at three
+of itself rather than a list of models. Compatibility is established at four
 levels: **verified on hardware** (a unit plugged into the board and read),
+**confirmed by a buyer** (a customer running the board on their own UPS),
 **verified against the real descriptor** (a report
 descriptor published for that model on the NUT issue tracker, read by the
 board's parser, with every value NUT decoded from the same unit matching the
@@ -113,6 +114,15 @@ Sources: the
 [PowerPanel Personal for Windows](https://dl4jz3rbrsfum.cloudfront.net/documents/CyberPower_UM_PowerPanel-Personal-Windows-v2.4.6.pdf) and the
 [EC850LCD manual](https://dl4jz3rbrsfum.cloudfront.net/documents/CyberPower_UM_EC850LCD.pdf).
 
+## Confirmed by a buyer
+
+Each model below is running on a customer's board, as reported by that
+customer. We have not tested these units ourselves.
+
+| UPS | USB ID | Report |
+|---|---|---|
+| APC Back-UPS RS 1350MS | `051d:0002` | My UPS Pal with OLED: detected in under a second, metrics scraped by Prometheus |
+
 ## Verified against the real descriptor
 
 Each model below has a report descriptor published by its owner on the NUT
@@ -128,7 +138,7 @@ Eaton Ellipse ECO capture, a `09d6:0001` unit with runtime only as an interrupt
 report, and `5131:2007`).
 
 | Vendor | USB ID | Model | Source |
-|---|---|---|---|
+|---|---|---|
 | Eaton | `0463:ffff` | 5E | [NUT issue 515](https://github.com/networkupstools/nut/issues/515) |
 | Eaton | `0463:ffff` | Eaton, model reported as "unknown 2000" | [NUT pull request 2562](https://github.com/networkupstools/nut/pull/2562) |
 | Eaton | `0463:ffff` | 3S 700 | [NUT issue 2887](https://github.com/networkupstools/nut/issues/2887#issuecomment-3764113336) |
@@ -220,16 +230,37 @@ workaround on 1003 and 2005, and status flags read from the Battery System
 page where a unit (the OMNI1000LCD) places them, without which that unit would
 never be seen on battery.
 
+## Megatec Q1 (beta)
+
+Many inexpensive UPSes are not USB HID Power Devices. They speak a short text
+protocol, Megatec "Q1", carried over USB in one of several ways. The board
+speaks Q1 over two of them. This support is in beta: it follows the published
+protocol, and some units may not answer it.
+
+- **String requests**, used by the `0001:0000` family that names itself
+  `MEC0003` (sold under Fry's Electronics, PowerCool, Hunnox and other names)
+  and by `1cb0:0035`.
+- **Cypress-style HID**: `0665:5161`, `05b8:0000`, `06da:0002`, `06da:0004`,
+  `06da:0005`, `06da:0201` and `0f03:0001`.
+
+The board tries Q1 only on these IDs, and only when the UPS's HID descriptor
+reports no status of its own, so a real HID UPS that shares one of these IDs
+is always read as HID. It accepts a reply only if it is a well-formed Q1 line.
+
+From Q1 the board reads on mains or on battery, battery low, input and output
+voltage, input frequency, load, battery voltage and the beeper state. Q1 does
+not report charge or runtime. The board estimates charge from the battery
+voltage, which reads low on battery under load, and reports no runtime. Tests,
+beeper changes and shutdown are not sent to a Q1 UPS.
+
 ## Not supported
 
-**Serial over USB.** Many inexpensive UPSes, and some larger ones, use a
-USB-to-serial bridge and a text protocol (Megatec/Q1 and its relatives,
-Voltronic, Riello, Richcomm, Powerware's BCM/XCP) rather than USB HID. NUT reads
-them with `nutdrv_qx`, `blazer_usb`, `riello_usb`, `richcomm_usb` and
-`bcmxcp_usb`; the board does not speak those protocols. NUT knows 22 USB IDs of
-this kind, among them `0665:5161`, `06da:0002` to `06da:0005`, `06da:0201`,
-`06da:0601`, `05b8:0000`, `0f03:0001`, `14f0:00c9`, `1a86:7523`, `0925:1234`,
-`04b4:5500`, `03f0:1f01`, `03f0:1f02` and `0592:0002`.
+**Other serial protocols.** Some UPSes use a USB-to-serial bridge chip, or
+another text protocol (Voltronic, Riello, Richcomm, Powerware's BCM/XCP).
+NUT reads them with `nutdrv_qx`, `blazer_usb`, `riello_usb`, `richcomm_usb`
+and `bcmxcp_usb`; the board does not speak those yet. Among their USB IDs are
+`06da:0003`, `06da:0601`, `14f0:00c9`, `1a86:7523`, `0925:1234`, `04b4:5500`,
+`03f0:1f01`, `03f0:1f02` and `0592:0002`.
 
 Two IDs are shared: `0001:0000` and `0665:5161` are used both by serial units
 and by real HID UPSes (a Belkin-family unit and the Legrand Keor DK 3k above).

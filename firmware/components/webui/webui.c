@@ -2,6 +2,7 @@
 #include "webui.h"
 #include "ups_hid.h"
 #include "netmgr.h"
+#include "netmgr_name.h"
 #include "lwip/sockets.h"
 #include "netmgr_ap.h"
 #include "metrics.h"
@@ -462,14 +463,16 @@ static bool host_ok(httpd_req_t *req)
     if (auth_enabled() || req_on_ap(req)) return true;
     char host[96] = "";
     if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK) {
-        char mdns[64], tail[20] = "";
+        char mdns[64], def_mdns[64], tail[20] = "";
         snprintf(mdns, sizeof(mdns), "%s.local", netmgr_hostname());
+        snprintf(def_mdns, sizeof(def_mdns), "%s.local", netmgr_default_hostname());
 #if CONFIG_UPSA_TAILSCALE
         tailnet_status_t ts;
         tailnet_get(&ts);
         strlcpy(tail, ts.ip, sizeof(tail));
 #endif
-        const char *names[] = { netmgr_ip(), netmgr_hostname(), mdns, "192.168.4.1", tail };
+        const char *names[] = { netmgr_ip(), netmgr_hostname(), mdns, "192.168.4.1", tail,
+                                netmgr_default_hostname(), def_mdns };
         if (authc_host_ok(host, names, sizeof(names) / sizeof(names[0]))) return true;
     }
     ESP_LOGW(TAG, "refused %s sent to another name", req->uri);
@@ -1173,6 +1176,52 @@ static esp_err_t post_network(httpd_req_t *req)
     return httpd_resp_send(req, "{\"ok\":true,\"restarting\":true}", HTTPD_RESP_USE_STRLEN);
 }
 
+/* The board and UPS names: {"host","ups"} as stored ("" = the default),
+ * the defaults, and what is in use now. */
+static esp_err_t get_names(httpd_req_t *req)
+{
+    if (!may_read(req)) return ESP_OK;
+    char h[NETMGR_NAME_MAX + 1], u[NETMGR_NAME_MAX + 1];
+    netmgr_names_get(h, sizeof(h), u, sizeof(u));
+    static char out[256];
+    snprintf(out, sizeof(out),
+             "{\"host\":\"%s\",\"ups\":\"%s\",\"default_host\":\"%s\",\"default_ups\":\"ups\","
+             "\"host_now\":\"%s\",\"ups_now\":\"%s\"}",
+             h, u, netmgr_default_hostname(), netmgr_hostname(), netmgr_ups_name());
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+}
+
+/* {"host","ups"}: either may be "" for the default. Stores and restarts. The
+ * names are checked (netmgr_name.h) to characters that need no JSON escape. */
+static esp_err_t post_names(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[160];
+    int got = read_body(req, body, sizeof(body));
+    if (got < 0) return ESP_FAIL;               /* the error has been sent */
+    cJSON *root = cJSON_Parse(body);
+    char why[96] = "not JSON";
+    bool ok = false;
+    if (root) {
+        const cJSON *h = cJSON_GetObjectItemCaseSensitive(root, "host");
+        const cJSON *u = cJSON_GetObjectItemCaseSensitive(root, "ups");
+        if ((h && !cJSON_IsString(h)) || (u && !cJSON_IsString(u))) {
+            strlcpy(why, "names must be text", sizeof(why));
+        } else {
+            char cur_h[NETMGR_NAME_MAX + 1], cur_u[NETMGR_NAME_MAX + 1];
+            netmgr_names_get(cur_h, sizeof(cur_h), cur_u, sizeof(cur_u));
+            /* An absent field keeps what is stored. */
+            ok = netmgr_names_set(h ? h->valuestring : cur_h, u ? u->valuestring : cur_u,
+                                  why, sizeof(why)) == ESP_OK;
+        }
+    }
+    cJSON_Delete(root);
+    if (!ok) return send_err(req, why);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, "{\"ok\":true,\"restarting\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
 /* Everything about the board itself, for the page's Debug card: what a test
  * board sends the fleet (fleet_diag) plus what only makes sense locally. */
 /* Every NUT variable NUT's own table found on this UPS (ups_vartab.h), with
@@ -1613,7 +1662,7 @@ static esp_err_t route(httpd_req_t *req)
 #else
 #define ROUTES_TLS 0
 #endif
-#define ROUTE_COUNT (27 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
+#define ROUTE_COUNT (29 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
 
 /* Order matters: the server tries these in turn and the wildcard route
  * matches everything, so it has to be last or it swallows the API. */
@@ -1635,6 +1684,8 @@ static const struct { const char *uri; httpd_method_t method; handler_fn fn; } R
     { "/api/fleet/descriptor", HTTP_POST, post_fleet_descriptor },
     { "/api/network",          HTTP_GET,  get_network },
     { "/api/network",          HTTP_POST, post_network },
+    { "/api/names",            HTTP_GET,  get_names },
+    { "/api/names",            HTTP_POST, post_names },
     { "/api/debug",            HTTP_GET,  get_debug },
     { "/api/vars",             HTTP_GET,  get_vars },
     { "/api/reboot",           HTTP_POST, post_reboot },
