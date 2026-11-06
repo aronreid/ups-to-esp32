@@ -361,7 +361,7 @@ jobs:
             fi
             cat <<'STATIC'
           **Updating a board that is running:** open its web page, go to
-          Firmware, and press Check for updates. The board installs the file
+          Board, and under Firmware press check now. The board installs the file
           for its own target into the spare slot and runs it after a restart.
           If the new image does not come back, the bootloader reverts to the
           previous one by itself.

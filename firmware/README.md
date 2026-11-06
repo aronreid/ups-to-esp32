@@ -95,14 +95,16 @@ After the first flash, everything else is set up in a browser: join the
 | `components/board` | per-board pin maps and board names |
 | `components/ups_hid` | the USB host and HID Power Device reader |
 | `components/nut_server` | the NUT protocol server on TCP 3493 |
-| `components/webui` | the web page and its JSON API |
-| `components/netmgr` | Wi-Fi, the setup access point, the fixed address |
+| `components/snmp` | the SNMP v2c agent and trap sender |
+| `components/webui` | the web page, its JSON API and `/metrics` |
+| `components/netmgr` | Wi-Fi, the setup access point, the fixed address, names |
 | `components/ota` | update checks, download, verification and rollback |
 | `components/auth`, `tlscert` | the login and the board's HTTPS certificate |
 | `components/history`, `outagelog` | Rev B's history and outage log |
 | `components/tailnet`, `microlink`, `wireguard_lwip` | Tailscale (Rev B) |
 | `components/display` | the optional OLED |
-| `components/fleet` | the heartbeat check-in |
+| `components/fleet` | the check-in |
+| `components/crashlog` | what is kept about a crash for the next check-in |
 
 Architecture and behaviour are described in
 [`../docs/firmware.md`](../docs/firmware.md).

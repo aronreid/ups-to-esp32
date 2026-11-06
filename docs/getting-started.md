@@ -47,6 +47,11 @@ NUT clients: port 3493, UPS name `ups`, no credentials to read. Prometheus:
 `http://ups-esp32-XXXX.local/metrics`. The README's *Works with* table has the settings
 for Home Assistant, Synology, TrueNAS, unraid and `upsmon`.
 
+The Names card on the board's Network page can give the board a name of its own
+(`garage-ups.local` in place of `ups-esp32-XXXX.local`) and the UPS a name other
+than `ups`. Both are optional. The board still answers to `ups-esp32-XXXX.local`
+after it is named; a renamed UPS has to be renamed in each NUT client too.
+
 ## A fixed address
 
 For a NAS or Home Assistant that points at the board's IP rather than its name, set a

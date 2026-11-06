@@ -5,8 +5,9 @@
 1. **The web interface is the primary UI.** Setup, status, diagnostics and
  firmware update all happen in a browser. No app, no serial console required
  for normal use, no phone pairing. The OLED is optional and off by default.
-2. **No GPIO numbers outside `components/board`.** Rev A and Rev B each have
- a block in `board.h`. A new revision is a new block there.
+2. **No GPIO numbers outside `components/board`.** Each board (Rev A, Rev B,
+ the two dev boards) has a block in `board.h`. A new revision is a new block
+ there.
 3. **Absent is not zero.** A UPS that does not report a usage must produce
  `null` in JSON and no `VAR` line in NUT, never `0.0`.
 4. **Never require a physical reset.** Wi-Fi dropouts, UPS unplugs and UPS
@@ -27,10 +28,17 @@ main/ startup order and wiring only
 components/board/ pin maps, VBUS load switch, fault line, button, status LEDs
 components/ups_hid/ USB host, descriptor parsing, feature-report polling
 components/nut_server/ TCP 3493, NUT protocol
+components/snmp/ SNMP v2c agent (UDP 161, UPS-MIB) and trap sender
 components/webui/ HTTP setup + status + OTA, embedded single page, /metrics
-components/netmgr/ Wi-Fi STA, provisioning SoftAP, reconnect forever, mDNS
+components/netmgr/ Wi-Fi STA, provisioning SoftAP, reconnect forever, mDNS, names
 components/auth/ the login: hashing, tokens, lockout
+components/tlscert/ the board's own HTTPS certificate (Rev B)
 components/ota/ release checks, download, signature and name checks, rollback
+components/fleet/ the check-in, and the channel it brings back
+components/crashlog/ what a crash leaves for the next check-in
+components/history/ readings history (Rev B)
+components/outagelog/ the outage log on its own flash partition (Rev B)
+components/tailnet/ Tailscale, over the vendored microlink/ and wireguard_lwip/ (Rev B)
 components/display/ optional SSD1306, compiled out when not fitted
 ```
 
@@ -281,7 +289,7 @@ real transfer to battery.
 | `VER` | `My UPS Pal <version>` |
 | `NETVER` / `PROTVER` | `1.2` |
 | `HELP` | the command list |
-| `LIST UPS` | one entry, `ups`, with a description |
+| `LIST UPS` | one entry, `ups` unless the owner renamed it on the Names card, with a description |
 | `LIST VAR ups` | every populated variable |
 | `LIST RW ups` | the writable variables |
 | `LIST CMD ups` | the commands the attached UPS implements |
@@ -321,6 +329,19 @@ network with no internet route.
 | `/api/snmp` | GET | SNMP settings and counters; never the community |
 | `/api/snmp` | POST | `{agent, traps, community, trap_host, trap_port, location, contact}`, every field optional; an empty community keeps the saved one |
 | `/api/snmp/test` | POST | send a warmStart trap to the saved receiver |
+| `/api/names` | GET, POST | the board's name and the UPS's name (see Discovery) |
+| `/api/network` | GET, POST | the fixed address |
+| `/api/vars` | GET | every NUT variable, as JSON |
+| `/api/descriptor` | GET | the UPS's report descriptor, byte for byte |
+| `/api/modbus` | GET | the last exchanges with an APC Smart-UPS over Modbus, for a bug report |
+| `/api/debug` | GET | uptime, reset reason, last crash, task stacks, network details, fleet tier: the Debug card behind `?debug` |
+| `/api/ota/notes` | GET | the offered release's notes |
+| `/api/fleet` | POST | `{enabled, stats}`: the check-in switches |
+| `/api/fleet/descriptor` | POST | "send my UPS info to the developer" |
+| `/api/tailscale` | POST | Rev B: `{enabled, key, forget}`, see `components/tailnet/README.md` |
+| `/api/tls`, `/api/tls/ca` | POST, GET | Rev B: `{require}` for HTTPS only, and the board's CA certificate to install in a browser |
+| `/api/history` | GET | Rev B: the readings history |
+| `/api/outages`, `/api/outages/samples`, `/api/outages/clear` | GET, GET, POST | Rev B: the outage log |
 
 Every POST is refused if a browser sent it from another page (its `Origin`
 names a different host): otherwise any web page open anywhere on the LAN could
@@ -381,7 +402,7 @@ exists, and until then refuses every change, on the page and over NUT, except
 creating it. The login cannot be turned off, only changed, and a password is at
 least 8 characters. **While no login exists, the first host on the LAN to call
 `/api/auth/set` creates it and owns the board.** That is a new board, or one
-after `clear-login`. The README says so.
+after `clear-login`. `docs/getting-started.md` and `SECURITY.md` say so.
 
 **The whole page is behind it**: `/api/status`, the debug, network, scan,
 descriptor and release-notes endpoints answer 401 without the page's token (or
@@ -686,7 +707,14 @@ snmptrapd -f -Lo     # with "authCommunity log <community>" in snmptrapd.conf
 acquired: the same `XXXX` as the setup access point, from the last two bytes of
 the AP MAC, so two boards on one network never claim the same name. The same
 name is sent as the DHCP hostname, so it is also what a router's client list
-shows. It also advertises `_http._tcp` on 80 and `_nut._tcp` on 3493. This is
+shows. It also advertises `_http._tcp` on 80 and `_nut._tcp` on 3493.
+
+The Names card (`/api/names`, `netmgr_name.h`) lets the owner replace that name
+with one of their own, which then becomes the mDNS name, the DHCP hostname, the
+HTTPS certificate's name, SNMP's `sysName` and the Tailscale device name; and
+name the UPS, which is what NUT clients and the `ups` label on `/metrics` use
+in place of `ups`. The default name still answers after a rename, and the setup
+access point keeps it, so nothing that pointed at `ups-esp32-XXXX` breaks. This is
 the normal way to reach the web UI, and it works on boards with no OLED
 fitted. Setup is idempotent and re-runs harmlessly after a reconnect. An mDNS
 failure is logged and ignored: the IP address still works, and the device must
@@ -699,12 +727,14 @@ Three layers, in decreasing order of detail: the **web UI** (everything), the
 firmware, and the LED state), and **two plain LEDs**. The OLED is a superset of
 the LEDs by rule (design rule 5).
 
-The LEDs are deliberately coarse: a green/red 0603 pair rather than an
+The LEDs are deliberately coarse: a yellow/red 0603 pair rather than an
 addressable RGB part. A WS2812B is an extended component at JLC, so a $0.06
 LED costs $3.13 on a small run, and it would pull the RMT driver in for status
-detail the other two layers already carry.
+detail the other two layers already carry. (The status LED is yellow, not
+green, because a green LED's forward voltage is about the 3.3 V rail that
+drives it; `docs/hardware.md` has the reasoning.)
 
-| State | Green | Red | OLED line 3 |
+| State | STATUS (yellow) | FAULT (red) | OLED line 3 |
 |---|---|---|---|
 | Booting | solid | off | `STATUS BOOTING` |
 | Provisioning AP up | fast blink | off | `STATUS SETUP` |
@@ -812,7 +842,7 @@ automatic:
 
 | | Automatic? | Why |
 |---|---|---|
-| Noticing | only if enabled, then every 12h | a device on a private network reaching the internet on a timer is the owner's decision |
+| Noticing | every 12 h, until the owner turns the check off on the page | a device on a private network reaching the internet on a timer is the owner's decision |
 | Installing | **never** | it writes flash and reboots something the house may depend on |
 
 The other channels, and what a release contains, are in `docs/updates.md`.

@@ -45,12 +45,12 @@ The production board, Rev B. Rev A differs in memory and fuse rating; see
 |---|---|
 | Wi-Fi | 2.4 GHz, 802.11 b/g/n |
 | Setup | captive portal on `ups-esp32-XXXX` at `192.168.4.1` |
-| Address | `ups-esp32-XXXX.local` over mDNS, or a fixed IP if you set one |
+| Address | `ups-esp32-XXXX.local` over mDNS, a name you choose, or a fixed IP if you set one |
 | Remote | Tailscale, built in |
 
 | Protocols | |
 |---|---|
-| NUT server | TCP 3493, UPS name `ups`. Reads need no login. |
+| NUT server | TCP 3493, UPS name `ups` unless you rename it. Reads need no login. |
 | UPS input | USB HID Power Device, polled |
 | Metrics | Prometheus `/metrics`, names follow `nut_exporter` |
 | SNMP | v2c, UPS-MIB (RFC 1628), read only, with traps. Off until you set a community. |
@@ -83,7 +83,7 @@ The production board, Rev B. Rev A differs in memory and fuse rating; see
 - **A web page** with the readings in plain words, the UPS's controls, and the NUT
   connection string ready to paste into a client.
 - **Set up in a browser.** First power raises a Wi-Fi access point; pick your network and
-  the board is at `ups-esp32-XXXX.local`.
+  the board is at `ups-esp32-XXXX.local`, or at a name you give it.
 - **Updates itself**, signed, with automatic rollback if a new version does not come up.
 - **Recovers on its own** from a Wi-Fi drop or a UPS that stops answering.
 - **Prometheus `/metrics`**, **SNMP** with traps, and an optional OLED display.

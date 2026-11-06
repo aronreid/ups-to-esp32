@@ -87,9 +87,10 @@ a{color:var(--accent)}
 .pal.alert svg{animation:wob 1.6s ease-in-out infinite}
 @keyframes wob{0%,100%{transform:rotate(0)}25%{transform:rotate(-6deg)}75%{transform:rotate(6deg)}}
 
-.crumb{font-size:12.5px;font-weight:700;color:var(--dim);margin:0 4px 10px;
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.crumb b{color:var(--fg)}
+/* Group headings on the Board section: Connect, Network, Firmware, Settings. */
+.gh{display:flex;align-items:center;gap:10px;margin:20px 2px 8px}
+.gh .k{white-space:nowrap}.gh i{flex:1;height:2px;background:var(--line)}
+.sec>.gh:first-child{margin-top:2px}
 
 /* ---- cards ---- */
 .card{background:var(--card);border:2.5px solid var(--ol);border-radius:var(--r);
@@ -168,7 +169,11 @@ summary{cursor:pointer;list-style:none;display:flex;align-items:baseline;gap:10p
 summary::-webkit-details-marker{display:none}
 summary::after{content:"change";margin-left:auto;font-size:12px;color:var(--dim);text-decoration:underline}
 details[open] summary::after{content:"close"}
-#wifi-sum,#vars-sum{font-size:13.5px}
+/* A row that only shows something says so; "change" is for settings. */
+#vars-card summary::after,#report-card summary::after{content:"show"}
+#vars-card[open] summary::after,#report-card[open] summary::after{content:"hide"}
+#wifi-sum,#vars-sum,#report-sum{font-size:13.5px}
+#report-body{margin-top:10px}
 .ipbox{margin:12px 0 4px} .ipbox summary{color:var(--dim);font-size:13px}
 .ipbox summary::after{content:none}
 .dbg{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:8px 0 0;font-size:12.5px}
@@ -194,6 +199,23 @@ details[open] summary::after{content:"close"}
   min-height:48px;font:inherit;font-size:15px;font-weight:750;cursor:pointer;position:relative}
 .mg button[aria-current=true]{background:var(--fg);color:var(--bg)}
 .mg .dot{top:-4px;right:6px}
+/* On a wide screen the same menu is a sidebar, always open, beside the page:
+ * nothing to tap first, and no sheet sliding up from the far end of a tall
+ * window. Setup, locked and create-login keep their single column. */
+@media(min-width:760px){
+  body{display:grid;grid-template-columns:176px minmax(0,640px);justify-content:center;
+    column-gap:28px;align-items:start}
+  .wrap{grid-column:2;width:100%}
+  #menu,#menu[hidden]{display:block!important;position:sticky;top:14px;grid-column:1;grid-row:1;
+    max-width:none;margin:0;border:2.5px solid var(--ol);border-radius:var(--r);padding:14px 12px;
+    box-shadow:var(--sh);max-height:none;overflow:visible}
+  #menu .grab,#menu-x,#menu-btn,#scrim{display:none!important}
+  #menu .k:first-of-type{margin-top:0}
+  .mg{grid-template-columns:1fr}
+  .mg button{text-align:left;padding:0 14px;min-height:44px}
+  body.setup,body.locked,body.mkauth{display:block}
+  body.setup #menu,body.locked #menu,body.mkauth #menu{display:none!important}
+}
 
 /* ---- the firmware card: loud when it has something to say ---- */
 #fw-nudge{display:flex;width:100%;align-items:center;gap:10px;text-align:left;border:2.5px solid var(--ol);
@@ -221,14 +243,15 @@ details[open] summary::after{content:"close"}
 #fw .calm,#fleet .calm{display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;font-size:13.5px}
 #fw .calm{background:var(--card);border:2.5px solid var(--ol);border-radius:var(--r);
   padding:14px 16px;margin-bottom:12px;box-shadow:var(--sh)}
-#fleet .calm{color:var(--dim);padding:2px 4px 12px}
+#fleet .chks{display:flex;gap:10px 18px;flex-wrap:wrap;margin-top:10px;font-size:13.5px}
 #fw .calm b{font-weight:800}
 #fw .calm button{border:2px solid var(--ol);background:var(--sky);color:var(--fg);border-radius:99px;
   min-height:40px;padding:6px 14px;font:inherit;font-size:13px;font-weight:750;cursor:pointer}
 #fw .calm label,#fleet label{display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:var(--fg)}
 #fw .calm input,#fleet input{width:auto}
-#fleet details{flex-basis:100%}
-#fleet summary::after{content:none}
+#fleet .ws{margin-top:10px;font-size:13px;color:var(--dim)}
+#fleet .ws summary{display:inline;color:var(--accent);text-decoration:underline;font-size:13px}
+#fleet .ws summary::after{content:none}
 #fw .fwnotes{margin:10px 0 0;padding-left:18px;font-size:13px;line-height:1.45}
 #fw .fwnotes li+li{margin-top:3px}
 #fw .fwlink{display:inline-block;margin-top:8px;font-size:12.5px;font-weight:700;color:inherit}
@@ -290,13 +313,12 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       <i class="dot" id="fw-dot" hidden></i>
     </button>
-    <div class="t"><h1 id="ttl">My UPS pal</h1><div class="sub" id="sub">connecting…</div></div>
+    <div class="t"><h1 id="ttl">My UPS Pal</h1><div class="sub" id="sub">connecting…</div></div>
     <span class="fresh" id="fresh"></span>
   </header>
 
   <nav id="pals" aria-label="Choose a UPS" hidden></nav>
   <button type="button" id="fw-nudge" hidden></button>
-  <p class="crumb" id="crumb"></p>
 
   <section class="sec" id="s-overview">
     <div class="bubble" id="statuscard">
@@ -321,7 +343,10 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
         all of these too.</p>
       <div class="items" id="vars-list"></div>
     </details>
-    <div class="card" id="report-card" hidden></div>
+    <details class="card" id="report-card" hidden>
+      <summary><span class="k">Not reading right?</span><span id="report-sum">send this UPS's info to the developer</span></summary>
+      <div id="report-body"></div>
+    </details>
   </section>
 
   <section class="sec" id="s-history" hidden>
@@ -370,7 +395,11 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
     </div>
   </section>
 
-  <section class="sec" id="s-connect" hidden>
+  <!-- Everything about the board itself, one section: Connect, Network,
+       Firmware and Settings are headed groups of collapsed rows, so a setting
+       is never more than a scroll from the others. -->
+  <section class="sec" id="s-board" hidden>
+    <div class="gh"><span class="k">Connect</span><i></i></div>
     <div class="card" id="nut-card">
       <div class="k">NUT server</div>
       <p class="note" id="nut-sum"></p>
@@ -402,9 +431,8 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
       <button class="btn" id="snmp-test">Send a test trap</button>
       <p class="note">The test trap is a standard warmStart, so your monitoring tool may log it as "agent restarted". The board does not restart.</p>
     </details>
-  </section>
 
-  <section class="sec" id="s-network" hidden>
+    <div class="gh"><span class="k">Network</span><i></i></div>
     <i id="wifi-home" hidden></i>
     <details class="card" id="wifi-card">
       <summary><span class="k">Wi-Fi</span><span id="wifi-sum"> </span></summary>
@@ -423,10 +451,12 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
       <label for="pass">Password</label>
       <input id="pass" type="password" autocomplete="off">
       <details class="ipbox">
-        <summary>Fixed address (advanced)</summary>
+        <summary>Fixed address on the new network (advanced)</summary>
         <p class="note">Leave this alone unless you need the board at an address that never
           changes -- for a NAS or Home Assistant pointed at its IP. A reservation in your router
-          does the same job. The board checks your router answers from this address before saving it.</p>
+          does the same job. The board checks your router answers from this address before saving it.
+          <span id="w-static-now">To change the address on the network the board is on now, use
+          Address, below.</span></p>
         <label class="chk"><input type="checkbox" id="w-static"> use a fixed address<span id="w-static-new"> on the new network</span></label>
         <div class="ipf" id="w-fields">
           <label for="w-ip">Address</label><input id="w-ip" inputmode="decimal" placeholder="e.g. 192.168.x.50">
@@ -510,14 +540,12 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
       <p class="note">NUT clients can encrypt too: the board answers STARTTLS on port 3493
         with the same certificate.</p>
     </details>
-  </section>
 
-  <section class="sec" id="s-firmware" hidden>
+    <div class="gh" id="fw-home"><span class="k">Firmware</span><i></i></div>
     <div id="fw"></div>
     <div id="fleet"></div>
-  </section>
 
-  <section class="sec" id="s-settings" hidden>
+    <div class="gh"><span class="k">Settings</span><i></i></div>
     <details class="card" id="auth-card">
       <summary><span class="k">Login</span><span id="auth-sum"> </span></summary>
       <p class="note" id="auth-explain"></p>
@@ -541,9 +569,8 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
       <p class="note">Shown on the project's test boards, or on any board with <code>?debug</code>
         after its address. <button class="link" id="dbg-copy" type="button">copy all as JSON</button></p>
       <dl class="dbg" id="dbg"></dl>
+      <pre id="dbg-json" class="note" style="white-space:pre-wrap;word-break:break-all;user-select:all;-webkit-user-select:all" hidden></pre>
     </details>
-    <p class="note" id="set-empty">Board details show here: the login once one is set, and the
-      debug panel on test boards or with <code>?debug</code> after the address.</p>
   </section>
 </div>
 
@@ -553,15 +580,14 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
   <button class="ib" id="menu-x" type="button" aria-label="Close menu">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
   </button>
-  <div class="k" id="m-ups">This UPS</div>
+  <div class="k" id="m-ups" hidden>This UPS</div>
   <div class="mg">
     <button type="button" data-s="overview">Overview</button><button type="button" data-s="power">Power</button>
     <button type="button" data-s="history">History</button><button type="button" data-s="controls">Controls</button>
   </div>
-  <div class="k" id="m-board">This board</div>
+  <div class="k" id="m-board" hidden>This board</div>
   <div class="mg">
-    <button type="button" data-s="connect">Connect</button><button type="button" data-s="network">Network</button>
-    <button type="button" data-s="firmware">Firmware<i class="dot" id="fw-dot2" hidden></i></button><button type="button" data-s="settings">Settings</button>
+    <button type="button" data-s="board" style="grid-column:1/-1">Board<i class="dot" id="fw-dot2" hidden></i></button>
   </div>
 </div>
 
@@ -598,7 +624,7 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
 <script>
 const $ = id => document.getElementById(id);
 const OL=1, OB=2, LB=4, CHRG=8, DISCHRG=16, RB=32, OVER=64;
-const CAP_TEST=1, CAP_BEEPER=2, CAP_LOWBATT=4, CAP_SHUTDOWN=8;
+const CAP_TEST=1, CAP_BEEPER=2, CAP_LOWBATT=4, CAP_SHUTDOWN=8, CAP_BATTDATE=16;
 const CODES=[[OL,'OL'],[OB,'OB'],[LB,'LB'],[CHRG,'CHRG'],[DISCHRG,'DISCHRG'],[RB,'RB'],[OVER,'OVER']];
 const PROVISIONING = 1;
 
@@ -716,7 +742,7 @@ function pals(u){
 const DEEP_KNOWN=[
   {mfr:/^CPS$|CyberPower/i, model:/EC850LCD/i, deep:'quick',
    note:'Not available on this UPS. Tested on two EC850LCDs: its "deep test" is the same few-second self-test, and CyberPower documents only that one. It cannot measure its own runtime.'},
-  {mfr:/American Power|^APC/i, model:/Back-UPS RS 1000G/i, deep:'hides',
+  {mfr:/American Power|^APC/i, model:/Back-UPS RS 1000G/i, deep:'hides', nostop:true,
    note:'On this UPS a deep test runs the battery down to about 22% and takes about 40 minutes at light load. While it runs the UPS may keep reporting "on mains, 100%" -- use Power-cycle UPS link to see the truth.'},
 ];
 const deepKnown=u=>DEEP_KNOWN.find(k=>k.mfr.test(u.mfr||'')&&k.model.test(u.model||''));
@@ -783,7 +809,7 @@ const GROUPS = [
 // without load or input readings still fills the row with what it does have.
 const TILES=[['battery_runtime','Runtime',rt],['load','Load',v=>num(v,'%')],
              ['realpower','Power',v=>num(v,' W')],['input_voltage','Input',v=>num(v,' V')],
-             ['output_voltage','Output',v=>num(v,' V')],['battery_voltage','Battery',v=>num(v,' V',1)],
+             ['output_voltage','Output',v=>num(v,' V')],['battery_voltage','Battery V',v=>num(v,' V',1)],
              ['input_frequency','Frequency',v=>num(v,' Hz',1)],['lowbatt_limit','Warn below',v=>num(v,'%')]];
 const TILE_MAX=4;
 
@@ -1018,6 +1044,22 @@ $('tls-req').onchange=async()=>{
   toast(r.ok?'Saved':(r.error||'failed'));
   poll();
 };
+/* Copy to the clipboard from a page that is usually plain HTTP on a LAN, where
+   navigator.clipboard does not exist: the modern call first, then the old
+   textarea-and-execCommand route, which every browser still honours from a
+   click. If both fail the text (el) is selected so a long press or Ctrl+C
+   finishes the job, and the caller says so. */
+async function copyText(t,el){
+  try{ await navigator.clipboard.writeText(t); return true; }catch(e){}
+  const ta=document.createElement('textarea'); ta.value=t; ta.setAttribute('readonly','');
+  ta.style.cssText='position:fixed;left:-9999px;top:0'; document.body.appendChild(ta);
+  ta.focus(); ta.select();
+  let ok=false; try{ ok=document.execCommand('copy'); }catch(e){}
+  ta.remove();
+  if(ok) return true;
+  if(el){ const r=document.createRange(); r.selectNodeContents(el); const s=getSelection(); s.removeAllRanges(); s.addRange(r); }
+  return false;
+}
 let toastT;
 function toast(msg){
   $('toast').textContent=msg; $('toast').classList.add('show');
@@ -1092,34 +1134,47 @@ $('lg-cancel').onclick=()=>loginDone(false);
 /* ---- sections and the menu ----
  * The address keeps the place: #power, or #ups=2/power on a hub build, so a
  * bookmark or a reload comes back to the same pal and section. */
-const SECS={overview:'Overview',power:'Power',history:'History',controls:'Controls',
-            connect:'Connect',network:'Network',firmware:'Firmware',settings:'Settings'};
-const BOARD_SECS=['connect','network','firmware','settings'];
+const SECS={overview:'Overview',power:'Power',history:'History',controls:'Controls',board:'Board'};
+/* The four board sections became one: an old bookmark still lands there. */
+const OLD_SECS={connect:'board',network:'board',firmware:'board',settings:'board'};
 let sec=(location.hash.match(/([a-z]+)$/)||[])[1];
+sec=OLD_SECS[sec]||sec;
 if(!SECS[sec]) sec='overview';
 /* A hub build reads several UPSes; #ups=N picks which one this page shows
  * (from 1). The per-UPS calls carry it as ?ups=N; a board with one UPS never
  * sees it. */
 let UPSI=Math.max(1,parseInt((location.hash.match(/ups=(\d+)/)||[])[1]||'1',10));
 const setHash=()=>history.replaceState(null,'','#'+(UPSI>1?`ups=${UPSI}/`:'')+sec);
+/* The menu's two group labels only mean something on a hub build, where the
+ * first four sections are about one pal and the last about the board they share. */
 function crumb(){
-  const board=BOARD_SECS.includes(sec);
-  $('crumb').innerHTML=`<b>${SECS[sec]}</b> · `+(board
-    ? (nPals>1?`board stuff, shared by all ${nPals} pals`:'this board')
-    : esc(palName||'this UPS'));
   $('m-ups').textContent=nPals>1?`${palName}'s stuff`:'This UPS';
   $('m-board').textContent=nPals>1?`Board stuff · all ${nPals} pals`:'This board';
+  $('m-ups').hidden=$('m-board').hidden=nPals<=1;
 }
 function show(n,focus){
   sec=n;
   document.querySelectorAll('.sec').forEach(s=>s.hidden=s.id!=='s-'+n);
   document.querySelectorAll('#menu [data-s]').forEach(b=>b.setAttribute('aria-current',String(b.dataset.s===n)));
   document.body.dataset.sec=n;
-  $('fw-nudge').hidden=!fwNudge||n==='firmware';
+  $('fw-nudge').hidden=!fwNudge||n==='board';
   setHash(); crumb(); menu(false,focus);
-  if(n==='network'&&!document.body.classList.contains('setup')) loadNet();
+  if(n==='board'&&!document.body.classList.contains('setup')) loadBoard();
   window.scrollTo(0,0);
 }
+/* The Board section's rows show their value before they are opened. */
+function loadBoard(){
+  loadNet(); loadSnmp(false);
+  if(!$('names-card').open) loadNames();
+}
+/* Wide screens: the menu is a sidebar, not a dialog over the page. */
+const wide=matchMedia('(min-width:760px)');
+function layout(){
+  const w=wide.matches;
+  $('menu').setAttribute('role',w?'navigation':'dialog');
+  $('menu').setAttribute('aria-modal',String(!w));
+}
+wide.addEventListener('change',layout); layout();
 function menu(open,focus){
   $('menu').hidden=$('scrim').hidden=!open;
   $('menu-btn').setAttribute('aria-expanded',String(open));
@@ -1130,7 +1185,7 @@ $('menu-btn').onclick=()=>menu(true);
 $('menu-x').onclick=$('scrim').onclick=()=>menu(false,true);
 document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&!$('menu').hidden) menu(false,true); });
 document.querySelectorAll('#menu [data-s]').forEach(b=>b.onclick=()=>show(b.dataset.s,true));
-$('fw-nudge').onclick=()=>show('firmware');
+$('fw-nudge').onclick=()=>{ show('board'); $('fw-home').scrollIntoView(); };
 
 /* Switching UPS happens in place: the chart, the controls and the extra
  * readings are all cleared first, so nothing from one UPS is shown under
@@ -1258,7 +1313,9 @@ function ota(s){
           title="The release asset this board installs. Another board's file is refused.">${esc(s.image||'')}</span>
           · <span${o.state===OTA.FAILED?' style="color:var(--bad)"':''}>${st}</span></span>
         <button id="fw-check">check now</button>
-        <label title="Contacts github.com. Never installs anything by itself.">
+        <label title="${s.fleet&&(s.fleet.channel==='dev'||s.fleet.channel==='debug')
+          ?'Contacts github.com. This is a project test board, so what it finds installs by itself.'
+          :'Contacts github.com. Never installs anything by itself.'}">
           <input type="checkbox" id="fw-auto"${o.auto?' checked':''}> check daily
         </label>
       </div>`;
@@ -1266,7 +1323,7 @@ function ota(s){
   $('fw').innerHTML=html;
   if($('fw-notes')) fwNotes(o.latest);
   $('fw-nudge').innerHTML=`<span>${esc(fwNudge)}</span><b aria-hidden="true">›</b>`;
-  $('fw-nudge').hidden=!fwNudge||sec==='firmware';
+  $('fw-nudge').hidden=!fwNudge||sec==='board';
   $('fw-dot').hidden=$('fw-dot2').hidden=!fwNudge;
 
   const post=async(u,msg)=>{const r=await api(u);
@@ -1311,8 +1368,9 @@ function report(f,known){
   const res=f.desc==='sent'||f.desc==='sent, with the Modbus capture'?'<b>Sent. Thank you.</b> The developer now has what is needed to look at this UPS.'
           :f.desc==='sending'?'Sending...'
           :f.desc?esc(f.desc):'';
-  el.innerHTML=`<h3>UPS not working right? Send its info to the developer</h3>
-    <p class="note">Every UPS describes itself to this board with a USB "report descriptor": a
+  $('report-sum').innerHTML=f.desc==='sent'||f.desc==='sent, with the Modbus capture'?'<b>sent, thank you</b>'
+    :"send this UPS's info to the developer";
+  $('report-body').innerHTML=`<p class="note" style="margin-top:0">Every UPS describes itself to this board with a USB "report descriptor": a
       list of what it can measure and how to read each value. Models differ, and a UPS the board
       has never seen can show missing readings, wrong numbers or nothing at all. That
       descriptor is exactly what the developer needs to add support for your model or fix how
@@ -1357,13 +1415,16 @@ function fleet(s){
   const key=[f.configured,f.enabled,f.stats,f.stats_auto,f.channel,ago&&Math.round(f.last_ok/60),f.error,f.desc,known,UPSI].join('|');
   if(key===fleetBuilt) return;
   fleetBuilt=key;
-  $('fleet').innerHTML=`<div class="calm">
-      <span>Fleet reporting · ${st}</span>
+  const wasOpen=$('fleet-card')?$('fleet-card').open:false;
+  $('fleet').innerHTML=`<details class="card" id="fleet-card"${wasOpen?' open':''}>
+      <summary><span class="k">Check-in</span><span>${st}</span></summary>
+      <div class="chks">
       <label title="Tells the project this board is alive and which firmware it runs.">
         <input type="checkbox" id="fl-on"${f.enabled?' checked':''}${f.configured?'':' disabled'}> check in</label>
       <label title="Optional. Helps the project see which UPSes and conditions boards meet.${f.stats_auto?' A project test board, marked over its serial console, also sends device details.':''}">
         <input type="checkbox" id="fl-stats"${f.stats?' checked':''}${f.configured&&f.enabled?'':' disabled'}> share anonymous stats</label>
-      <details><summary>what is sent</summary>
+      </div>
+      <details class="ws"><summary>what is sent</summary>
         Check-in, a few times a day: this board's hardware address, its firmware version,
         how long it has been up and why it last restarted. The reply says whether this is a
         development or debug board -- the project's own test boards, which install
@@ -1375,7 +1436,7 @@ function fleet(s){
         If the UPS is attached but this board cannot read it for five minutes, and the check-in
         is on, the board also sends the UPS's USB report descriptor once, with its make, model and
         USB id: the description of how that model talks, which is what is needed to fix it. The
-        "Send my UPS info" card under Power sends the same thing on request. It holds no readings, no serial number and
+        "Not reading right?" row under Power sends the same thing on request. It holds no readings, no serial number and
         nothing about your network, except that for an APC Smart-UPS read over Modbus the card also
         sends that conversation, readings included.
         Unticking stats deletes what was kept. The project's own test boards (development and
@@ -1384,7 +1445,7 @@ function fleet(s){
         board's address on your network -- so a problem they report can be chased. Nothing the
         fleet server says can switch that on.
         Nothing here affects how the board serves your UPS.
-      </details></div>`;
+      </details></details>`;
   const send=async()=>{
     const r=await api('/api/fleet',{enabled:$('fl-on').checked,stats:$('fl-stats').checked});
     toast(r.ok?'Saved':'failed'); fleetBuilt=null; poll();
@@ -1438,6 +1499,8 @@ function controls(u){
       $('t-deep').disabled=true; $('t-deep').title=dk.note;
       $('t-deepnote').textContent='Deep test: '+dk.note; $('t-deepnote').hidden=false;
     }
+    // Measured to do nothing on this model (docs/tested-ups.md): no button.
+    if(dk && dk.nostop) $('t-abort').hidden=true;
     $('t-deep').onclick=()=>{
       const msg=(dk?dk.note:'A deep test runs the battery down to measure real runtime, if this UPS supports one. It can take a long time and leaves the battery low until it recharges.')+'\n\nStart it?';
       if(!confirm(msg)) return;
@@ -1467,6 +1530,25 @@ function controls(u){
        <input type="number" id="lb" min="0" max="100" step="1"></div>
        <button class="btn" id="lb-set">Set</button></div>`);
     $('lb-set').onclick=()=>cmd('battery.charge.low',parseInt($('lb').value,10));
+  }
+  if(u.caps & CAP_BATTDATE){
+    // The UPS stores the date its battery was fitted (HID ManufacturerDate:
+    // day in bits 0-4, month 5-8, years since 1980 from bit 9). Set it when a
+    // battery is replaced, so the "years old" figure under Power stays true.
+    c.insertAdjacentHTML('beforeend',
+      `<hr><div class="k">Battery fitted</div>
+       <p class="note" style="margin-top:2px">The date this UPS's battery was installed, kept by
+        the UPS. Set it when you replace the battery.</p>
+       <div class="row"><div><label for="bd">Date</label>
+       <input type="date" id="bd" min="1980-01-01" max="2107-12-31"></div>
+       <button class="btn" id="bd-set">Set</button></div>`);
+    $('bd-set').onclick=()=>{
+      const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec($('bd').value);
+      if(!m){ toast('Pick a date'); return; }
+      const y=+m[1]-1980, mo=+m[2], d=+m[3];
+      if(y<0){ toast('The UPS cannot store a date before 1980'); return; }
+      cmd('battery.date',(y<<9)|(mo<<5)|d);
+    };
   }
   $('caps-note').textContent = u.caps ? '' : 'This UPS exposes no controls over USB, readings only.';
 
@@ -1518,7 +1600,7 @@ async function poll(){
     curU=u;
     last=Date.now();
     pals(u);
-    $('ttl').textContent=u.slots?'My UPS pals':'My UPS pal';
+    $('ttl').textContent=u.slots?'My UPS Pals':'My UPS Pal';
     // Uptime and the last reset reason sit in the subtitle: a board that has
     // been up nine seconds when you did not just restart it is the single most
     // useful thing this page can tell you, and it is invisible otherwise.
@@ -1595,6 +1677,8 @@ async function poll(){
       b.setAttribute('aria-pressed',String(+b.dataset.b===u.beeper)));
     if($('lb')&&document.activeElement!==$('lb')&&u.lowbatt_limit!==null)
       $('lb').value=Math.round(u.lowbatt_limit);
+    if($('bd')&&document.activeElement!==$('bd')&&u.battery_mfr_date&&/^\d{4}-\d{2}-\d{2}$/.test(u.battery_mfr_date))
+      $('bd').value=u.battery_mfr_date;
     // On a hub, the USB power switch feeds the hub, so every UPS drops off.
     $('reset-note').textContent=(u.slots
       ? 'If a UPS stops responding, power-cycling the USB port usually recovers it without unplugging anything. On this board that port feeds the hub, so every UPS disconnects for a few seconds.'
@@ -1606,6 +1690,7 @@ async function poll(){
     lastS=s;
     const dbgOn=diagOn(s);
     $('dbg-card').hidden=!dbgOn;
+    if(dbgOn&&!$('dbg-sum').textContent.trim()) $('dbg-sum').textContent=" the board's own details";
     if(dbgOn&&$('dbg-card').open) loadDebug(s);
 
     // Everything a client needs, read off the device rather than guessed at.
@@ -1625,14 +1710,7 @@ async function poll(){
       `<code>upsc ${esc(nut.name||'ups')}@${esc(host)}</code>`;
     document.querySelectorAll('#nut-fields .copyable').forEach(el=>el.onclick=async()=>{
       const t=el.dataset.copy;
-      // The clipboard API needs a secure context and this is plain HTTP on a
-      // LAN, so selecting the text is the fallback that always works.
-      try{ await navigator.clipboard.writeText(t); toast('Copied '+t); }
-      catch(e){
-        const r=document.createRange(); r.selectNodeContents(el.querySelector('.sv'));
-        const sel=getSelection(); sel.removeAllRanges(); sel.addRange(r);
-        toast('Selected, press copy');
-      }
+      toast(await copyText(t,el.querySelector('.sv'))?'Copied '+t:'Selected, press copy');
     });
     const cl=nut.clients||0;
     $('nut-sum').textContent =
@@ -1653,10 +1731,9 @@ async function poll(){
     $('names-card').hidden=setup;
     // From a network, this form joins a different one; the Address card is
     // for the network the board is on now.
-    $('w-static-new').hidden=setup;
+    $('w-static-new').hidden=$('w-static-now').hidden=setup;
     if(setup) $('dbg-card').hidden=true;
-    if(!setup && w.state===3 && sec==='network') loadNet();
-    $('set-empty').hidden=!$('auth-card').hidden||!$('dbg-card').hidden;
+    if(!setup && w.state===3 && sec==='board') loadNet();
     if(setup){
       if(w.ap) $('apname').textContent=w.ap;
       // Rescue: it has a network, it just could not join it.
@@ -1673,8 +1750,8 @@ async function poll(){
       join(w);
     } else if(w.state===3){
       const q=w.rssi>=-55?'excellent':w.rssi>=-67?'good':w.rssi>=-75?'fair':'weak';
-      $('wifi-sum').textContent=
-        `${w.ssid||'connected'} · ${w.ip}${w.host?` · ${w.host}.local`:''} · ${w.rssi} dBm (${q})`;
+      // The network and its signal; the address has its own row below.
+      $('wifi-sum').textContent=`${w.ssid||'connected'} · ${w.rssi} dBm (${q})`;
     } else {
       $('wifi-sum').textContent=w.ssid?`connecting to ${w.ssid}…`:'connecting…';
     }
@@ -1785,12 +1862,16 @@ $('a-save').onclick=async()=>{
   toast('Restarting');
 };
 
-// The Names card: filled from /api/names when opened.
+// The Names card: filled from /api/names when the Board section shows and
+// when the card opens. A reply that lands while someone is already typing
+// must not wipe what they typed, so the boxes are left alone once edited.
+let nmDirty=false;
+$('nm-host').oninput=$('nm-ups').oninput=()=>{ nmDirty=true; };
 async function loadNames(){
   let n; try{ n=await (await get('/api/names')).json(); }catch(e){ return; }
   if(n.ok===false) return;
-  $('nm-host').value=n.host||''; $('nm-host').placeholder=n.default_host;
-  $('nm-ups').value=n.ups||''; $('nm-ups').placeholder=n.default_ups;
+  if(!nmDirty){ $('nm-host').value=n.host||''; $('nm-ups').value=n.ups||''; }
+  $('nm-host').placeholder=n.default_host; $('nm-ups').placeholder=n.default_ups;
   $('names-sum').textContent=` ${n.ups_now}@${n.host_now}`;
   document.querySelectorAll('.nm-h').forEach(e=>e.textContent=n.host_now);
   document.querySelectorAll('.nm-u').forEach(e=>e.textContent=n.ups_now);
@@ -1806,6 +1887,7 @@ $('nm-save').onclick=async()=>{
     `with the old UPS name need the new one. ${h}.local can take a minute to appear.`)) return;
   const r=await api('/api/names',{host,ups});
   if(!r.ok){ toast(r.error||'failed'); return; }
+  nmDirty=false;
   $('sub').textContent=`saved, restarting as http://${h}.local/`;
   toast('Restarting');
 };
@@ -1883,8 +1965,14 @@ let lastS=null;
 $('dbg-card').ontoggle=()=>{ if($('dbg-card').open&&lastS) loadDebug(lastS); };
 $('dbg-copy').onclick=async()=>{
   if(!dbgLast) return;
-  try{ await navigator.clipboard.writeText(JSON.stringify(dbgLast,null,1)); toast('Copied'); }
-  catch(e){ toast('Copy not allowed here'); }
+  const t=JSON.stringify(dbgLast,null,1);
+  $('dbg-json').textContent=t;
+  if(await copyText(t,null)){ $('dbg-json').hidden=true; toast('Copied'); return; }
+  // Nothing worked: show it, selected, so a long press or Ctrl+C can take it.
+  $('dbg-json').hidden=false;
+  const r=document.createRange(); r.selectNodeContents($('dbg-json'));
+  const s=getSelection(); s.removeAllRanges(); s.addRange(r);
+  toast('Copy is blocked here: the text is selected below');
 };
 
 $('save').onclick=async()=>{
@@ -1928,7 +2016,7 @@ function authUI(a,setup){
   const key=String(on)+'|'+(tok?1:0);
   if(key===authBuilt) return;
   authBuilt=key;
-  $('auth-sum').textContent = ' change or log out';
+  $('auth-sum').textContent = tok ? ' logged in on this browser' : ' set';
   $('auth-explain').innerHTML = `This page and every change (UPS commands, Wi-Fi, updates,
        restarts) need this username and password, and so do UPS commands over NUT
        (<code>upscmd -u</code>). Watching the UPS over NUT, and <code>/metrics</code>,

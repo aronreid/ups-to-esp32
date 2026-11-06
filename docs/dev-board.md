@@ -11,12 +11,15 @@ build again.
   pins. Most S3 boards with two USB ports have one marked "USB" or "OTG" (native)
   and one marked "UART" or "COM" (the serial chip). The UPS goes on the native one.
   A classic ESP32, a C3 or a C6 has no USB host and cannot do this.
-- **A USB-A socket on those pins**, through an OTG adapter or a cable wired to the
-  port.
-- **5 V going out to the UPS on that socket.** The UPS's USB port takes no power of
+- **A cable from that port to the UPS.** Either of these works:
+  - If the native port is USB-C, a USB-C to USB-B cable straight to the UPS.
+  - Otherwise a USB-A socket on those pins, through an OTG adapter or a cable wired
+    to the port, and a standard USB-A to USB-B cable from there to the UPS.
+- **5 V going out to the UPS on that port.** The UPS's USB port takes no power of
   its own and never connects without it. Many dev boards do not put 5 V on their
   native port by default. Check your board's schematic: some have a solder jumper
-  for it, others need 5 V wired to the socket's VBUS pin.
+  for it (on the ESP32-S3-DevKitC-1 and its clones it is the "USB-OTG" pad on the
+  underside of the board), others need 5 V wired to the socket's VBUS pin.
 
 ## Pick the build
 
@@ -55,7 +58,11 @@ Flash over the board's serial port (the "UART" or "COM" one), not the port the U
 uses:
 
 ```sh
+# dev-s3
 idf.py -B build-dev-s3 -p /dev/cu.usbserial-XXXX flash monitor
+
+# dev-s3-psram
+idf.py -B build-dev-s3-psram -p /dev/cu.usbserial-XXXX flash monitor
 ```
 
 On first boot the board starts its setup network. Join it and open

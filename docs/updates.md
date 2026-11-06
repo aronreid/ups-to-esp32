@@ -20,9 +20,10 @@ is not its own.
 
 ## How an update happens
 
-1. The board checks the release list once every twelve hours. The Firmware
-   section of its page shows the newest release for its channel, with the
-   release notes, and a **Check for updates** button checks at once.
+1. The board checks the release list once every twelve hours, unless you turn
+   the check off on its page. The Firmware group of the page's Board
+   section shows the newest release for its channel, with the release notes,
+   and a **check now** button checks at once.
 2. **Install** downloads the image into the board's spare application slot,
    checks its signature and its board name, and asks for a restart. The UPS is
    read throughout; nothing is interrupted until the restart.
@@ -33,7 +34,7 @@ is not its own.
    application slots.
 
 A board that is updated from a release that had no login must have one set
-right after the update; see the README.
+right after the update; see [`getting-started.md`](getting-started.md#3-set-the-login).
 
 ## Signed updates
 

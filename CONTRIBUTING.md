@@ -23,7 +23,8 @@ Mark this in each commit with a sign-off line, `git commit -s`:
 
     Signed-off-by: Your Name <you@example.com>
 
-A pull request without it cannot be merged.
+If a pull request arrives without it, we will ask you to add it, or to confirm
+the three points above in a comment on the pull request, before merging.
 
 ## The name
 

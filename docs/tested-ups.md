@@ -20,7 +20,7 @@ button sends exactly what is needed to add it.
 | CyberPower EC850LCD | `0764:0501` | Full read, all four control groups (test, beeper, low-battery threshold, shutdown); `LB` raised on a real run-down |
 | APC Back-UPS ES 600M1 (BE600M1) | `051d:0002` | Full read, load changes, a real transfer to battery and back |
 | APC Back-UPS RS 1000G | `051d:0002` | Full read, repeated plug cycles, a real transfer to battery and back, a real deep test |
-| APC Smart-UPS X 1500 | `051d:0003` | Charge, runtime, status, battery voltage and battery date over HID; voltages and load come through APC Modbus (see below) |
+| APC Smart-UPS X 1500 | `051d:0003` | Charge, runtime, status, battery voltage and battery date over HID. This unit reports no voltages or load over HID; those need APC Modbus (see below), which was not on when it was read |
 
 All four go through the same generic code path, with no model-specific code.
 Tripp Lite is supported by the parser (standard HID models on `09ae:` plus the
@@ -41,7 +41,7 @@ yet verified on hardware.
 | `input.frequency` | no | no: `Frequency` is absent from the descriptor |
 | `ups.load` | yes | yes |
 | `ups.realpower.nominal` | yes | yes (510 W) |
-| `ups.realpower` | estimated | no: the descriptor has no instantaneous value |
+| `ups.realpower` | no: the page shows an estimate from load and the rating, marked as such; NUT gets no variable | no: the descriptor has no instantaneous value |
 | `ups.status` | `OL`, `OB`, `CHRG`, `DISCHRG` | `OL`; `OL DISCHRG` during a self-test |
 | `ups.beeper.status` | yes | yes |
 | `ups.test.result` | yes | yes |

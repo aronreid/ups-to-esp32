@@ -5,6 +5,13 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- The board's page has five sections instead of eight: Overview, Power, History and Controls as before, and one Board page with Connect, Network, Firmware and Settings as headed groups of collapsed rows, so every setting is one scroll from the others. On a wide screen the menu is a sidebar that is always open; on a phone it is the same bottom sheet as before. Old links such as `#network` still open the right place. Each collapsed row now shows its value before it is opened (SNMP off, Names, the check-in) and says "show" rather than "change" when it only shows something. "UPS not working right?" under Power is a collapsed row instead of a full card. The check-in switches are a card. The Overview tile for battery voltage is labelled "Battery V" so it is not confused with the charge gauge. The Wi-Fi form's fixed-address box says it is for the new network and points at the Address row for the current one. The Stop button is left out on the APC Back-UPS RS 1000G, where it does nothing. The page heading reads "My UPS Pal".
+- The page's copy buttons (the NUT connection values, the Debug card's "copy all as JSON") work on plain HTTP, where the browser's clipboard API is not available: they now use the older copy route, and when that is blocked too the text is selected on the page so it can be copied by hand.
+- Controls: a Battery fitted date can be set on a UPS that stores one (most APC units), so the battery's age under Power stays true after a replacement. The Wi-Fi row on the Board page shows the network and signal; the address is on the Address row.
+- Names: a reply from the board that arrived while you were already typing a name no longer wipes what you typed.
+
+## v0.19.1 -- 2026-11-05
+
 - The board's page no longer fails in Chrome with "Header fields are too long" (HTTP 431). Browsers send the board the cookies of any other web app at the same address, and the board refused requests whose headers came to more than 512 bytes. It now takes up to 2048. Clearing the site data for the board's address in the browser also works around it on older firmware.
 
 ## v0.19 -- 2026-11-04

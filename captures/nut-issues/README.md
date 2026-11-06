@@ -11,7 +11,7 @@ had no stated length and is kept on structure alone.
 
 No hardware here: these are what the firmware's parser is tested against, so a
 change that stops a real UPS being read fails a test instead of reaching
-someone's board. `tools/test/test_nut_descriptors.py` runs them.
+someone's board.
 
 Six are 27-byte vendor-page descriptors, not HID Power Devices: those UPSes
 speak a serial protocol tunnelled through HID, which this board does not read.
