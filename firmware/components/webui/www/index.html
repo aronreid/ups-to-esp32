@@ -195,6 +195,9 @@ details[open] summary::after{content:"close"}
 #menu .ib{position:absolute;top:10px;right:12px}
 #menu .k{margin:14px 0 8px}
 .mg{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+/* With one UPS the group headings are hidden, and the Board group sat flush
+   against the one above: the same 8px between groups as within one. */
+.mg+.k[hidden]+.mg{margin-top:8px}
 .mg button{border:2.5px solid var(--ol);background:var(--card);color:var(--fg);border-radius:99px;
   min-height:48px;font:inherit;font-size:15px;font-weight:750;cursor:pointer;position:relative}
 .mg button[aria-current=true]{background:var(--fg);color:var(--bg)}
