@@ -300,14 +300,32 @@ esp_err_t snmp_send_test(char *why, size_t why_len)
 
 static int open_agent(void)
 {
-    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    /* Dual-stack only with IPv6 turned on; IPv4 clients then arrive
+     * v4-mapped, and a reply sent to that form goes out over IPv4. */
+    bool v6 = netmgr_ip6_enabled();
+    int s = socket(v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s < 0) {
         ESP_LOGW(TAG, "socket: errno %d", errno);
         return -1;
     }
-    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(SNMP_PORT),
-                             .sin_addr.s_addr = htonl(INADDR_ANY) };
-    if (bind(s, (struct sockaddr *)&a, sizeof(a)) != 0) {
+    struct sockaddr_storage a = { 0 };
+    socklen_t al;
+    if (v6) {
+        struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&a;
+        int no = 0;
+        setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &no, sizeof(no));
+        a6->sin6_family = AF_INET6;
+        a6->sin6_addr = in6addr_any;
+        a6->sin6_port = htons(SNMP_PORT);
+        al = sizeof(*a6);
+    } else {
+        struct sockaddr_in *a4 = (struct sockaddr_in *)&a;
+        a4->sin_family = AF_INET;
+        a4->sin_addr.s_addr = htonl(INADDR_ANY);
+        a4->sin_port = htons(SNMP_PORT);
+        al = sizeof(*a4);
+    }
+    if (bind(s, (struct sockaddr *)&a, al) != 0) {
         ESP_LOGW(TAG, "bind %d: errno %d", SNMP_PORT, errno);
         close(s);
         return -1;
@@ -401,10 +419,13 @@ static void snmp_task(void *arg)
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
             continue;
         }
-        struct sockaddr_in from;
+        struct sockaddr_storage from;
         socklen_t fl = sizeof(from);
         int got = recvfrom(sock, rx, RX_MAX, 0, (struct sockaddr *)&from, &fl);
         if (got <= 0) continue;
+        /* Over IPv6, only this network (netmgr_ip6.h); dropped unanswered,
+         * before it spends from the rate bucket. */
+        if (!netmgr_sockaddr_ok(&from, fl)) continue;
 
         /* Refill the bucket, then spend from it. */
         now = esp_timer_get_time();
@@ -443,8 +464,8 @@ static void snmp_task(void *arg)
         xSemaphoreGive(s_lock);
         if (st.bad_community != bad_before && now - last_refused_log > 60LL * 1000 * 1000) {
             last_refused_log = now;
-            char ip[16];
-            inet_ntoa_r(from.sin_addr, ip, sizeof(ip));
+            char ip[48];
+            netmgr_sockaddr_str(&from, fl, ip, sizeof(ip));
             ESP_LOGW(TAG, "request from %s with the wrong community (logged once a minute)", ip);
         }
     }

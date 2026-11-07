@@ -451,7 +451,7 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
       <label for="pass">Password</label>
       <input id="pass" type="password" autocomplete="off">
       <details class="ipbox">
-        <summary>Fixed address on the new network (advanced)</summary>
+        <summary>Fixed IPv4 address on the new network (advanced)</summary>
         <p class="note">Leave this alone unless you need the board at an address that never
           changes -- for a NAS or Home Assistant pointed at its IP. A reservation in your router
           does the same job. The board checks your router answers from this address before saving it.
@@ -485,6 +485,7 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
     <details class="card" id="addr-card" hidden>
       <summary><span class="k">Address</span><span id="addr-sum"> </span></summary>
       <p class="note" id="addr-warn" hidden></p>
+      <div class="k" style="margin-top:10px">IPv4 address on this network</div>
       <p class="note">Automatic (DHCP) lets your router choose. A fixed address never changes,
         which is what a NAS or Home Assistant pointed at this board's IP needs. If the router does
         not answer from the fixed address, the board goes back to automatic until it restarts, so a
@@ -497,7 +498,16 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
           <label for="a-gw">Gateway (your router)</label><input id="a-gw" inputmode="decimal" placeholder="e.g. 192.168.x.1">
           <label for="a-dns">DNS server <span class="note">(blank: the gateway)</span></label><input id="a-dns" inputmode="decimal">
         </div>
-      <button class="btn pri" id="a-save">Save and restart</button>
+      <button class="btn pri" id="a-save">Save address and restart</button>
+      <div class="k" style="margin-top:18px">IPv6</div>
+      <p class="note">With IPv4 + IPv6 the board also takes IPv6 addresses from your router
+        (SLAAC), and NUT, this page and SNMP answer on them too, but only to devices on your own
+        network. IPv4 stays on either way: updates come from GitHub, which has no IPv6 address.
+        For HTTPS over IPv6, use the board's .local name.</p>
+      <label class="chk"><input type="radio" name="v6" id="a6-off"> IPv4 only</label>
+      <label class="chk"><input type="radio" name="v6" id="a6-on"> IPv4 + IPv6</label>
+      <p class="note" id="a6-addrs" hidden></p>
+      <button class="btn pri" id="a6-save">Save IPv6 setting and restart</button>
     </details>
     <details class="card" id="names-card" hidden>
       <summary><span class="k">Names</span><span id="names-sum"> </span></summary>
@@ -1838,7 +1848,12 @@ $('w-fields').hidden=true;
 let netLoaded=false;
 async function loadNet(){
   let n; try{ n=await (await get('/api/network')).json(); }catch(e){ return; }
-  $('addr-sum').textContent=` ${n.current.ip||''} · ${n.static&&!n.fell_back?'fixed':'automatic'}`;
+  $('addr-sum').textContent=` ${n.current.ip||''} · ${n.static&&!n.fell_back?'fixed':'automatic'}${n.ip6?' · IPv6':''}`;
+  const v6=n.ip6_addrs||[];
+  $('a6-addrs').hidden=!n.ip6;
+  $('a6-addrs').innerHTML=!n.ip6?'':v6.length
+    ?'IPv6 now: '+v6.map(a=>`<code>${esc(a.addr)}</code> (${esc(a.scope)})`).join(', ')
+    :'IPv6 is on, but the router has not given an address yet.';
   $('addr-warn').hidden=!n.fell_back;
   if(n.fell_back) $('addr-warn').innerHTML=`<b style="color:var(--bad)">The fixed address ${esc(n.ip)}
     did not work</b>: the router at ${esc(n.gw)} did not answer from it, so this board is on
@@ -1850,6 +1865,8 @@ async function loadNet(){
   $('a-gw').value=c.gw||''; $('a-dns').value=n.static?(n.dns||''):'';
   $(n.static?'a-static':'a-dhcp').checked=true;
   $('a-fields').hidden=!n.static;
+  $(n.ip6?'a6-on':'a6-off').checked=true;
+  $('a6-save').dataset.was=n.ip6?'1':'';
 }
 $('a-dhcp').onchange=$('a-static').onchange=()=>{ $('a-fields').hidden=!$('a-static').checked; };
 $('a-save').onclick=async()=>{
@@ -1859,6 +1876,16 @@ $('a-save').onclick=async()=>{
   let r; try{ r=await api('/api/network',cfg); }catch(e){ r={ok:false,error:NOREACH()}; }
   if(!r.ok){ toast(r.error||'failed'); return; }
   $('sub').textContent=cfg.static?`saved, restarting on http://${cfg.ip}/`:'saved, restarting with an address from your router';
+  toast('Restarting');
+};
+
+$('a6-save').onclick=async()=>{
+  const on=$('a6-on').checked;
+  if(on===!!$('a6-save').dataset.was){ toast(on?'IPv6 is already on':'IPv6 is already off'); return; }
+  if(!confirm(`Restart this board with ${on?'IPv4 + IPv6':'IPv4 only'}?\n\nIts IPv4 address does not change.`)) return;
+  let r; try{ r=await api('/api/ipv6',{ip6:on}); }catch(e){ r={ok:false,error:NOREACH()}; }
+  if(!r.ok){ toast(r.error||'failed'); return; }
+  $('sub').textContent=on?'saved, restarting with IPv6 on':'saved, restarting with IPv4 only';
   toast('Restarting');
 };
 
@@ -1957,6 +1984,7 @@ async function loadDebug(s){
     ['Check-ins',`${d.checkins} this boot · last ${secs(d.last_checkin_s_ago)} ago`],
     ['Update',`latest seen ${d.ota_latest||'—'}${d.ota_on_trial?' · new image on trial':''}${d.ota_error?' · '+d.ota_error:''}`],
     ['UPS poll failures',d.ups_poll_failures],['VBUS fault',d.vbus_fault?'YES':'no'],
+    ['UPS link',`${['full polling','light polling (model)','light polling (went quiet)'][d.ups_light]||'—'} · went quiet ${d.ups_went_quiet??'—'}×${d.ups_went_quiet?` (last after ${secs(d.ups_answered_s)})`:''} · recoveries ${d.ups_recoveries??'—'}, ${d.ups_port_cycles??'—'} port, ${d.ups_came_back??'—'} came back`],
   ];
   $('dbg').innerHTML=rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v??'—')}</dd>`).join('');
   $('dbg-sum').textContent=` ${d.mac} · ${kb(d.heap_free)} free`;

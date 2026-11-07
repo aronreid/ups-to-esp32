@@ -80,6 +80,19 @@ int ups_hid_guard_level(void);
  * when USB is off. */
 bool ups_hid_task_hung(void);
 
+/* How the UPS link has been holding up this boot, for the debug page: whether
+ * the UPS is read lightly and why (link_recovery.h), and what the automatic
+ * recovery has had to do. */
+typedef struct {
+    int      light;             /* LIGHT_POLL_*: 0 no, 1 model, 2 learned */
+    uint32_t went_quiet;        /* times it stopped answering after answering */
+    uint32_t last_answered_s;   /* how long it answered before it last went quiet */
+    uint32_t recoveries;        /* automatic recovery attempts */
+    uint32_t port_cycles;       /* of them, host port power cycles */
+    uint32_t came_back;         /* recoveries followed by a good poll */
+} ups_hid_link_t;
+void ups_hid_link_get(ups_hid_link_t *out);
+
 /* NUT variables from NUT's per-vendor tables (ups_vartab.h), beyond the fixed
  * set in ups_data_t. Count includes ones not read yet; _get() returns false
  * for those. `name` points at flash and stays valid. */

@@ -18,6 +18,8 @@
 #include "lwip/ip4_addr.h"
 #include "netmgr.h"
 #include "netmgr_name.h"
+#include "netmgr_ip6_int.h"
+#include "lwip/opt.h"
 
 static const char *TAG = "netmgr";
 
@@ -125,15 +127,37 @@ esp_err_t netmgr_names_set(const char *host, const char *ups, char *why, size_t 
 /* With a board name set, ups-esp32-XXXX.local keeps answering, at the same
  * address: the NUT and Home Assistant setups made before the rename name it.
  * Called once mDNS is up and again on every new address. */
+static uint32_t s_alias_v4;
+
 void netmgr_names_mdns_alias(uint32_t ip4_addr)
 {
-    if (!s_custom_host[0] || !ip4_addr) return;
-    mdns_ip_addr_t a = { 0 };
-    a.addr.type = ESP_IPADDR_TYPE_V4;
-    a.addr.u_addr.ip4.addr = ip4_addr;
-    esp_err_t err = s_alias_added ? mdns_delegate_hostname_set_address(s_default_host, &a)
-                                  : mdns_delegate_hostname_add(s_default_host, &a);
+    if (ip4_addr) s_alias_v4 = ip4_addr;
+    if (!s_custom_host[0] || !s_alias_v4) return;
+    /* The IPv4 address, then any routable IPv6 ones (netmgr_ip6.c; none with
+     * IPv6 off). Link-local is left out: it means nothing off this link, and
+     * the board's own name already carries it. */
+    mdns_ip_addr_t a[1 + LWIP_IPV6_NUM_ADDRESSES];
+    memset(a, 0, sizeof(a));
+    a[0].addr.type = ESP_IPADDR_TYPE_V4;
+    a[0].addr.u_addr.ip4.addr = s_alias_v4;
+    int k = 1;
+    esp_ip6_addr_t v6[LWIP_IPV6_NUM_ADDRESSES];
+    int n = netmgr_ip6_raw(v6, LWIP_IPV6_NUM_ADDRESSES);
+    for (int i = 0; i < n; i++) {
+        if (esp_netif_ip6_get_addr_type(&v6[i]) == ESP_IP6_ADDR_IS_LINK_LOCAL) continue;
+        a[k].addr.type = ESP_IPADDR_TYPE_V6;
+        a[k].addr.u_addr.ip6 = v6[i];
+        a[k - 1].next = &a[k];
+        k++;
+    }
+    esp_err_t err = s_alias_added ? mdns_delegate_hostname_set_address(s_default_host, a)
+                                  : mdns_delegate_hostname_add(s_default_host, a);
     if (err == ESP_OK) s_alias_added = true;
     else ESP_LOGW(TAG, "could not add %s.local as a second name (%s)", s_default_host,
                   esp_err_to_name(err));
+}
+
+void netmgr_names_mdns_alias_refresh(void)
+{
+    if (s_alias_added) netmgr_names_mdns_alias(0);
 }

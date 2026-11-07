@@ -330,7 +330,8 @@ network with no internet route.
 | `/api/snmp` | POST | `{agent, traps, community, trap_host, trap_port, location, contact}`, every field optional; an empty community keeps the saved one |
 | `/api/snmp/test` | POST | send a warmStart trap to the saved receiver |
 | `/api/names` | GET, POST | the board's name and the UPS's name (see Discovery) |
-| `/api/network` | GET, POST | the fixed address |
+| `/api/network` | GET, POST | the fixed IPv4 address; GET also gives `ip6` (the setting) and `ip6_addrs` (`{addr, scope}` each) |
+| `/api/ipv6` | POST | `{ip6: true}` for IPv4 + IPv6, `false` for IPv4 only; the board restarts onto it |
 | `/api/vars` | GET | every NUT variable, as JSON |
 | `/api/descriptor` | GET | the UPS's report descriptor, byte for byte |
 | `/api/modbus` | GET | the last exchanges with an APC Smart-UPS over Modbus, for a bug report |

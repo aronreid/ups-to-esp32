@@ -55,9 +55,22 @@ after it is named; a renamed UPS has to be renamed in each NUT client too.
 ## A fixed address
 
 For a NAS or Home Assistant that points at the board's IP rather than its name, set a
-fixed address in the setup page's "Fixed address (advanced)" or later on the board's
-Address card. The board checks that your router answers from it; if not, it goes back to
-an automatic address until it restarts and says so on its page, so a typo cannot lose it.
+fixed IPv4 address in the setup page's "Fixed IPv4 address on the new network (advanced)"
+or later on the board's Address card. The board checks that your router answers from it;
+if not, it goes back to an automatic address until it restarts and says so on its page,
+so a typo cannot lose it.
+
+## IPv6
+
+The Address card's IPv6 setting is "IPv4 only" (the default) or "IPv4 + IPv6". With IPv6
+on, the board takes its IPv6 addresses from your router's announcements (SLAAC) and
+lists them on the card. DNS servers announced by the router or by stateless DHCPv6 are
+used after the IPv4 one, never in its place. NUT, the page and SNMP answer on the IPv6
+addresses, but only to devices on your own network: link-local and unique local
+addresses, and addresses in the board's own /64. There is no IPv6-only mode and no fixed
+IPv6 address: firmware updates come from GitHub, which has no IPv6 address, so IPv4 always
+stays on. The HTTPS certificate names the board's IPv4 address and `.local` names, so for
+HTTPS over IPv6 open `https://<name>.local/`.
 
 ## Recovery
 

@@ -17,6 +17,7 @@
  */
 #include "netmgr.h"
 #include "netmgr_name.h"
+#include "netmgr_ip6_int.h"
 #include "netmgr_wipe.h"
 #include "board.h"
 #include "freertos/FreeRTOS.h"
@@ -246,6 +247,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
     ESP_LOGI(TAG, "got address %s", s_ip);
     mdns_bring_up();
     netmgr_names_mdns_alias(ev->ip_info.ip.addr);
+    netmgr_ip6_link_up();   /* IPv6 follows IPv4, never instead of it */
     /* Prove a fixed address once per session, on the first time it is used. */
     static bool checked;
     if (s_ipcfg.is_static && !s_static_failed && !checked) {
@@ -260,6 +262,7 @@ esp_err_t netmgr_start(void)
 {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+    netmgr_ip6_init();
 
     s_last_online_us = esp_timer_get_time();
     const esp_timer_create_args_t off_args = { .callback = offline_watchdog_cb, .name = "eth_offline" };
@@ -290,8 +293,11 @@ esp_err_t netmgr_start(void)
         s_ipcfg.is_static = false;
     }
 
-    esp_netif_config_t ncfg = ESP_NETIF_DEFAULT_ETH();
+    esp_netif_inherent_config_t base = ESP_NETIF_INHERENT_DEFAULT_ETH();
+    netmgr_ip6_flags(&base, true);
+    esp_netif_config_t ncfg = { .base = &base, .stack = ESP_NETIF_NETSTACK_DEFAULT_ETH };
     s_netif = esp_netif_new(&ncfg);
+    netmgr_ip6_attach(s_netif);
     esp_netif_set_hostname(s_netif, s_host);
 
     /* IP101 on RMII; the PHY supplies the 50 MHz reference clock, which comes

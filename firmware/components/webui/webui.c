@@ -458,11 +458,34 @@ static esp_err_t deny(httpd_req_t *req, const char *status, const char *json)
  * barrier (a rebound page has none), so names an owner has pointed at the
  * board (a DNS alias, a proxy) keep working. The setup network is exempt: its
  * captive portal answers to any name. */
+/* "[addr]" or "[addr]:port" naming one of the board's own IPv6 addresses.
+ * Compared as 16 bytes, so how the browser wrote the address does not
+ * matter. A rebinding page cannot send this: its Host is its own name. */
+static bool host_is_own_ip6(const char *host)
+{
+    if (host[0] != '[') return false;
+    const char *end = strchr(host, ']');
+    if (!end || (size_t)(end - host - 1) >= 46) return false;
+    if (end[1] && end[1] != ':') return false;
+    char lit[46];
+    memcpy(lit, host + 1, (size_t)(end - host - 1));
+    lit[end - host - 1] = '\0';
+    struct in6_addr want, mine;
+    if (inet_pton(AF_INET6, lit, &want) != 1) return false;
+    netmgr_ip6_addr_t a[4];
+    int n = netmgr_ip6_addrs(a, 4);
+    for (int i = 0; i < n; i++) {
+        if (inet_pton(AF_INET6, a[i].addr, &mine) == 1 && !memcmp(&want, &mine, sizeof(mine))) return true;
+    }
+    return false;
+}
+
 static bool host_ok(httpd_req_t *req)
 {
     if (auth_enabled() || req_on_ap(req)) return true;
     char host[96] = "";
     if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK) {
+        if (host_is_own_ip6(host)) return true;
         char mdns[64], def_mdns[64], tail[20] = "";
         snprintf(mdns, sizeof(mdns), "%s.local", netmgr_hostname());
         snprintf(def_mdns, sizeof(def_mdns), "%s.local", netmgr_default_hostname());
@@ -1145,16 +1168,25 @@ static esp_err_t get_network(httpd_req_t *req)
     bool fell_back;
     netmgr_ipcfg_get(&c, &fell_back);
     netmgr_ipcfg_current(&cur);
-    static EXT_RAM_BSS_ATTR char out[512];
+    static EXT_RAM_BSS_ATTR char out[1024];
     static char a[40], b[40], d[40], e[40], f[40], g[40], h[40], i[40];
-    snprintf(out, sizeof(out),
+    int n = snprintf(out, sizeof(out),
              "{\"static\":%s,\"ip\":\"%s\",\"mask\":\"%s\",\"gw\":\"%s\",\"dns\":\"%s\","
              "\"fell_back\":%s,\"current\":{\"static\":%s,\"ip\":\"%s\",\"mask\":\"%s\","
-             "\"gw\":\"%s\",\"dns\":\"%s\"}}",
+             "\"gw\":\"%s\",\"dns\":\"%s\"},\"ip6\":%s,\"ip6_addrs\":[",
              c.is_static ? "true" : "false", jesc(c.ip, a, sizeof(a)), jesc(c.mask, b, sizeof(b)),
              jesc(c.gw, d, sizeof(d)), jesc(c.dns, e, sizeof(e)), fell_back ? "true" : "false",
              cur.is_static ? "true" : "false", jesc(cur.ip, f, sizeof(f)),
-             jesc(cur.mask, g, sizeof(g)), jesc(cur.gw, h, sizeof(h)), jesc(cur.dns, i, sizeof(i)));
+             jesc(cur.mask, g, sizeof(g)), jesc(cur.gw, h, sizeof(h)), jesc(cur.dns, i, sizeof(i)),
+             netmgr_ip6_enabled() ? "true" : "false");
+    /* The addresses only lwIP wrote: hex digits, colons and dots. */
+    netmgr_ip6_addr_t v6[4];
+    int k = netmgr_ip6_addrs(v6, 4);
+    for (int j = 0; j < k && n > 0 && n < (int)sizeof(out); j++) {
+        n += snprintf(out + n, sizeof(out) - n, "%s{\"addr\":\"%s\",\"scope\":\"%s\"}",
+                      j ? "," : "", v6[j].addr, v6[j].scope);
+    }
+    if (n > 0 && n < (int)sizeof(out)) snprintf(out + n, sizeof(out) - n, "]}");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
 }
@@ -1172,6 +1204,25 @@ static esp_err_t post_network(httpd_req_t *req)
               netmgr_ipcfg_set(&c, why, sizeof(why)) == ESP_OK;
     cJSON_Delete(root);
     if (!ok) return send_err(req, why);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, "{\"ok\":true,\"restarting\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
+/* {"ip6":bool}: IPv4 only, or IPv4 + IPv6. Store and restart: the sockets
+ * and the interface take it at start. */
+static esp_err_t post_ipv6(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[64];
+    int got = read_body(req, body, sizeof(body));
+    if (got < 0) return ESP_FAIL;
+    cJSON *root = cJSON_Parse(body);
+    const cJSON *v = root ? cJSON_GetObjectItemCaseSensitive(root, "ip6") : NULL;
+    bool ok = cJSON_IsBool(v);
+    bool on = cJSON_IsTrue(v);
+    cJSON_Delete(root);
+    if (!ok) return send_err(req, "ip6 must be true or false");
+    if (netmgr_ip6_set(on) != ESP_OK) return send_err(req, "could not save the setting");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, "{\"ok\":true,\"restarting\":true}", HTTPD_RESP_USE_STRLEN);
 }
@@ -1625,6 +1676,12 @@ static SemaphoreHandle_t s_req_lock;
 static esp_err_t route(httpd_req_t *req)
 {
     handler_fn h = (handler_fn)req->user_ctx;
+    /* Over IPv6, only clients on this network (netmgr_ip6.h). IPv4 always
+     * passes. ESP_FAIL closes the connection without a reply. */
+    if (!netmgr_fd_ok(httpd_req_to_sockfd(req))) {
+        ESP_LOGW(TAG, "refused %s from outside this network", req->uri);
+        return ESP_FAIL;
+    }
 #if CONFIG_UPSA_TLS
     if (s_require && s_https && req->handle != s_https &&
         netmgr_state() != NETMGR_AP_PROVISIONING) {
@@ -1662,7 +1719,7 @@ static esp_err_t route(httpd_req_t *req)
 #else
 #define ROUTES_TLS 0
 #endif
-#define ROUTE_COUNT (29 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
+#define ROUTE_COUNT (30 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
 
 /* Order matters: the server tries these in turn and the wildcard route
  * matches everything, so it has to be last or it swallows the API. */
@@ -1684,6 +1741,7 @@ static const struct { const char *uri; httpd_method_t method; handler_fn fn; } R
     { "/api/fleet/descriptor", HTTP_POST, post_fleet_descriptor },
     { "/api/network",          HTTP_GET,  get_network },
     { "/api/network",          HTTP_POST, post_network },
+    { "/api/ipv6",             HTTP_POST, post_ipv6 },
     { "/api/names",            HTTP_GET,  get_names },
     { "/api/names",            HTTP_POST, post_names },
     { "/api/debug",            HTTP_GET,  get_debug },

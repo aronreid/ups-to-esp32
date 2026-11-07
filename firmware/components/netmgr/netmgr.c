@@ -8,6 +8,7 @@
 #include "esp_netif.h"
 #include "netmgr_ap.h"
 #include "netmgr_wipe.h"
+#include "netmgr_ip6_int.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "nvs.h"
@@ -478,6 +479,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base,
         ESP_LOGI(TAG, "connected, ip %s", s_ip);
         mdns_bring_up();   /* idempotent: survives reconnects */
         netmgr_names_mdns_alias(e->ip_info.ip.addr);
+        netmgr_ip6_link_up();   /* IPv6 follows IPv4, never instead of it */
         if (s_ipcfg.is_static && !s_static_failed) gw_check_start(s_ipcfg.gw, static_checked);
     }
 }
@@ -551,6 +553,18 @@ static void captive_dns_task(void *arg)
     }
 }
 
+/* The station interface, as IDF's default STA constructor makes it,
+ * but with SLAAC left on only for the LAN with IPv6 turned on (lan false: the
+ * setup AP's scan-and-join station never gets IPv6). */
+static esp_netif_t *create_sta(bool lan)
+{
+    esp_netif_inherent_config_t base = ESP_NETIF_INHERENT_DEFAULT_WIFI_STA();
+    netmgr_ip6_flags(&base, lan);
+    esp_netif_t *n = esp_netif_create_wifi(WIFI_IF_STA, &base);
+    ESP_ERROR_CHECK(esp_wifi_set_default_wifi_sta_handlers());
+    return n;
+}
+
 /* Open network, on purpose. A WPA2 passphrase on a setup AP has to be printed
  * on the board or the manual, which means it is public anyway, and it stops a
  * phone joining automatically. Nothing here is worth protecting for the couple
@@ -560,7 +574,7 @@ static void start_softap(void)
 {
     s_ap_netif = esp_netif_create_default_wifi_ap();
     /* APSTA: the setup page scans with it, and joins with it in place. */
-    s_sta_netif = esp_netif_create_default_wifi_sta();
+    s_sta_netif = create_sta(false);
     esp_netif_set_hostname(s_sta_netif, s_host);
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -593,6 +607,7 @@ esp_err_t netmgr_start(void)
 {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+    netmgr_ip6_init();
 
     s_last_online_us = esp_timer_get_time();
     const esp_timer_create_args_t off_args = {
@@ -670,7 +685,8 @@ esp_err_t netmgr_start(void)
         return ESP_OK;
     }
 
-    s_sta_netif = esp_netif_create_default_wifi_sta();
+    s_sta_netif = create_sta(true);
+    netmgr_ip6_attach(s_sta_netif);
     /* The name in the router's client list, for anyone who does go looking. */
     esp_netif_set_hostname(s_sta_netif, s_host);
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();

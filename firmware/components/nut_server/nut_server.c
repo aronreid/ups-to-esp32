@@ -922,7 +922,10 @@ static void nut_listen_task(void *arg)
 {
     uint16_t port = (uint16_t)(uintptr_t)arg;
 
-    int listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    /* IPv4 only, as always, unless IPv6 is turned on: then one dual-stack
+     * socket, where IPv4 clients arrive v4-mapped (netmgr_ap.h reads both). */
+    bool v6 = netmgr_ip6_enabled();
+    int listen_sock = socket(v6 ? AF_INET6 : AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (listen_sock < 0) {
         ESP_LOGE(TAG, "socket() failed: errno %d", errno);
         vTaskDelete(NULL);
@@ -931,12 +934,24 @@ static void nut_listen_task(void *arg)
     int yes = 1;
     setsockopt(listen_sock, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
-    struct sockaddr_in addr = {
-        .sin_family = AF_INET,
-        .sin_addr.s_addr = htonl(INADDR_ANY),
-        .sin_port = htons(port),
-    };
-    if (bind(listen_sock, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+    struct sockaddr_storage addr = { 0 };
+    socklen_t alen;
+    if (v6) {
+        struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&addr;
+        int no = 0;
+        setsockopt(listen_sock, IPPROTO_IPV6, IPV6_V6ONLY, &no, sizeof(no));
+        a6->sin6_family = AF_INET6;
+        a6->sin6_addr = in6addr_any;
+        a6->sin6_port = htons(port);
+        alen = sizeof(*a6);
+    } else {
+        struct sockaddr_in *a4 = (struct sockaddr_in *)&addr;
+        a4->sin_family = AF_INET;
+        a4->sin_addr.s_addr = htonl(INADDR_ANY);
+        a4->sin_port = htons(port);
+        alen = sizeof(*a4);
+    }
+    if (bind(listen_sock, (struct sockaddr *)&addr, alen) != 0 ||
         listen(listen_sock, NUT_MAX_CLIENTS) != 0) {
         ESP_LOGE(TAG, "bind/listen on %u failed: errno %d", port, errno);
         close(listen_sock);
@@ -946,10 +961,19 @@ static void nut_listen_task(void *arg)
     ESP_LOGI(TAG, "listening on %u", port);
 
     for (;;) {
-        struct sockaddr_in peer;
+        struct sockaddr_storage peer;
         socklen_t plen = sizeof(peer);
         int sock = accept(listen_sock, (struct sockaddr *)&peer, &plen);
         if (sock < 0) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
+        char who[48];
+        netmgr_sockaddr_str(&peer, plen, who, sizeof(who));
+
+        /* Over IPv6, only clients on this network (netmgr_ip6.h). */
+        if (!netmgr_sockaddr_ok(&peer, plen)) {
+            ESP_LOGW(TAG, "refused %s: not on this network", who);
+            close(sock);
+            continue;
+        }
 
         /* The setup/rescue AP is open to anyone in radio range. Nothing about
          * the UPS is served there. */
@@ -974,19 +998,21 @@ static void nut_listen_task(void *arg)
         struct timeval snd = { .tv_sec = NUT_SEND_S };
         setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &snd, sizeof(snd));
 
-        uint32_t peer_ip = peer.sin_addr.s_addr;
+        /* The per-peer key: the IPv4 address, or an IPv6 client's /64 (one
+         * host can take any number of addresses in its own prefix). */
+        uint32_t peer_ip = auth_src_of_fd(sock);
         int same = 0;
         for (size_t i = 0; i < sizeof(s_peer_addr) / sizeof(s_peer_addr[0]); i++)
             if (s_peer_addr[i] == peer_ip) same++;
         if (same >= NUT_PER_PEER) {
             ESP_LOGW(TAG, "%s already has %d connections, refusing another",
-                     inet_ntoa(peer.sin_addr), NUT_PER_PEER);
+                     who, NUT_PER_PEER);
             close(sock);
             continue;
         }
         if (s_clients >= NUT_WORKERS) {
             ESP_LOGW(TAG, "%d clients already, refusing %s", NUT_WORKERS,
-                     inet_ntoa(peer.sin_addr));
+                     who);
             close(sock);
             continue;
         }
@@ -995,11 +1021,11 @@ static void nut_listen_task(void *arg)
          * early; it is kept either way. */
         if (s_clients >= s_workers && !add_worker()) {
             ESP_LOGW(TAG, "no memory for a NUT worker, refusing %s",
-                     inet_ntoa(peer.sin_addr));
+                     who);
             close(sock);
             continue;
         }
-        ESP_LOGI(TAG, "client from %s", inet_ntoa(peer.sin_addr));
+        ESP_LOGI(TAG, "client from %s", who);
         s_clients++;
         for (size_t i = 0; i < sizeof(s_peer_addr) / sizeof(s_peer_addr[0]); i++) {
             uint32_t zero = 0;
@@ -1031,7 +1057,7 @@ esp_err_t nut_server_start(uint16_t port)
     /* Workers are made as clients arrive (nut_listen), not here. */
     s_accepted = xQueueCreate(NUT_WORKERS, sizeof(nut_accepted_t));
     if (!s_accepted) return ESP_ERR_NO_MEM;
-    /* 3 KB: accept, setsockopt, a log line with inet_ntoa, and making a
+    /* 3 KB: accept, setsockopt, a log line with an address, and making a
      * worker. No client is served on it. */
     if (xTaskCreate(nut_listen_task, "nut_listen", 3072,
                     (void *)(uintptr_t)port, 5, NULL) != pdPASS) {

@@ -186,6 +186,14 @@ static cJSON *diag_object(void)
     ups_data_t d;
     ups_hid_get(&d);
     cJSON_AddNumberToObject(g, "ups_poll_failures", d.poll_failures);
+    ups_hid_link_t l;
+    ups_hid_link_get(&l);
+    cJSON_AddNumberToObject(g, "ups_light", l.light);
+    cJSON_AddNumberToObject(g, "ups_went_quiet", l.went_quiet);
+    cJSON_AddNumberToObject(g, "ups_answered_s", l.last_answered_s);
+    cJSON_AddNumberToObject(g, "ups_recoveries", l.recoveries);
+    cJSON_AddNumberToObject(g, "ups_port_cycles", l.port_cycles);
+    cJSON_AddNumberToObject(g, "ups_came_back", l.came_back);
     cJSON_AddBoolToObject(g, "vbus_fault", board_vbus_fault());
 
     ota_status_t o;

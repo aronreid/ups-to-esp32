@@ -17,6 +17,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include "esp_err.h"
 
 typedef enum {
@@ -102,6 +103,8 @@ esp_err_t netmgr_names_set(const char *host, const char *ups, char *why, size_t 
 /* For netmgr.c / netmgr_eth.c only. */
 void netmgr_names_load(const char *default_host, char *host_out, size_t cap);
 void netmgr_names_mdns_alias(uint32_t ip4_addr);
+/* Again with the last IPv4 address, when an IPv6 one arrives. */
+void netmgr_names_mdns_alias_refresh(void);
 
 /* The provisioning AP's name, or "" when not provisioning. The setup page
  * shows it so someone can tell which of two boards they are talking to. */
@@ -128,5 +131,26 @@ esp_err_t netmgr_factory_reset(void);
 
 /* Dotted-quad of the current address, or "0.0.0.0". For the status page. */
 const char *netmgr_ip(void);
+
+/* IPv6 (netmgr_ip6.c): "IPv4 only" (the default) or "IPv4 + IPv6", SLAAC
+ * with DNS from router adverts or stateless DHCPv6. Read once at boot. */
+bool netmgr_ip6_enabled(void);
+/* Store the setting and restart onto it a beat later. */
+esp_err_t netmgr_ip6_set(bool on);
+
+typedef struct {
+    char addr[46];
+    const char *scope;          /* "link-local", "local" (ULA) or "global" */
+} netmgr_ip6_addr_t;
+/* The LAN interface's IPv6 addresses now; 0 with the setting off. */
+int netmgr_ip6_addrs(netmgr_ip6_addr_t *out, int max);
+
+/* May this client talk to the board? IPv4: yes. IPv6: only from this
+ * network (netmgr_ip6.h has the rule). sa is a struct sockaddr *. */
+bool netmgr_sockaddr_ok(const void *sa, unsigned len);
+/* The same for a connected socket. False if it cannot say who is there. */
+bool netmgr_fd_ok(int fd);
+/* A client's address as text, IPv4 shown plain even from a v4-mapped one. */
+void netmgr_sockaddr_str(const void *sa, unsigned len, char *out, size_t cap);
 
 #endif /* UPSA_NETMGR_H */

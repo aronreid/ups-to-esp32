@@ -7,6 +7,7 @@
 #include "megatec.h"
 #include "apc_modbus.h"
 #include "status_hold.h"
+#include "link_recovery.h"
 #include "test_guard.h"
 #include "report_io.h"
 #include "usb_guard.h"
@@ -67,6 +68,35 @@ static SemaphoreHandle_t s_lock;
 /* Kept outside ups_data_t because ups_hid_recover() resets that wholesale. */
 static int64_t s_next_recovery_us;
 static int64_t s_recovery_backoff_us = RECOVERY_BACKOFF_MIN_US;
+/* Automatic recoveries since the UPS last answered: link_recovery.h. */
+static uint32_t s_recover_attempt;
+
+/* Light polling, link_recovery.h. Chosen at each enumeration; the learned
+ * USB ID is kept until restart, through unplugs and recoveries. ups_task
+ * only. */
+static int      s_light;                    /* LIGHT_POLL_* */
+static uint32_t s_light_tick;
+static bool     s_learned;
+static uint16_t s_learned_vid, s_learned_pid;
+/* When the UPS began answering this time (its first good poll since attach
+ * or recovery), 0 while it is not answering. */
+static int64_t  s_answering_since_us;
+/* How many planned reports carry a status flag (build_poll_plan()). */
+static size_t   s_poll_status_n;
+
+/* The host port power cycle (link_recovery.h). ups_task powers the port off
+ * and tears the UPS down as for an unplug; usb_lib_task powers it on again,
+ * because the hub driver's own port recovery runs in that task and a power-on
+ * from another task could land in the middle of it. */
+#define PORT_OFF_MS          1000
+#define PORT_GONE_WAIT_MS    2000
+#define PORT_ON_GIVE_UP_US   (15LL * 1000 * 1000)
+static volatile bool    s_port_off;         /* powered off by us, not yet on */
+static volatile bool    s_port_on_ready;    /* the UPS is closed: power on at s_port_on_at_us */
+static volatile int64_t s_port_on_at_us, s_port_off_since_us;
+
+/* What the debug page shows: ups_hid_link_get(). Under s_lock. */
+static ups_hid_link_t s_link;
 
 /* A failed enumeration is tried again, on its own backoff. NEW_DEV fires once
  * per attach, so a UPS that fumbled its first descriptor read (a slow one, or
@@ -207,7 +237,8 @@ static SemaphoreHandle_t s_call_lock, s_quiet_lock;
  * commands. Set and cleared only in ups_task, by ups_hid_quiet(). */
 static bool s_quiet;
 static esp_err_t execute_cmd(const cmd_req_t *r);
-static esp_err_t do_recover(void);
+static esp_err_t do_recover_ex(bool port_cycle);
+static inline esp_err_t do_recover(void) { return do_recover_ex(false); }
 static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *model);  /* NUT's tables */
 static void vars_clear(void);
 
@@ -497,10 +528,29 @@ static void invalidate_readings(ups_data_t *d)
 static void usb_lib_task(void *arg)
 {
     for (;;) {
-        uint32_t flags;
-        usb_host_lib_handle_events(portMAX_DELAY, &flags);
+        uint32_t flags = 0;
+        /* While the port is off (port_cycle_start()), wake often enough to
+         * power it on at the time ups_task set. */
+        usb_host_lib_handle_events(s_port_off ? pdMS_TO_TICKS(100) : portMAX_DELAY, &flags);
         if (flags & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) {
             usb_host_device_free_all();
+        }
+        if (s_port_off && s_port_on_ready && esp_timer_get_time() >= s_port_on_at_us) {
+            /* Here, not in ups_task: the hub driver recovers the port inside
+             * usb_host_lib_handle_events() above, in this task, and refuses
+             * a power-on (ESP_ERR_INVALID_STATE) until it has. So this
+             * retries until the port is ready, and never interleaves. */
+            esp_err_t e = usb_host_lib_set_root_port_power(true);
+            if (e == ESP_OK) {
+                s_port_on_ready = false;
+                s_port_off = false;
+                ESP_LOGI(TAG, "USB port powered on again");
+            } else if (esp_timer_get_time() - s_port_off_since_us > PORT_ON_GIVE_UP_US) {
+                /* Left off, the UPS can never come back. */
+                ESP_LOGE(TAG, "the USB port would not power on again in %llds (%s): restarting",
+                         (long long)(PORT_ON_GIVE_UP_US / 1000000), esp_err_to_name(e));
+                esp_restart();
+            }
         }
     }
 }
@@ -1074,6 +1124,8 @@ static void read_string(uint8_t index, char *out, size_t cap)
 static bool enumerate(void)
 {
     s_enum_final = false;
+    s_light = LIGHT_POLL_NO;                /* the HID path below may choose it */
+    s_answering_since_us = 0;
     esp_err_t oerr = usb_host_device_open(s_client, s_dev_addr, &s_dev);
     if (oerr != ESP_OK) {
         ESP_LOGE(TAG, "device_open failed: %s", esp_err_to_name(oerr));
@@ -1207,11 +1259,23 @@ static bool enumerate(void)
                  s_intr_out_ep ? "interrupt OUT" : "SET_REPORT");
     }
 
+    s_light = light_poll_choose(local.vid, local.pid, local.model,
+                                s_learned, s_learned_vid, s_learned_pid);
+    s_light_tick = 0;
+    if (s_light != LIGHT_POLL_NO) {
+        ESP_LOGI(TAG, "reading this UPS lightly (%s): %u status report(s) every poll, "
+                      "the rest every %d polls",
+                 s_light == LIGHT_POLL_MODEL ? "a model known to need it"
+                                             : "it went quiet earlier",
+                 (unsigned)s_poll_status_n, LIGHT_POLL_FULL_EVERY);
+    }
+
     local.attached = true;
     local.last_update_us = esp_timer_get_time();
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_data = local;
+    s_link.light = s_light;
     xSemaphoreGive(s_lock);
     return true;
 }
@@ -1281,6 +1345,9 @@ static uint8_t s_poll_bytes[MAX_POLL_REPORTS];      /* <= REPORT_BYTES_MAX */
 static size_t  s_poll_count;
 /* Per planned report: misses in a row, answered yet (ups_task_link.h). */
 static poll_health_t s_poll_health[MAX_POLL_REPORTS];
+/* Which planned reports carry a status flag: the ones a light poll still
+ * reads every time (link_recovery.h). */
+static bool    s_poll_is_status[MAX_POLL_REPORTS];   /* s_poll_status_n: at the top */
 
 static void note_report(const hid_field_t *f)
 {
@@ -1343,6 +1410,18 @@ static void build_poll_plan(void)
         note_report(s_ctrl_field[i]);
     }
     note_report(s_date_field);
+
+    memset(s_poll_is_status, 0, sizeof(s_poll_is_status));
+    s_poll_status_n = 0;
+    for (size_t k = 0; k < FLAG_COUNT; k++) {
+        const hid_field_t *f = pick(s_flags[k].page, s_flags[k].usage, HID_COLL_NONE);
+        if (!f) continue;
+        for (size_t i = 0; i < s_poll_count; i++) {
+            if (s_poll_rid[i] != f->report_id || s_poll_is_status[i]) continue;
+            s_poll_is_status[i] = true;
+            s_poll_status_n++;
+        }
+    }
 
     char list[96];
     int o = 0;
@@ -2335,8 +2414,13 @@ static bool set_field(const hid_field_t *f, uint32_t value)
  * under a timestamp other reports kept fresh, and a status report gone deaf
  * kept "OL" through an outage. Now its values are dropped once it has missed
  * POLL_HEALTH_STALE_MISSES in a row, and a lost status read fails the poll,
- * so the usual FAILURES_BEFORE_RESET path invalidates and recovers. */
-static bool poll_values(ups_data_t *d)
+ * so the usual FAILURES_BEFORE_RESET path invalidates and recovers.
+ *
+ * `full` false is a light poll (link_recovery.h): only the reports carrying a
+ * status flag are read. The others are not asked, so they count neither as
+ * answered nor as missed, and their members keep the last full poll's
+ * values. */
+static bool poll_values(ups_data_t *d, bool full)
 {
     /* Static, not on the stack: 16 x 63 bytes is a fifth of ups_task's. Only
      * ups_task calls this. */
@@ -2345,6 +2429,10 @@ static bool poll_values(ups_data_t *d)
     bool    any = false;
 
     for (size_t i = 0; i < s_poll_count; i++) {
+        if (!full && !s_poll_is_status[i]) {
+            got[i] = 0;                     /* not read: quick_payload() says so */
+            continue;
+        }
         uint8_t want = s_poll_bytes[i];
         if (want > sizeof(payload[0])) want = sizeof(payload[0]);
         got[i] = get_feature(s_poll_rid[i], payload[i], want);
@@ -2590,6 +2678,17 @@ static void ups_task(void *arg)
                 s_dev = NULL;
                 s_hid_iface = 0xFF;
             }
+            if (s_port_off) {
+                /* Our own port power cycle: the UPS is closed, so
+                 * usb_lib_task may power the port on again. */
+                if (!s_port_on_ready) {
+                    s_port_on_at_us = esp_timer_get_time() + (int64_t)PORT_OFF_MS * 1000;
+                    s_port_on_ready = true;
+                    usb_host_lib_unblock();
+                }
+            } else {
+                s_recover_attempt = 0;      /* unplugged, by hand or by VBUS */
+            }
             s_enum_retry = false;           /* nothing left to retry */
             s_enum_stuck = false;
             s_legacy = false;
@@ -2671,6 +2770,15 @@ static void ups_task(void *arg)
         const bool pollable = have_dev && (s_poll_count || s_legacy || s_q1 || s_enum_stuck) &&
                               s_guard_level == USB_GUARD_NORMAL && !s_quiet;
 
+        /* A light poll reads only the status reports (link_recovery.h). With
+         * no status report planned there is nothing to read in between, so
+         * the poll is skipped, not counted as one that failed. */
+        bool full = true;
+        if (pollable && s_light != LIGHT_POLL_NO && !s_legacy && !s_q1 && !s_enum_stuck) {
+            full = light_poll_full(s_light_tick++);
+            if (!full && !s_poll_status_n) continue;
+        }
+
         ups_data_t fresh;
         float prev_runtime = UPS_VALUE_ABSENT;
         if (pollable) {
@@ -2680,7 +2788,7 @@ static void ups_task(void *arg)
             prev_runtime = fresh.battery_runtime;
             ok = s_enum_stuck ? false
                : s_legacy     ? tl_poll(&fresh)
-               : s_q1         ? q1_poll(&fresh) : poll_values(&fresh);
+               : s_q1         ? q1_poll(&fresh) : poll_values(&fresh, full);
         }
 
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -2705,8 +2813,32 @@ static void ups_task(void *arg)
             s_data = fresh;
             log_readings(&fresh);
             do_vars = true;
+            if (!s_answering_since_us) s_answering_since_us = fresh.last_update_us;
+            if (s_recover_attempt) {
+                s_link.came_back++;
+                ESP_LOGI(TAG, "UPS answering again after %u recovery attempt(s)",
+                         (unsigned)s_recover_attempt);
+                s_recover_attempt = 0;
+            }
         } else {
             s_data.poll_failures++;
+            if (s_data.poll_failures == FAILURES_BEFORE_RESET && s_answering_since_us) {
+                /* It answered, then stopped: the case light polling is for.
+                 * From the next enumeration (the recovery below makes one)
+                 * this USB ID is read lightly until restart. */
+                int64_t ran = esp_timer_get_time() - s_answering_since_us;
+                s_answering_since_us = 0;
+                s_link.went_quiet++;
+                s_link.last_answered_s = (uint32_t)(ran / 1000000);
+                ESP_LOGW(TAG, "UPS stopped answering after answering for %llds%s",
+                         (long long)(ran / 1000000),
+                         s_light == LIGHT_POLL_NO ? "; it will be read lightly from now on" : "");
+                if (s_light == LIGHT_POLL_NO) {
+                    s_learned = true;
+                    s_learned_vid = s_data.vid;
+                    s_learned_pid = s_data.pid;
+                }
+            }
             if (s_data.poll_failures >= FAILURES_BEFORE_RESET) {
                 if (s_data.attached) {
                     ESP_LOGW(TAG, "%u consecutive poll failures, dropping the "
@@ -2728,15 +2860,19 @@ static void ups_task(void *arg)
         xSemaphoreGive(s_lock);
         if (do_vars) {                      /* each takes s_lock itself */
             poll_status(s_data.battery_charge);
-            poll_vars();
+            if (full) poll_vars();          /* a light poll: status only */
             table_fill();
-            mb_poll();
+            if (full) mb_poll();
         }
 
-        if (ok || !pollable) {
+        if (ok || (!pollable && !s_recover_attempt)) {
             /* A good poll, or nothing to poll: either way the next UPS to
              * misbehave starts from a fresh backoff rather than inheriting
-             * one from a device that is no longer there. */
+             * one from a device that is no longer there. Not while the port
+             * is empty only because a recovery took the UPS off it: a UPS
+             * that comes back still deaf would be port-cycled every 20 s
+             * for good, never backing off. A real unplug clears
+             * s_recover_attempt (the DEV_GONE teardown). */
             s_recovery_backoff_us = RECOVERY_BACKOFF_MIN_US;
             s_next_recovery_us = 0;
         } else if (failures >= FAILURES_BEFORE_RESET) {
@@ -2748,8 +2884,14 @@ static void ups_task(void *arg)
                 /* Directly, not ups_hid_recover(): this IS ups_task, and the
                  * public entry point queues work for this task to do. Calling
                  * it here would block waiting for a queue only this task
-                 * drains. */
-                do_recover();
+                 * drains. From the second attempt in a row, a UPS that
+                 * stays connected through the VBUS cycle gets the host port
+                 * power-cycled (link_recovery.h). */
+                s_recover_attempt++;
+                xSemaphoreTake(s_lock, portMAX_DELAY);
+                s_link.recoveries++;
+                xSemaphoreGive(s_lock);
+                do_recover_ex(recover_use_port_cycle(s_recover_attempt));
                 s_next_recovery_us = t + s_recovery_backoff_us;
                 s_recovery_backoff_us *= 2;
                 if (s_recovery_backoff_us > RECOVERY_BACKOFF_MAX_US) {
@@ -3053,6 +3195,50 @@ size_t ups_hid_report_descriptor(const uint8_t **out)
     return len;
 }
 
+/* Power the host port off, as if the cable were pulled (link_recovery.h).
+ * ups_task only, from do_recover_ex(). The UPS disconnects; its DEV_GONE
+ * teardown in ups_task closes it as for any unplug, then marks the port
+ * ready and usb_lib_task powers it on PORT_OFF_MS later. ESP-IDF's own
+ * sudden-disconnect test (test_usb_host_plugging.c) does the same, in that
+ * order. False if the port could not be powered off, or the UPS did not
+ * leave: the caller then re-enumerates in place as before. */
+static bool port_cycle_start(void)
+{
+    ESP_LOGW(TAG, "UPS stayed connected through the VBUS cycle and is still not "
+                  "answering: powering the USB port off and on, as if unplugged");
+    s_port_on_ready = false;
+    s_port_off_since_us = esp_timer_get_time();
+    s_port_off = true;
+    esp_err_t e = usb_host_lib_set_root_port_power(false);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "could not power the USB port off: %s", esp_err_to_name(e));
+        s_port_off = false;
+        return false;
+    }
+    int64_t until = esp_timer_get_time() + (int64_t)PORT_GONE_WAIT_MS * 1000;
+    while (!s_dev_gone && esp_timer_get_time() < until) {
+        usb_host_client_handle_events(s_client, pdMS_TO_TICKS(100));
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_link.port_cycles++;
+    xSemaphoreGive(s_lock);
+    if (!s_dev_gone) {
+        /* Not seen in ESP-IDF's tests. Power straight back on and fall back
+         * to the in-place re-enumeration. */
+        ESP_LOGE(TAG, "the UPS did not disconnect with the port off; powering it on again");
+        s_port_on_at_us = esp_timer_get_time();
+        s_port_on_ready = true;
+        usb_host_lib_unblock();
+        until = esp_timer_get_time() + (int64_t)PORT_GONE_WAIT_MS * 1000;
+        while (s_port_off && !s_dev_gone && esp_timer_get_time() < until) {
+            usb_host_client_handle_events(s_client, pdMS_TO_TICKS(100));
+        }
+        /* Gone after all: the teardown owns it, as on the normal path. */
+        return s_dev_gone;
+    }
+    return true;
+}
+
 /* The recovery itself. ONLY ever runs in ups_task, which is what makes the
  * unlocked writes below safe: s_map, the poll plan and s_date_field are owned
  * by that task and touched nowhere else.
@@ -3069,7 +3255,7 @@ size_t ups_hid_report_descriptor(const uint8_t **out)
  * Invisible on the Freenove devkit, which has no load switch: board_vbus_cycle()
  * returns ESP_ERR_NOT_SUPPORTED immediately, so there is no window and no
  * re-enumeration. This is a Rev A-only defect found by reading, not running. */
-static esp_err_t do_recover(void)
+static esp_err_t do_recover_ex(bool port_cycle)
 {
     esp_err_t err = board_vbus_cycle();
 
@@ -3092,6 +3278,9 @@ static esp_err_t do_recover(void)
      * So if it is still here, close it and enumerate it again at the same
      * address: a fresh descriptor read, the map rebuilt, and whatever state
      * the interface was wedged in is at least re-requested from scratch. */
+    if (s_dev && !s_dev_gone && port_cycle && port_cycle_start()) {
+        return err;     /* ups_task's DEV_GONE teardown takes it from here */
+    }
     if (s_dev && !s_dev_gone) {
         ESP_LOGW(TAG, "UPS stayed connected through the VBUS cycle "
                       "(self-powered), re-enumerating it in place");
@@ -3166,6 +3355,16 @@ static int s_quiet_depth;            /* under s_quiet_lock */
  * log ask for quiet every few minutes, so a hang anywhere in ups_task is
  * caught within minutes rather than never. */
 #define QUIET_HUNG_MS 60000
+
+void ups_hid_link_get(ups_hid_link_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (!s_lock) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = s_link;
+    xSemaphoreGive(s_lock);
+}
 
 /* The same hang, caught without anyone asking for quiet. Only history and the
  * outage log ask every few minutes, and both are Rev B only: on Rev A only an
