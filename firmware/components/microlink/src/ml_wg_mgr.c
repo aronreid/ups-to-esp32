@@ -753,7 +753,20 @@ static esp_err_t wg_init_interface(microlink_t *ml) {
  * netif_set_ipaddr() on the TCPIP thread (it also moves TCP PCBs that held
  * the old address; the bare store into netif->ip_addr this replaces did
  * not, and came from the wrong thread). A no-op when already equal, so the
- * 10 s self-heal in the task loop can simply call it. */
+ * 10 s self-heal in the task loop can simply call it.
+ *
+ * netif->state is cleared for the duration of the call. netif_set_ipaddr()
+ * runs every lwIP extended status callback, and esp_netif's one
+ * (netif_callback_fn -> esp_netif_internal_dhcpc_cb) maps a netif to its
+ * esp_netif_t by reading netif->state (LWIP_ESP_NETIF_DATA is 0 without
+ * bridge or PPP). This netif is not an esp_netif: its state is the
+ * WireGuard device, which esp_netif then read as an esp_netif_t and
+ * followed a garbage ip_info pointer: LoadProhibited on CPU1 in the
+ * tcpip thread (v0.19 field crash, bt 0x4206b459 .. wg_set_vpn_ip_cb).
+ * With state NULL, esp_netif sees "not configured yet" and returns.
+ * Nothing on the address-change path uses the WireGuard device (it moves
+ * PCBs and issues reports; no output, no status_callback on this netif),
+ * and this runs on the TCPIP thread, so nothing else can observe the NULL. */
 static void wg_set_vpn_ip_cb(void *arg) {
     microlink_t *ml = (microlink_t *)arg;
     struct netif *netif = (struct netif *)ml->wg_netif;
@@ -761,7 +774,10 @@ static void wg_set_vpn_ip_cb(void *arg) {
     ip4_addr_t want;
     ip4_addr_set_u32(&want, lwip_htonl(ml->vpn_ip));
     if (!ip4_addr_cmp(&want, netif_ip4_addr(netif))) {
+        void *device = netif->state;
+        netif->state = NULL;
         netif_set_ipaddr(netif, &want);
+        netif->state = device;
     }
 }
 
