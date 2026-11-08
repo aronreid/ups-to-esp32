@@ -47,7 +47,7 @@ NUT clients: port 3493, UPS name `ups`, no credentials to read. Prometheus:
 `http://ups-esp32-XXXX.local/metrics`. The README's *Works with* table has the settings
 for Home Assistant, Synology, TrueNAS, unraid and `upsmon`.
 
-The Names card on the board's Network page can give the board a name of its own
+The Names row on the board's Board page can give the board a name of its own
 (`garage-ups.local` in place of `ups-esp32-XXXX.local`) and the UPS a name other
 than `ups`. Both are optional. The board still answers to `ups-esp32-XXXX.local`
 after it is named; a renamed UPS has to be renamed in each NUT client too.
@@ -56,13 +56,13 @@ after it is named; a renamed UPS has to be renamed in each NUT client too.
 
 For a NAS or Home Assistant that points at the board's IP rather than its name, set a
 fixed IPv4 address in the setup page's "Fixed IPv4 address on the new network (advanced)"
-or later on the board's Address card. The board checks that your router answers from it;
+or later on the Address row of the board's Board page. The board checks that your router answers from it;
 if not, it goes back to an automatic address until it restarts and says so on its page,
 so a typo cannot lose it.
 
 ## IPv6
 
-The Address card's IPv6 setting is "IPv4 only" (the default) or "IPv4 + IPv6". With IPv6
+The Address row's IPv6 setting is "IPv4 only" (the default) or "IPv4 + IPv6". With IPv6
 on, the board takes its IPv6 addresses from your router's announcements (SLAAC) and
 lists them on the card. DNS servers announced by the router or by stateless DHCPv6 are
 used after the IPv4 one, never in its place. NUT, the page and SNMP answer on the IPv6

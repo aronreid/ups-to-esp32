@@ -97,7 +97,7 @@ The production board, Rev B. Rev A differs in memory and fuse rating; see
 | **TrueNAS / unraid** | UPS service in "slave" or network mode, same address and port. |
 | **Linux / Proxmox** | `upsmon` / `upsc ups@ups-esp32-XXXX.local` |
 | **Prometheus** | Scrape `http://ups-esp32-XXXX.local/metrics` directly. Metric names follow `nut_exporter`, so its dashboards and alerts carry over. |
-| **LibreNMS, PRTG, Zabbix** | Turn SNMP on in the board's Connect page and set a community. Poll it as a UPS-MIB (RFC 1628) device over SNMP v2c, and give it your trap receiver's address to get on-battery, low-battery and back-on-mains traps. |
+| **LibreNMS, PRTG, Zabbix** | Turn SNMP on under Connect on the board's Board page and set a community. Poll it as a UPS-MIB (RFC 1628) device over SNMP v2c, and give it your trap receiver's address to get on-battery, low-battery and back-on-mains traps. |
 
 Which UPSes work: [`docs/tested-ups.md`](docs/tested-ups.md), or search the
 [full compatibility list](https://myupspal.com/compatibility?utm_source=github&utm_medium=readme) by model.

@@ -90,6 +90,9 @@ static size_t   s_poll_status_n;
  * from another task could land in the middle of it. */
 #define PORT_OFF_MS          1000
 #define PORT_GONE_WAIT_MS    2000
+/* How long port_cycle_start() waits for a parked control transfer to come
+ * back before it leaves the port on. */
+#define PORT_CYCLE_RECLAIM_MS 2000
 #define PORT_ON_GIVE_UP_US   (15LL * 1000 * 1000)
 static volatile bool    s_port_off;         /* powered off by us, not yet on */
 static volatile bool    s_port_on_ready;    /* the UPS is closed: power on at s_port_on_at_us */
@@ -97,6 +100,55 @@ static volatile int64_t s_port_on_at_us, s_port_off_since_us;
 
 /* What the debug page shows: ups_hid_link_get(). Under s_lock. */
 static ups_hid_link_t s_link;
+
+/* The UPS link log (ups_hid.h). Written from ups_task, sometimes inside
+ * s_lock, read by the web server: its own spinlock, never s_lock. */
+static ups_link_event_t s_linklog[UPS_LINK_LOG_N];
+static uint32_t         s_linklog_n;            /* events written, ever */
+static portMUX_TYPE     s_linklog_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void linklog(uint8_t code, int32_t a, int32_t b)
+{
+    uint32_t t = (uint32_t)(esp_timer_get_time() / 1000000);
+    if (a > INT16_MAX) a = INT16_MAX;
+    if (a < INT16_MIN) a = INT16_MIN;
+    portENTER_CRITICAL(&s_linklog_mux);
+    ups_link_event_t *last = s_linklog_n ? &s_linklog[(s_linklog_n - 1) % UPS_LINK_LOG_N] : NULL;
+    if (last && last->code == code && last->a == a) {
+        if (last->rep < UINT8_MAX) last->rep++;
+        last->b = b;
+    } else {
+        s_linklog[s_linklog_n % UPS_LINK_LOG_N] =
+            (ups_link_event_t){ .t_s = t, .code = code, .a = (int16_t)a, .b = b };
+        s_linklog_n++;
+    }
+    portEXIT_CRITICAL(&s_linklog_mux);
+}
+
+size_t ups_hid_link_log(ups_link_event_t *out, size_t cap)
+{
+    if (!out) return 0;
+    portENTER_CRITICAL(&s_linklog_mux);
+    uint32_t total = s_linklog_n;
+    size_t n = total < UPS_LINK_LOG_N ? total : UPS_LINK_LOG_N;
+    if (n > cap) n = cap;
+    for (size_t i = 0; i < n; i++) {
+        out[i] = s_linklog[(total - n + i) % UPS_LINK_LOG_N];
+    }
+    portEXIT_CRITICAL(&s_linklog_mux);
+    return n;
+}
+
+/* For the log: when the control transfer now parked was parked, when the
+ * interrupt pipe last brought a report, and whether a failure since the last
+ * good control request has been logged yet. */
+static int64_t s_ctrl_parked_us;
+static int64_t s_ipipe_last_us;
+static bool    s_ctrl_fail_logged;
+static int32_t secs_since(int64_t us)
+{
+    return us ? (int32_t)((esp_timer_get_time() - us) / 1000000) : -1;
+}
 
 /* A failed enumeration is tried again, on its own backoff. NEW_DEV fires once
  * per attach, so a UPS that fumbled its first descriptor read (a slow one, or
@@ -277,6 +329,7 @@ static bool ctrl_reclaim(int wait_ms)
         if (xSemaphoreTake(s_ctrl_done, 0) == pdTRUE) {
             ESP_LOGW(TAG, "late control transfer completed (status %d); freed",
                      s_ctrl_parked->status);
+            linklog(UPS_LL_LATE, s_ctrl_parked->status, secs_since(s_ctrl_parked_us));
             usb_host_transfer_free(s_ctrl_parked);
             s_ctrl_parked = NULL;
             return true;
@@ -337,6 +390,8 @@ static bool ctrl_run(usb_transfer_t *xfer)
     }
     ESP_LOGW(TAG, "control transfer timed out; parked until the UPS answers");
     s_ctrl_parked = xfer;
+    s_ctrl_parked_us = esp_timer_get_time();
+    if (!s_ctrl_fail_logged) { linklog(UPS_LL_CTRL_FAIL, 1, 0); s_ctrl_fail_logged = true; }
     return false;
 }
 
@@ -350,10 +405,12 @@ static bool dev_close_safely(void)
      * still submitted is refused, and freeing it under the stack is how this
      * driver corrupted the heap once before. */
     if (!ipipe_stop()) {
+        linklog(UPS_LL_CLOSE_FAIL, 1, 0);
         ESP_LOGE(TAG, "the interrupt transfer will not cancel; not closing the device yet");
         return false;
     }
     if (!ctrl_reclaim(1000)) {
+        linklog(UPS_LL_CLOSE_FAIL, 2, secs_since(s_ctrl_parked_us));
         ESP_LOGE(TAG, "a control transfer is still in flight; not closing the device yet");
         return false;
     }
@@ -368,7 +425,10 @@ static bool dev_close_safely(void)
 static bool ctrl_out(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
                      uint16_t wIndex, const uint8_t *data, uint16_t len)
 {
-    if (!ctrl_pipe_free()) return false;    /* the control pipe is still busy */
+    if (!ctrl_pipe_free()) {                /* the control pipe is still busy */
+        if (!s_ctrl_fail_logged) { linklog(UPS_LL_CTRL_FAIL, 3, 0); s_ctrl_fail_logged = true; }
+        return false;
+    }
     usb_transfer_t *xfer = NULL;
     if (usb_host_transfer_alloc(sizeof(usb_setup_packet_t) + len, 0, &xfer) != ESP_OK) {
         return false;
@@ -393,6 +453,12 @@ static bool ctrl_out(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
         return false;
     }
     bool ok = xfer->status == USB_TRANSFER_STATUS_COMPLETED;
+    if (ok) {
+        s_ctrl_fail_logged = false;
+    } else if (!s_ctrl_fail_logged) {
+        linklog(UPS_LL_CTRL_FAIL, 2, xfer->status);
+        s_ctrl_fail_logged = true;
+    }
     usb_host_transfer_free(xfer);
     return ok;
 }
@@ -414,7 +480,10 @@ static uint8_t s_ep0_mps = 64;
 static int ctrl_in(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
                    uint16_t wIndex, uint16_t wLength, uint8_t *out)
 {
-    if (!ctrl_pipe_free()) return -1;       /* the control pipe is still busy */
+    if (!ctrl_pipe_free()) {                /* the control pipe is still busy */
+        if (!s_ctrl_fail_logged) { linklog(UPS_LL_CTRL_FAIL, 3, 0); s_ctrl_fail_logged = true; }
+        return -1;
+    }
     size_t data = usb_round_up_to_mps(wLength, s_ep0_mps);
     usb_transfer_t *xfer = NULL;
     if (usb_host_transfer_alloc(sizeof(usb_setup_packet_t) + data, 0, &xfer) != ESP_OK) {
@@ -439,7 +508,16 @@ static int ctrl_in(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
         if (xfer != s_ctrl_parked) usb_host_transfer_free(xfer);   /* refused */
         return -1;
     }
+    if (xfer->status != USB_TRANSFER_STATUS_COMPLETED && !s_ctrl_fail_logged) {
+        /* A STALL is how a UPS says it has no such report: not a deaf UPS,
+         * and the poll plan meets it all the time, so it is not logged. */
+        if (xfer->status != USB_TRANSFER_STATUS_STALL) {
+            linklog(UPS_LL_CTRL_FAIL, 2, xfer->status);
+            s_ctrl_fail_logged = true;
+        }
+    }
     if (xfer->status == USB_TRANSFER_STATUS_COMPLETED) {
+        s_ctrl_fail_logged = false;
         got = xfer->actual_num_bytes - sizeof(usb_setup_packet_t);
         if (got < 0) got = 0;
         if (got > wLength) got = wLength;
@@ -466,6 +544,7 @@ static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
         s_guard.live = 1;
         s_live_until_us = esp_timer_get_time() + USB_GUARD_LIVE_US;
         ESP_LOGI(TAG, "USB device attached at address %u", s_dev_addr);
+        linklog(UPS_LL_ATTACH, s_dev_addr, 0);
         break;
     case USB_HOST_CLIENT_EVENT_DEV_GONE:
         /* Heap is logged on every attach and detach so a leak across
@@ -493,6 +572,7 @@ static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
          * USB_HOST_CLIENT_EVENT_NEW_DEV only sets s_dev_pending and lets
          * ups_task open the device at a safe point. Detach now matches. */
         s_dev_gone = true;
+        linklog(UPS_LL_GONE, s_port_off ? 1 : 0, 0);
         break;
     default:
         break;
@@ -739,6 +819,7 @@ static void ipipe_cb(usb_transfer_t *x)
         memcpy(s_ipipe_buf, x->data_buffer, n);
         s_ipipe_len = n;
         s_ipipe_ready = true;
+        s_ipipe_last_us = esp_timer_get_time();
     }
     s_ipipe_busy = false;
 }
@@ -2709,6 +2790,7 @@ static void ups_task(void *arg)
             s_dev_pending = false;
             s_enum_retry = false;
             if (!enumerate()) {
+                linklog(UPS_LL_ENUM_FAIL, 0, 0);
                 /* Enumeration talks on the control pipe too: close only once
                  * nothing is in flight. If something is, the device stays
                  * open and counts as failing polls (s_enum_stuck), so the
@@ -2816,6 +2898,7 @@ static void ups_task(void *arg)
             if (!s_answering_since_us) s_answering_since_us = fresh.last_update_us;
             if (s_recover_attempt) {
                 s_link.came_back++;
+                linklog(UPS_LL_BACK, (int32_t)s_recover_attempt, 0);
                 ESP_LOGI(TAG, "UPS answering again after %u recovery attempt(s)",
                          (unsigned)s_recover_attempt);
                 s_recover_attempt = 0;
@@ -2829,6 +2912,7 @@ static void ups_task(void *arg)
                 int64_t ran = esp_timer_get_time() - s_answering_since_us;
                 s_answering_since_us = 0;
                 s_link.went_quiet++;
+                linklog(UPS_LL_QUIET, (int32_t)(ran / 1000000), secs_since(s_ipipe_last_us));
                 s_link.last_answered_s = (uint32_t)(ran / 1000000);
                 ESP_LOGW(TAG, "UPS stopped answering after answering for %llds%s",
                          (long long)(ran / 1000000),
@@ -2888,6 +2972,7 @@ static void ups_task(void *arg)
                  * stays connected through the VBUS cycle gets the host port
                  * power-cycled (link_recovery.h). */
                 s_recover_attempt++;
+                linklog(UPS_LL_RECOVER, (int32_t)s_recover_attempt, secs_since(s_ipipe_last_us));
                 xSemaphoreTake(s_lock, portMAX_DELAY);
                 s_link.recoveries++;
                 xSemaphoreGive(s_lock);
@@ -3204,6 +3289,35 @@ size_t ups_hid_report_descriptor(const uint8_t **out)
  * leave: the caller then re-enumerates in place as before. */
 static bool port_cycle_start(void)
 {
+    /* NOTHING OF OURS MAY BE ON THE WIRE WHEN THE PORT GOES OFF.
+     *
+     * v0.20.1 crashed a customer's APC Back-UPS BX1600MI board about five
+     * minutes after boot, exactly when this UPS goes quiet and the second
+     * recovery powers the port off: assert(buffer_to_parse->urb != NULL) in
+     * ESP-IDF's hcd_dwc.c _buffer_parse, from the channel interrupt. Turning
+     * the port off masks the channel interrupts (usb_dwc_hal_port_deinit), the
+     * disconnect then flushes every pipe without halting its channel, and a
+     * channel that was still running reports late, against a buffer already
+     * flushed. A deaf UPS leaves exactly that behind: a control transfer
+     * parked (see s_ctrl_parked), retried by the hardware for as long as the
+     * UPS keeps NAKing. ESP-IDF's own power-off tests never do this at low
+     * speed. A healthy UPS finishes its transfers in milliseconds, which is
+     * why 31 forced cycles on the bench never crashed.
+     *
+     * So the standing interrupt transfer is cancelled first, while the port
+     * can still halt its channel properly, and a parked control transfer must
+     * have come back. If one has not, the port stays on and the caller
+     * re-enumerates in place, as before v0.20. */
+    bool ipipe_ok = ipipe_stop();
+    if (!ipipe_ok || !ctrl_reclaim(PORT_CYCLE_RECLAIM_MS)) {
+        linklog(UPS_LL_PORT_HELD, ipipe_ok ? 2 : 1, secs_since(s_ctrl_parked_us));
+        ESP_LOGW(TAG, "UPS is still not answering, but a USB transfer to it is still "
+                      "outstanding: not powering the port off");
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_link.port_cycles_held++;
+        xSemaphoreGive(s_lock);
+        return false;
+    }
     ESP_LOGW(TAG, "UPS stayed connected through the VBUS cycle and is still not "
                   "answering: powering the USB port off and on, as if unplugged");
     s_port_on_ready = false;
@@ -3221,6 +3335,7 @@ static bool port_cycle_start(void)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_link.port_cycles++;
+    linklog(UPS_LL_PORT_CYCLE, 0, 0);
     xSemaphoreGive(s_lock);
     if (!s_dev_gone) {
         /* Not seen in ESP-IDF's tests. Power straight back on and fall back
@@ -3265,6 +3380,7 @@ static esp_err_t do_recover_ex(bool port_cycle)
     while (!s_dev_gone && esp_timer_get_time() < until) {
         usb_host_client_handle_events(s_client, pdMS_TO_TICKS(100));
     }
+    linklog(UPS_LL_VBUS, s_dev_gone ? 1 : 0, 0);
 
     /* A SELF-POWERED UPS DOES NOT LEAVE. Its USB interface runs from its own
      * supply, so dropping VBUS does not disconnect it: no DEV_GONE, no

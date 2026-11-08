@@ -193,6 +193,7 @@ static cJSON *diag_object(void)
     cJSON_AddNumberToObject(g, "ups_answered_s", l.last_answered_s);
     cJSON_AddNumberToObject(g, "ups_recoveries", l.recoveries);
     cJSON_AddNumberToObject(g, "ups_port_cycles", l.port_cycles);
+    cJSON_AddNumberToObject(g, "ups_port_held", l.port_cycles_held);
     cJSON_AddNumberToObject(g, "ups_came_back", l.came_back);
     cJSON_AddBoolToObject(g, "vbus_fault", board_vbus_fault());
 

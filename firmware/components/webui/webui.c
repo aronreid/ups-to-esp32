@@ -1328,6 +1328,19 @@ static esp_err_t get_debug(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "uptime_s", (double)(esp_timer_get_time() / 1000000));
     cJSON_AddNumberToObject(o, "reset_reason", esp_reset_reason());
     cJSON_AddStringToObject(o, "last_crash", crashlog_last());
+    /* The UPS link log (ups_hid.h), oldest first: [seconds since boot,
+     * event, a, b, repeats]. Here only, never in the check-in. */
+    {
+        ups_link_event_t ev[UPS_LINK_LOG_N];
+        size_t n = ups_hid_link_log(ev, UPS_LINK_LOG_N);
+        cJSON *arr = cJSON_AddArrayToObject(o, "ups_log");
+        for (size_t i = 0; arr && i < n; i++) {
+            const double v[5] = { ev[i].t_s, ev[i].code, ev[i].a, ev[i].b, ev[i].rep };
+            cJSON *e = cJSON_CreateDoubleArray(v, 5);
+            if (!e) break;
+            cJSON_AddItemToArray(arr, e);
+        }
+    }
     nvs_stats_t ns;
     if (nvs_get_stats(NULL, &ns) == ESP_OK) {
         snprintf(s, sizeof(s), "%u of %u entries", (unsigned)ns.used_entries,

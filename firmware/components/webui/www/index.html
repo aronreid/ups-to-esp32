@@ -1968,6 +1968,20 @@ function diagOn(s){ return wantDebug||!!(s.fleet&&s.fleet.stats_auto); }
 let dbgLast=null;
 const kb=v=>v==null?'—':`${Math.round(v/1024)} KB`;
 const secs=v=>v==null||v<0?'—':v<120?`${v}s`:v<7200?`${Math.round(v/60)} min`:`${(v/3600).toFixed(1)} h`;
+// One line of the UPS link log (ups_hid.h): [seconds since boot, event, a, b, repeats].
+const llWait=b=>b<0?'':` (waiting ${secs(b)})`, llIr=b=>b<0?'none yet':`${secs(b)} before`;
+function llText([t,c,a,b,r]){
+  const w={1:`attached at address ${a}`,2:a?'left: the port power cycle':'left',
+    3:a===1?'a request timed out; kept until the UPS answers':a===2?`a request failed (status ${b})`:'a request not sent: an earlier one is still waiting',
+    4:`went quiet after answering ${secs(a)}; last interrupt report ${llIr(b)}`,
+    5:`recovery ${a}; last interrupt report ${llIr(b)}`,
+    6:a?'VBUS cycle: the UPS left':'VBUS cycle: the UPS stayed connected',
+    7:a===1?'could not close it: the interrupt request would not cancel':`could not close it: a request is still out${llWait(b)}`,
+    8:a===1?'port cycle held: the interrupt request would not cancel':`port cycle held: a request is still out${llWait(b)}`,
+    9:'USB port powered off and on',10:'enumeration failed',
+    11:`answering again after ${a} recovery attempt(s)`,12:`a waiting request came back after ${secs(b)} (status ${a})`}[c]||`event ${c} ${a} ${b}`;
+  return `${secs(t)}: ${w}${r?` (×${r+1})`:''}`;
+}
 async function loadDebug(s){
   let d; try{ d=await (await get('/api/debug')).json(); }catch(e){ return; }
   dbgLast=d;
@@ -1987,9 +2001,10 @@ async function loadDebug(s){
     ['Check-ins',`${d.checkins} this boot · last ${secs(d.last_checkin_s_ago)} ago`],
     ['Update',`latest seen ${d.ota_latest||'—'}${d.ota_on_trial?' · new image on trial':''}${d.ota_error?' · '+d.ota_error:''}`],
     ['UPS poll failures',d.ups_poll_failures],['VBUS fault',d.vbus_fault?'YES':'no'],
-    ['UPS link',`${['full polling','light polling (model)','light polling (went quiet)'][d.ups_light]||'—'} · went quiet ${d.ups_went_quiet??'—'}×${d.ups_went_quiet?` (last after ${secs(d.ups_answered_s)})`:''} · recoveries ${d.ups_recoveries??'—'}, ${d.ups_port_cycles??'—'} port, ${d.ups_came_back??'—'} came back`],
+    ['UPS link',`${['full polling','light polling (model)','light polling (went quiet)'][d.ups_light]||'—'} · went quiet ${d.ups_went_quiet??'—'}×${d.ups_went_quiet?` (last after ${secs(d.ups_answered_s)})`:''} · recoveries ${d.ups_recoveries??'—'}, ${d.ups_port_cycles??'—'} port${d.ups_port_held?` (${d.ups_port_held} held)`:''}, ${d.ups_came_back??'—'} came back`],
+    ['UPS link log',(d.ups_log||[]).length?d.ups_log.map(llText):'nothing yet'],
   ];
-  $('dbg').innerHTML=rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v??'—')}</dd>`).join('');
+  $('dbg').innerHTML=rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${Array.isArray(v)?v.map(esc).join('<br>'):esc(v??'—')}</dd>`).join('');
   $('dbg-sum').textContent=` ${d.mac} · ${kb(d.heap_free)} free`;
 }
 let lastS=null;

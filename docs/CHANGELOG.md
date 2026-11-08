@@ -5,6 +5,12 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- Fixed a crash, a few minutes after starting, on a UPS that stops answering over USB. When the board power-cycled its USB port to bring such a UPS back, a request still waiting on the UPS could restart the board, and a board that had just updated then went back to its previous version. The board now waits for that request before it powers the port off, and leaves the port on if the request never comes back. The Debug card counts those times as "held" next to the port cycles.
+- The Debug card has a UPS link log: the last 24 things that happened on the USB link since the board started, such as a request to the UPS timing out, the UPS going quiet, each recovery step and the UPS answering again. "Copy all as JSON" includes it, which helps when a UPS keeps dropping off.
+- A crash report now names the firmware that crashed. After a crash that rolled an update back, it named the older version the board was back on.
+
+## v0.20.1 -- 2026-11-07
+
 - The Board button in the menu is spaced like the buttons above it, in the sidebar and in the phone menu; it sat flush against Controls.
 
 ## v0.20 -- 2026-11-07

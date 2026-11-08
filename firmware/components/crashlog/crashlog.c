@@ -36,6 +36,17 @@ typedef struct {
 } crash_rec_t;
 static RTC_NOINIT_ATTR crash_rec_t s_rec;
 
+/* The version of the image that is running, written at every boot. It
+ * survives the panic's reset, so the next boot knows which build the
+ * addresses belong to even when a rollback has put an older image in its
+ * place: a v0.20.1 crash during its trial was reported as v0.19.1, the image
+ * it rolled back to, and the backtrace looked like nonsense against it. */
+typedef struct {
+    uint32_t magic;
+    char     ver[32];
+} boot_ver_t;
+static RTC_NOINIT_ATTR boot_ver_t s_boot_ver;
+
 static char s_last[200];
 
 void __real_esp_panic_handler(panic_info_t *info);
@@ -92,13 +103,20 @@ void crashlog_init(void)
         int n = strstr(s_rec.reason, "CPU")
               ? snprintf(s_last, sizeof(s_last), "%.55s, bt", s_rec.reason)
               : snprintf(s_last, sizeof(s_last), "%.55s on CPU%u, bt", s_rec.reason, s_rec.core);
-        for (int i = 0; i < s_rec.depth && i < DEPTH && n < (int)sizeof(s_last) - 12; i++) {
+        for (int i = 0; i < s_rec.depth && i < DEPTH && n < (int)sizeof(s_last) - 80; i++) {
             n += snprintf(s_last + n, sizeof(s_last) - n, " 0x%08lx",
                           (unsigned long)s_rec.pc[i]);
         }
-        /* Which build the addresses belong to: the one running now, which is
-         * the one that crashed unless a rollback happened in between. */
-        snprintf(s_last + n, sizeof(s_last) - n, " (%s)", esp_app_get_description()->version);
+        /* Which build the addresses belong to: the one that was running when
+         * it crashed, as that boot recorded it, else the one running now
+         * (the same build unless a rollback happened in between). */
+        const char *now = esp_app_get_description()->version;
+        bool known = s_boot_ver.magic == MAGIC && memchr(s_boot_ver.ver, '\0', sizeof(s_boot_ver.ver));
+        if (known && strcmp(s_boot_ver.ver, now) != 0) {
+            snprintf(s_last + n, sizeof(s_last) - n, " (%s, now on %s)", s_boot_ver.ver, now);
+        } else {
+            snprintf(s_last + n, sizeof(s_last) - n, " (%s)", known ? s_boot_ver.ver : now);
+        }
         ESP_LOGE(TAG, "last boot crashed: %s", s_last);
         if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
             nvs_set_str(h, NVS_KEY, s_last);
@@ -111,6 +129,9 @@ void crashlog_init(void)
         nvs_close(h);
     }
     s_rec.magic = 0;
+    /* This boot's version, for the next boot to read if this one crashes. */
+    strlcpy(s_boot_ver.ver, esp_app_get_description()->version, sizeof(s_boot_ver.ver));
+    s_boot_ver.magic = MAGIC;
 }
 
 const char *crashlog_last(void)

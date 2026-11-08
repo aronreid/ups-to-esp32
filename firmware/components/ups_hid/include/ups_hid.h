@@ -89,9 +89,48 @@ typedef struct {
     uint32_t last_answered_s;   /* how long it answered before it last went quiet */
     uint32_t recoveries;        /* automatic recovery attempts */
     uint32_t port_cycles;       /* of them, host port power cycles */
+    uint32_t port_cycles_held;  /* port cycles not done: a transfer was still out */
     uint32_t came_back;         /* recoveries followed by a good poll */
 } ups_hid_link_t;
 void ups_hid_link_get(ups_hid_link_t *out);
+
+/* The UPS link log: the last few things that happened on the USB link this
+ * boot, oldest first, for the Debug card (never the check-in). It exists to
+ * see what a UPS that goes quiet is doing: whether control requests time
+ * out or fail, whether its interrupt reports keep coming, and which step of
+ * the recovery gets stuck. A repeat of the last event bumps `rep` instead of
+ * taking a new slot. */
+enum {
+    UPS_LL_ATTACH = 1,      /* a: USB address */
+    UPS_LL_GONE,            /* a: 1 if our own port power cycle took it off */
+    UPS_LL_CTRL_FAIL,       /* first failed control request after a good one.
+                             * a: 1 timed out (parked), 2 failed (b: status),
+                             *    3 not sent: an earlier one still parked */
+    UPS_LL_QUIET,           /* a: seconds it answered; b: seconds since its
+                             * last interrupt report, -1 if none */
+    UPS_LL_RECOVER,         /* a: attempt; b: seconds since the last
+                             * interrupt report, -1 if none */
+    UPS_LL_VBUS,            /* after the VBUS cycle. a: 1 if the UPS left */
+    UPS_LL_CLOSE_FAIL,      /* could not close it. a: 1 interrupt transfer
+                             * would not cancel, 2 control transfer parked;
+                             * b: seconds it has been parked */
+    UPS_LL_PORT_HELD,       /* port cycle not done; a and b as CLOSE_FAIL */
+    UPS_LL_PORT_CYCLE,      /* port powered off */
+    UPS_LL_ENUM_FAIL,       /* enumeration failed */
+    UPS_LL_BACK,            /* answering again. a: recovery attempts */
+    UPS_LL_LATE,            /* a parked transfer came back. a: status;
+                             * b: seconds it was parked */
+};
+typedef struct {
+    uint32_t t_s;           /* seconds since boot */
+    uint8_t  code;          /* UPS_LL_* */
+    uint8_t  rep;           /* times repeated, saturating */
+    int16_t  a;
+    int32_t  b;
+} ups_link_event_t;
+#define UPS_LINK_LOG_N 24
+/* Copies up to `cap` events, oldest first; returns how many. */
+size_t ups_hid_link_log(ups_link_event_t *out, size_t cap);
 
 /* NUT variables from NUT's per-vendor tables (ups_vartab.h), beyond the fixed
  * set in ups_data_t. Count includes ones not read yet; _get() returns false

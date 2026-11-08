@@ -289,7 +289,7 @@ real transfer to battery.
 | `VER` | `My UPS Pal <version>` |
 | `NETVER` / `PROTVER` | `1.2` |
 | `HELP` | the command list |
-| `LIST UPS` | one entry, `ups` unless the owner renamed it on the Names card, with a description |
+| `LIST UPS` | one entry, `ups` unless the owner renamed it on the Names row, with a description |
 | `LIST VAR ups` | every populated variable |
 | `LIST RW ups` | the writable variables |
 | `LIST CMD ups` | the commands the attached UPS implements |
@@ -601,7 +601,7 @@ scrape_configs:
 `components/snmp` is an SNMP v2c agent on UDP 161 and a trap sender, for
 monitoring tools that speak SNMP rather than NUT (LibreNMS, PRTG, Zabbix,
 Observium, Nagios). Both are **off** until the owner turns them on in the SNMP
-card on the Connect page, and neither works without a community the owner
+row under Connect on the Board page, and neither works without a community the owner
 sets: there is no default `public`. The protocol and the MIB are in
 `snmp_core.c`, which has no ESP-IDF code; `snmp.c` holds the settings and the
 task.
@@ -710,7 +710,7 @@ the AP MAC, so two boards on one network never claim the same name. The same
 name is sent as the DHCP hostname, so it is also what a router's client list
 shows. It also advertises `_http._tcp` on 80 and `_nut._tcp` on 3493.
 
-The Names card (`/api/names`, `netmgr_name.h`) lets the owner replace that name
+The Names row (`/api/names`, `netmgr_name.h`) lets the owner replace that name
 with one of their own, which then becomes the mDNS name, the DHCP hostname, the
 HTTPS certificate's name, SNMP's `sysName` and the Tailscale device name; and
 name the UPS, which is what NUT clients and the `ups` label on `/metrics` use
