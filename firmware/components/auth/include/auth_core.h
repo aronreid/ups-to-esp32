@@ -84,6 +84,13 @@ authc_nut_t authc_nut_write(authc_t *a, uint32_t src, const char *user, const ch
  * Under DNS rebinding a hostile page's Origin and Host are both its own name,
  * so Origin == Host (authc_origin_ok) cannot tell it from the board's page;
  * this can. */
+/* A 32-bit key for an IPv6 peer, from its WHOLE address; never 0 (0 means the
+ * socket could not say). It was the /64 prefix, and the board only admits
+ * IPv6 peers on its own link, so every IPv6 client had the same key: one
+ * client with a stale password locked the login for all of them, and they
+ * shared one NUT per-peer allowance between them. */
+uint32_t authc_src6(const uint8_t addr[16]);
+
 bool authc_host_ok(const char *host, const char *const *allowed, int n);
 
 /* A browser sends Origin on a cross-site POST; a script like curl sends none.

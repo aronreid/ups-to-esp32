@@ -65,8 +65,11 @@ bool mq_parse_info(const char *s, size_t n, char *mfr, size_t mfr_cap,
  * estimated. nominal_battery is F's nominal battery voltage (MQ_ABSENT if the
  * UPS gave none: then 12 V per battery is assumed). The reply may be per cell
  * or per pack; the multiplier that puts it nearest nominal is used, as NUT
- * does. Linear from low = 104/120 to high = 130/120 of nominal, clamped. */
-float mq_charge_estimate(float battery_voltage, float nominal_battery);
+ * does. *pack is the caller's memory of that multiplier for one UPS: 0 before
+ * the first reading, then left alone, so the choice is made once and a sagging
+ * battery cannot change it. Linear from low = 104/120 to high = 130/120 of
+ * nominal, clamped. */
+float mq_charge_estimate(float battery_voltage, float nominal_battery, float *pack);
 
 /* The 0001:0000 string-command dialects, tried in this order on a unit that
  * answers none of the HID usages: hunnox first (the one NUT issue #1539 found

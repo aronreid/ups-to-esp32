@@ -9,6 +9,7 @@
 #include "netmgr_ap.h"
 #include "netmgr_wipe.h"
 #include "netmgr_ip6_int.h"
+#include "netmgr_decide.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "nvs.h"
@@ -98,6 +99,7 @@ static RTC_NOINIT_ATTR struct { uint32_t magic; uint32_t offline_restarts; } s_r
 static bool s_rescue;                       /* in setup because of the above */
 static esp_timer_handle_t s_rescue_timer;
 static int64_t s_rescue_until_us;
+static int64_t s_rescue_opened_us;
 
 static netmgr_state_t s_state = NETMGR_BOOTING;
 /* ups-esp32-XXXX. Advertised over mDNS as <this>.local -- how the web UI is
@@ -131,6 +133,7 @@ static netmgr_ipcfg_t s_ipcfg;          /* stored; is_static false = DHCP */
 static netmgr_ipcfg_t s_join_ipcfg;     /* for a setup join in progress */
 static bool s_static_failed;            /* this session fell back to DHCP */
 static void gw_check_start(const char *gw, void (*done)(bool ok));
+static void (*s_gw_done)(bool ok);         /* a gateway check in flight, or NULL */
 
 /* Reconnect from the timer's own task, never from the event handler.
  *
@@ -189,12 +192,14 @@ static void rescue_timer_cb(void *arg)
 {
     wifi_sta_list_t sta;
     bool someone = esp_wifi_ap_get_sta_list(&sta) == ESP_OK && sta.num > 0;
-    if (someone || s_join == NETMGR_JOIN_TRYING || s_join == NETMGR_JOIN_OK) {
-        s_rescue_until_us = esp_timer_get_time() + RESCUE_WINDOW_US;
-        return;
-    }
-    if (esp_timer_get_time() < s_rescue_until_us) return;
-    ESP_LOGW(TAG, "nobody used the setup network; trying \"%s\" again", s_ssid);
+    bool joining = s_join == NETMGR_JOIN_TRYING || s_join == NETMGR_JOIN_OK;
+    /* netmgr_decide.h: a station on the setup network pushes the window out,
+     * but only up to NETMGR_RESCUE_CAP_US after setup opened. */
+    if (!netmgr_rescue_tick(esp_timer_get_time(), s_rescue_opened_us, &s_rescue_until_us,
+                            someone, joining, RESCUE_WINDOW_US, NETMGR_RESCUE_CAP_US)) return;
+    ESP_LOGW(TAG, "%s; trying \"%s\" again",
+             someone ? "the setup network was open its full time with no join"
+                     : "nobody used the setup network", s_ssid);
     /* One short of RESCUE_AFTER: back here after one more failed stretch,
      * not two. */
     s_rtc.magic = RESCUE_MAGIC;
@@ -306,9 +311,44 @@ static void apply_static(const netmgr_ipcfg_t *c)
     ESP_LOGI(TAG, "fixed address %s/%s via %s", c->ip, c->mask, c->gw);
 }
 
+/* The fixed address's proof, decided by netmgr_decide.h: proven once it is
+ * not asked again this session, and an unproven one gets several rounds
+ * before the fallback. One failed round used to be final, on any reconnect. */
+static bool s_static_proven;
+static int  s_proof_fails;
+static esp_timer_handle_t s_proof_timer;
+static void static_checked(bool ok);
+
+static void static_proof_start(void)
+{
+    if (s_proof_timer) esp_timer_stop(s_proof_timer);
+    if (s_state != NETMGR_STA_CONNECTED || s_gw_done ||
+        !netmgr_proof_needed(s_ipcfg.is_static, s_static_failed, s_static_proven)) return;
+    gw_check_start(s_ipcfg.gw, static_checked);
+}
+
+static void proof_timer_cb(void *arg) { static_proof_start(); }
+
 static void static_checked(bool ok)
 {
-    if (ok) { ESP_LOGI(TAG, "gateway answers from the fixed address"); return; }
+    switch (netmgr_proof_next(ok, &s_proof_fails)) {
+    case NETMGR_PROOF_KEEP:
+        s_static_proven = true;
+        ESP_LOGI(TAG, "gateway answers from the fixed address");
+        return;
+    case NETMGR_PROOF_AGAIN:
+        ESP_LOGW(TAG, "gateway %s did not answer from %s (%d of %d); asking again",
+                 s_ipcfg.gw, s_ipcfg.ip, s_proof_fails, NETMGR_PROOF_TRIES);
+        if (!s_proof_timer) {
+            const esp_timer_create_args_t a = { .callback = proof_timer_cb, .name = "static_proof" };
+            if (esp_timer_create(&a, &s_proof_timer) != ESP_OK) s_proof_timer = NULL;
+        }
+        /* Without a timer the next reconnect asks again: netmgr_proof_needed. */
+        if (s_proof_timer) esp_timer_start_once(s_proof_timer, NETMGR_PROOF_GAP_US);
+        return;
+    case NETMGR_PROOF_FALL_BACK:
+        break;
+    }
     ESP_LOGE(TAG, "gateway %s did not answer from %s; using DHCP until restart",
              s_ipcfg.gw, s_ipcfg.ip);
     s_static_failed = true;
@@ -480,7 +520,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base,
         mdns_bring_up();   /* idempotent: survives reconnects */
         netmgr_names_mdns_alias(e->ip_info.ip.addr);
         netmgr_ip6_link_up();   /* IPv6 follows IPv4, never instead of it */
-        if (s_ipcfg.is_static && !s_static_failed) gw_check_start(s_ipcfg.gw, static_checked);
+        static_proof_start();
     }
 }
 
@@ -678,7 +718,8 @@ esp_err_t netmgr_start(void)
         start_softap();
         const esp_timer_create_args_t ra = { .callback = rescue_timer_cb,
                                              .name = "wifi_rescue" };
-        s_rescue_until_us = esp_timer_get_time() + RESCUE_WINDOW_US;
+        s_rescue_opened_us = esp_timer_get_time();
+        s_rescue_until_us = s_rescue_opened_us + RESCUE_WINDOW_US;
         if (esp_timer_create(&ra, &s_rescue_timer) == ESP_OK) {
             esp_timer_start_periodic(s_rescue_timer, 30 * 1000000);
         }
@@ -836,8 +877,6 @@ int netmgr_scan(netmgr_ap_t *out, int max)
 
 /* ---- fixed address: gateway check and accessors ---------------------------- */
 #include "ping/ping_sock.h"
-
-static void (*s_gw_done)(bool ok);
 
 static void gw_ping_end(esp_ping_handle_t hdl, void *args)
 {

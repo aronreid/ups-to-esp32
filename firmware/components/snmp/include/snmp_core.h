@@ -103,10 +103,25 @@ typedef struct {
 
 /* What only the caller knows, alongside ups_data_t. Floats are NAN-free:
  * UPS_VALUE_ABSENT where absent, as in ups_data_t. */
+/* Is it too soon to call a UPS that cannot be read "lost"? Twice: after boot,
+ * until the UPS has been read once or boot_grace_us has passed; and for
+ * SNMP_LINK_GRACE_US after readings stop on a UPS that was being read. The
+ * second was missing: the board's own recovery of a quiet USB link takes a few
+ * seconds, and each one raised the communication-lost alarm and removed it
+ * again, a trap pair every few minutes on a UPS that needs recovering often.
+ * stale_since_us is when readings stopped (0: they have not). */
+#define SNMP_LINK_GRACE_US (45LL * 1000 * 1000)
+static inline bool snmp_comms_grace(bool seen_ups, int64_t now_us, int64_t boot_grace_us,
+                                    int64_t stale_since_us)
+{
+    if (!seen_ups) return now_us < boot_grace_us;
+    return stale_since_us != 0 && now_us - stale_since_us < SNMP_LINK_GRACE_US;
+}
+
 typedef struct {
     const char *nut_status;        /* NUT's ups.status, e.g. "OL CHRG"; "" none */
     bool  stale;                   /* NUT would answer DATA-STALE */
-    bool  comms_grace;             /* too soon after boot to call a missing UPS lost */
+    bool  comms_grace;             /* too soon to call a missing UPS lost: snmp_comms_grace() */
     float batt_temp, out_freq, out_current, in_nominal, out_nominal;
     const char *ups_fw;
     /* NUT's status tokens (ups_nutstatus.h NST() bits), for the faults that

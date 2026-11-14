@@ -175,7 +175,7 @@ static void nut_flags(uint32_t st, char *out, size_t n)
 }
 
 /* Rows 0-2 are the same on both pages, so an alarm is never paged away:
- *   0  the UPS model, or UPS-ADAPTOR with none attached
+ *   0  the UPS model, or MY UPS PAL with none attached
  *   1  what the UPS is doing (on line / on battery / ...)
  *   2  what the LEDs are showing (design rule 5)
  * Returns true if either state line is an alarm. */
@@ -183,7 +183,7 @@ static bool draw_header(const ups_data_t *d)
 {
     bool ups_alarm, dev_alarm;
 
-    fb_text(0, 0, (d->attached && d->model[0]) ? d->model : "UPS-ADAPTOR");
+    fb_text(0, 0, (d->attached && d->model[0]) ? d->model : "MY UPS PAL");
 
     fb_text(1, 0, power_text(d, &ups_alarm));
     if (ups_alarm) fb_invert_row(1);

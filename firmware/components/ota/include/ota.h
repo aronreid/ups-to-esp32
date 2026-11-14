@@ -153,7 +153,9 @@ void      ota_tls_give(void);
 bool      ota_confirm(void);
 
 /* Evidence that the web server is not merely listening but answering. Called
- * by the HTTP layer on each completed request. */
+ * by the HTTP layer on each completed request, by the NUT server, by the SNMP
+ * agent on each answer to a known community and by /metrics: whichever of
+ * them a board is watched through has to be able to confirm an update. */
 void      ota_note_request_served(void);
 
 #endif /* UPSA_OTA_H */

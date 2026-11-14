@@ -13,6 +13,7 @@
 #include "ups_hid.h"
 #include "nut_server.h"
 #include "netmgr.h"
+#include "ota.h"
 #include "board.h"
 #include "nvs.h"
 #include "esp_app_desc.h"
@@ -204,6 +205,7 @@ static void identity(snmp_view_t *v, const snmp_cfg_t *c)
 
 static snmp_track_t s_track;
 static bool         s_seen_ups;
+static int64_t      s_stale_since_us;   /* when readings stopped; 0 while they arrive */
 
 static void build_view(snmp_view_t *v, const snmp_cfg_t *c)
 {
@@ -212,12 +214,14 @@ static void build_view(snmp_view_t *v, const snmp_cfg_t *c)
     ups_hid_get(d);
     identity(v, c);
     bool live = nut_server_ups_status(d, status, sizeof(status));
-    if (live) s_seen_ups = true;
+    int64_t now = esp_timer_get_time();
+    if (live) { s_seen_ups = true; s_stale_since_us = 0; }
+    else if (!s_stale_since_us) s_stale_since_us = now ? now : 1;
     ups_hid_var_find("ups.firmware", fw, sizeof(fw));
     snmp_extra_t x = {
         .nut_status  = status,
         .stale       = !live,
-        .comms_grace = !s_seen_ups && esp_timer_get_time() < COMMS_GRACE_US,
+        .comms_grace = snmp_comms_grace(s_seen_ups, now, COMMS_GRACE_US, s_stale_since_us),
         .batt_temp   = var_float("battery.temperature"),
         .out_freq    = var_float("output.frequency"),
         .out_current = var_float("output.current"),
@@ -233,7 +237,7 @@ static void build_view(snmp_view_t *v, const snmp_cfg_t *c)
         .xfer_high        = var_float("input.transfer.high"),
     };
     x.nst_valid = live && ups_hid_nut_bits(&x.nst_bits);
-    snmp_view_fill(&s_track, v, d, &x, esp_timer_get_time());
+    snmp_view_fill(&s_track, v, d, &x, now);
 }
 
 /* ---- traps -------------------------------------------------------------- */
@@ -458,6 +462,10 @@ static void snmp_task(void *arg)
         if (n) {
             bucket--;
             sendto(sock, tx, n, 0, (struct sockaddr *)&from, fl);
+            /* An answer to a manager that knows the community is the board
+             * doing its job, the same as a page or a NUT request: without
+             * this a board watched by SNMP alone never confirmed an update. */
+            if (st.bad_community == bad_before) ota_note_request_served();
         }
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_status.agent = st;

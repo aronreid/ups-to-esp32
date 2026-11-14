@@ -777,7 +777,7 @@ Rows 0-2 are the same on every page, so an alarm is never paged out of view:
 
 | Row | Shows |
 |---|---|
-| 0 | UPS model, or `UPS-ADAPTOR` with none attached |
+| 0 | UPS model, or `MY UPS PAL` with none attached |
 | 1 | What the UPS is doing: `ON LINE`, `ON LINE  CHARGING`, `ON BATTERY`, `ON BATTERY  LOW`, `OVERLOAD`, `REPLACE BATTERY`, `LOW BATTERY`, or `UPS NOT FOUND`. Everything but on line is reversed |
 | 2 | The LED state (design rule 5), reversed when the red LED is lit |
 

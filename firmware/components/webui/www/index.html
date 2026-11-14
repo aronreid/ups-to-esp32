@@ -873,7 +873,7 @@ function histShow(h){
   histOn=true;
   $('hist-seg').hidden=false;
   $('chart-note').textContent=`The board keeps a reading every 10 s for about ${h.days} days, `+
-    `across restarts and updates. On a hub build: the first UPS only.`;
+    `across restarts and updates.`+(curU&&curU.slots?' The first UPS only.':'');
   for(const b of $('hist-seg').querySelectorAll('button')) b.onclick=()=>{
     histSpan=+b.dataset.span;
     for(const o of $('hist-seg').querySelectorAll('button')) o.setAttribute('aria-pressed',o===b);
@@ -926,7 +926,7 @@ let olSig=null, olData=null, olOpen=null, olAll=false, olT=0;
 function olShow(o){
   if(!o) return;
   $('ol-card').hidden=false;
-  $('ol-card').querySelector('.k').textContent='Power outages (first UPS)';
+  $('ol-card').querySelector('.k').textContent=curU&&curU.slots?'Power outages (first UPS)':'Power outages';
   // Fetch the list when something changed, and every half-minute during one.
   const sig=`${o.outages}/${o.records}/${o.active}`;
   if(sig!==olSig || (o.active && Date.now()-olT>30000)){ olSig=sig; olLoad(); }
@@ -1088,6 +1088,7 @@ let loginWait=null;
 /* Two different failures used to read "the board did not answer": no reply at
    all (this device cannot reach the board) and a reply the page cannot read. */
 const NOREACH=()=>`Can't reach the board at ${location.host}. Is this phone or computer on the same network as it (not a VPN or guest Wi-Fi)?`;
+const WRONGHOST=()=>`This board does not answer to the name ${location.hostname}. Open it by its IP address, or by its own name ending in .local.`;
 async function readReply(res){
   try{ return await res.json(); }
   catch(e){ return {ok:false,error:`The board answered (HTTP ${res.status}) but not in a form this page understands. Reload the page.`}; }
@@ -1232,9 +1233,24 @@ async function api(url,body){
 }
 
 async function cmd(name,arg){
+  // A number that is not one (an emptied box parses to NaN, which JSON sends
+  // as null) never leaves the page: the board would refuse it, and older
+  // firmware ran the command with 0.
+  if(arg!==undefined && !Number.isInteger(arg)){ toast('Enter a whole number first'); return; }
   const r=await api('/api/cmd',arg===undefined?{cmd:name}:{cmd:name,arg});
   toast(r.ok ? 'Done' : (r.error || 'The UPS refused it'));
   poll();
+}
+
+// A number box's value as a whole number, or NaN when it is empty, not a whole
+// number, or outside the box's own min and max: cmd() refuses NaN.
+function numBox(id){
+  const e=$(id), t=e.value.trim();
+  if(!/^-?\d+$/.test(t)) return NaN;
+  const v=parseInt(t,10);
+  if(e.min!=='' && v<Number(e.min)) return NaN;
+  if(e.max!=='' && v>Number(e.max)) return NaN;
+  return v;
 }
 
 // Mirrors ota_state_t in ota.h.
@@ -1542,7 +1558,7 @@ function controls(u){
        <div class="row"><div><label for="lb">Warn below</label>
        <input type="number" id="lb" min="0" max="100" step="1"></div>
        <button class="btn" id="lb-set">Set</button></div>`);
-    $('lb-set').onclick=()=>cmd('battery.charge.low',parseInt($('lb').value,10));
+    $('lb-set').onclick=()=>cmd('battery.charge.low',numBox('lb'));
   }
   if(u.caps & CAP_BATTDATE){
     // The UPS stores the date its battery was fitted (HID ManufacturerDate:
@@ -1579,7 +1595,7 @@ function controls(u){
          <button class="btn danger" id="kill" disabled>Cut the outlets</button>
        </div>`;
     $('kc').oninput=e=>{$('kill').disabled=e.target.value.trim().toUpperCase()!=='OFF';};
-    $('kill').onclick=()=>cmd('load.off',parseInt($('kd').value,10));
+    $('kill').onclick=()=>cmd('load.off',numBox('kd'));
   }
 }
 
@@ -1600,6 +1616,16 @@ async function poll(){
     const asked=UPSI;
     const res=await get('/api/status');
     if(res.status===401){ locked(true); return; }
+    // The board answered and refused. That is not "can't reach the board":
+    // a board with no login yet only answers to its address and its own names,
+    // so opened by a name the router made up it refused every read, and this
+    // page sent a new owner looking for a network fault.
+    if(!res.ok){
+      const j=await readReply(res);
+      $('sub').textContent = j.error==='wrong host' ? WRONGHOST()
+        : `The board refused this page: ${j.error||('HTTP '+res.status)}.`;
+      return;
+    }
     const s=await res.json();
     // An answer for the UPS shown before a switch: drop it, the next poll is
     // already asking about the new one.

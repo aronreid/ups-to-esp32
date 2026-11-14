@@ -118,19 +118,27 @@ bool mq_parse_info(const char *s, size_t n, char *mfr, size_t mfr_cap,
     return mfr[0] || model[0];
 }
 
-float mq_charge_estimate(float bv, float nominal)
+float mq_charge_estimate(float bv, float nominal, float *pack)
 {
     if (bv <= 0.0f) return MQ_ABSENT;
     if (nominal <= 0.0f) nominal = 12.0f;
     /* Per cell or per pack: the multiplier that lands within the nominal's
-     * range, the same set NUT tries. */
+     * range, the same set NUT tries. Chosen ONCE and kept in *pack, as NUT
+     * does at start-up. Chosen again on every reading, a sagging battery
+     * brought the next larger multiplier into range: 1.90 V a cell read 38 %
+     * and 1.87 V a cell read 100 %, so the charge jumped to full partway
+     * through a discharge. A kept multiplier is dropped only when it puts the
+     * reading nowhere near nominal (the first reading was not a real one). */
     static const float packs[] = { 120, 100, 80, 60, 48, 36, 30, 24, 18, 12, 8, 6, 4, 3, 2, 1, 0.5f };
-    float v = MQ_ABSENT;
-    for (size_t i = 0; i < sizeof(packs) / sizeof(packs[0]); i++) {
+    float keep = pack ? *pack : 0.0f;
+    if (keep > 0.0f && (bv * keep < 0.5f * nominal || bv * keep > 1.5f * nominal)) keep = 0.0f;
+    for (size_t i = 0; keep <= 0.0f && i < sizeof(packs) / sizeof(packs[0]); i++) {
         float t = bv * packs[i];
-        if (t >= 0.8f * nominal && t <= 1.25f * nominal) { v = t; break; }
+        if (t >= 0.8f * nominal && t <= 1.25f * nominal) keep = packs[i];
     }
-    if (v == MQ_ABSENT) return MQ_ABSENT;
+    if (pack) *pack = keep;
+    if (keep <= 0.0f) return MQ_ABSENT;
+    float v = bv * keep;
     float low = 104.0f * nominal / 120.0f, high = 130.0f * nominal / 120.0f;
     float c = 100.0f * (v - low) / (high - low);
     if (c < 0.0f) c = 0.0f;

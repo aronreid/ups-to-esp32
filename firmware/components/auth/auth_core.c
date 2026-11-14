@@ -204,3 +204,10 @@ bool authc_origin_ok(const char *origin, const char *host)
     if (!p) return false;                        /* includes Origin: null */
     return strcmp(p, host) == 0;
 }
+
+uint32_t authc_src6(const uint8_t addr[16])
+{
+    uint32_t h = 2166136261u;               /* FNV-1a */
+    for (int i = 0; i < 16; i++) { h ^= addr[i]; h *= 16777619u; }
+    return h ? h : 1;
+}

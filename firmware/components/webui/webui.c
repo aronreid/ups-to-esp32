@@ -395,9 +395,64 @@ static esp_err_t get_status(httpd_req_t *req)
     return httpd_resp_send(req, buf, n);
 }
 
-static void metrics_chunk(void *ctx, const char *text)
+/* ---- Streamed replies -------------------------------------------------
+ *
+ * /metrics, the outage log, the history and the Wi-Fi scan are built a
+ * fragment at a time. Each fragment used to be its own HTTP chunk: three
+ * send() calls apiece (a TLS record each on 443), about five thousand for a
+ * full outage list. And nothing looked at whether a send had worked, so with
+ * a client that had stopped reading, every later fragment waited out its own
+ * send timeout while this task, and the lock both servers share, were held.
+ *
+ * Fragments now collect here and go out a buffer at a time, and after the
+ * first send that fails nothing more is sent: out_end() reports it and the
+ * server closes the connection. One reply at a time: handlers run under
+ * s_req_lock. */
+static EXT_RAM_BSS_ATTR struct {
+    httpd_req_t *req;
+    size_t       n;
+    bool         failed;
+    char         buf[1024];
+} s_out;
+
+static void out_begin(httpd_req_t *req)
 {
-    httpd_resp_sendstr_chunk((httpd_req_t *)ctx, text);
+    s_out.req = req;
+    s_out.n = 0;
+    s_out.failed = false;
+}
+
+static void out_flush(void)
+{
+    if (s_out.n && !s_out.failed &&
+        httpd_resp_send_chunk(s_out.req, s_out.buf, (ssize_t)s_out.n) != ESP_OK) {
+        s_out.failed = true;
+    }
+    s_out.n = 0;
+}
+
+/* The emit callback for metrics_render(), history_json() and the outage log. */
+static void out_emit(void *ctx, const char *text)
+{
+    (void)ctx;
+    size_t len = strlen(text);
+    while (len && !s_out.failed) {
+        size_t room = sizeof(s_out.buf) - s_out.n;
+        size_t take = len < room ? len : room;
+        memcpy(s_out.buf + s_out.n, text, take);
+        s_out.n += take;
+        text += take;
+        len -= take;
+        if (s_out.n == sizeof(s_out.buf)) out_flush();
+    }
+}
+
+/* Send what is left and end the reply. ESP_FAIL if any send failed. */
+static esp_err_t out_end(void)
+{
+    out_flush();
+    if (s_out.failed) return ESP_FAIL;
+    return httpd_resp_send_chunk(s_out.req, NULL, 0);
 }
 
 /* Prometheus scrape target. Streamed line by line through metrics_render(),
@@ -435,8 +490,13 @@ static esp_err_t get_metrics(httpd_req_t *req)
         .crashes = crash_count(),
     };
     httpd_resp_set_type(req, "text/plain; version=0.0.4; charset=utf-8");
-    metrics_render(&m, metrics_chunk, req);
-    return httpd_resp_sendstr_chunk(req, NULL);
+    out_begin(req);
+    metrics_render(&m, out_emit, NULL);
+    esp_err_t sent = out_end();
+    /* A scrape counts toward confirming an update, as /api/status does: a
+     * board watched by Prometheus alone never confirmed one. */
+    if (sent == ESP_OK) ota_note_request_served();
+    return sent;
 }
 
 static esp_err_t deny(httpd_req_t *req, const char *status, const char *json)
@@ -911,7 +971,8 @@ static esp_err_t get_scan(httpd_req_t *req)
                                HTTPD_RESP_USE_STRLEN);
     }
 
-    httpd_resp_sendstr_chunk(req, "{\"ok\":true,\"nets\":[");
+    out_begin(req);
+    out_emit(NULL, "{\"ok\":true,\"nets\":[");
     for (int i = 0; i < n; i++) {
         char tail[48];
         /* The SSID goes through cJSON's escaper: an apostrophe or a backslash
@@ -921,16 +982,16 @@ static esp_err_t get_scan(httpd_req_t *req)
          * escape to 192, and a truncated entry broke the whole array. */
         cJSON *str = cJSON_CreateString(aps[i].ssid);
         char *esc = str ? cJSON_PrintUnformatted(str) : NULL;
-        httpd_resp_sendstr_chunk(req, i ? ",{\"ssid\":" : "{\"ssid\":");
-        httpd_resp_sendstr_chunk(req, esc ? esc : "\"?\"");
+        out_emit(NULL, i ? ",{\"ssid\":" : "{\"ssid\":");
+        out_emit(NULL, esc ? esc : "\"?\"");
         snprintf(tail, sizeof(tail), ",\"rssi\":%d,\"secure\":%s}", aps[i].rssi,
                  aps[i].secure ? "true" : "false");
         cJSON_free(esc);
         cJSON_Delete(str);
-        httpd_resp_sendstr_chunk(req, tail);
+        out_emit(NULL, tail);
     }
-    httpd_resp_sendstr_chunk(req, "]}");
-    return httpd_resp_sendstr_chunk(req, NULL);
+    out_emit(NULL, "]}");
+    return out_end();
 }
 
 /* Anything we do not serve, while provisioning, is a captive-portal probe.
@@ -970,6 +1031,17 @@ static const struct { const char *name; ups_cmd_t cmd; bool takes_arg; } CMDS[] 
     { "battery.date",             UPS_CMD_BATTERY_DATE,   true  },
 };
 
+/* The number a command was sent with: true and *out when it is a whole number
+ * an int32_t holds, false for none, NaN, a fraction or anything out of range.
+ * Compiled on the host by tools/test/test_cmd_arg.py. */
+static bool cmd_arg(bool is_number, double v, int32_t *out)
+{
+    if (!is_number || v != v || v < -2147483648.0 || v > 2147483647.0) return false;
+    if (v != (double)(int32_t)v) return false;
+    *out = (int32_t)v;
+    return true;
+}
+
 static esp_err_t post_cmd(httpd_req_t *req)
 {
     if (!may_write(req)) return ESP_OK;
@@ -984,12 +1056,20 @@ static esp_err_t post_cmd(httpd_req_t *req)
     }
     const cJSON *jc = cJSON_GetObjectItemCaseSensitive(root, "cmd");
     const cJSON *ja = cJSON_GetObjectItemCaseSensitive(root, "arg");
-    int32_t arg = cJSON_IsNumber(ja) ? (int32_t)ja->valuedouble : 0;
+    /* A command that takes a number gets one or is refused. A missing one used
+     * to run as 0, and the page sends exactly that for an emptied box (NaN
+     * goes out as null): a 0 % low-battery limit, or the outlets cut with no
+     * delay. The range test also keeps the cast below defined. */
+    int32_t arg = 0;
+    bool arg_ok = cmd_arg(cJSON_IsNumber(ja), cJSON_IsNumber(ja) ? ja->valuedouble : 0.0, &arg);
 
     esp_err_t err = ESP_ERR_INVALID_ARG;
+    bool need_number = false;
     const char *name = cJSON_IsString(jc) ? jc->valuestring : "";
     for (size_t i = 0; i < sizeof(CMDS) / sizeof(CMDS[0]); i++) {
         if (strcmp(name, CMDS[i].name) != 0) continue;
+        if (CMDS[i].takes_arg && !arg_ok) { need_number = true; break; }
+        if (!CMDS[i].takes_arg) arg = 0;
         ESP_LOGI(TAG, "command %s arg %ld", name, (long)arg);
         err = ups_hid_command(CMDS[i].cmd, arg);
         break;
@@ -1003,6 +1083,7 @@ static esp_err_t post_cmd(httpd_req_t *req)
     const char *why = "the UPS refused it";
     if (err == ESP_ERR_NOT_SUPPORTED)      why = "this UPS does not support that";
     else if (err == ESP_ERR_INVALID_STATE) why = "no UPS is attached";
+    else if (need_number)                  why = "a whole number is required";
     else if (err == ESP_ERR_INVALID_ARG)   why = "unknown command";
     else if (err == ESP_ERR_TIMEOUT)       why = "the UPS did not answer";
     else if (err == ESP_ERR_NOT_ALLOWED)   why = "a deep test needs a fully charged battery (100 %)";
@@ -1525,19 +1606,15 @@ static esp_err_t post_snmp_test(httpd_req_t *req)
 }
 
 #if CONFIG_UPSA_OUTAGE_LOG
-static void chunk_emit(void *ctx, const char *text)
-{
-    httpd_resp_sendstr_chunk((httpd_req_t *)ctx, text);
-}
-
 /* The outage log, newest first. Streamed: up to a hundred outages. */
 static esp_err_t get_outages(httpd_req_t *req)
 {
     if (!may_read(req)) return ESP_OK;
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    outagelog_json_list(chunk_emit, req, 100);
-    return httpd_resp_sendstr_chunk(req, NULL);
+    out_begin(req);
+    outagelog_json_list(out_emit, NULL, 100);
+    return out_end();
 }
 
 /* One outage's readings: /api/outages/samples?id=N. */
@@ -1552,8 +1629,14 @@ static esp_err_t get_outage_samples(httpd_req_t *req)
     }
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    if (!outagelog_json_samples(id, chunk_emit, req)) return send_err(req, "no such outage");
-    return httpd_resp_sendstr_chunk(req, NULL);
+    out_begin(req);
+    if (!outagelog_json_samples(id, out_emit, NULL)) {
+        /* Nothing has gone out unless a whole buffer filled first, which a
+         * refusal never does: it is decided before the first fragment. */
+        if (s_out.failed) return ESP_FAIL;
+        return send_err(req, "no such outage");
+    }
+    return out_end();
 }
 
 #if CONFIG_UPSA_HISTORY
@@ -1569,8 +1652,9 @@ static esp_err_t get_history(httpd_req_t *req)
     }
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    history_json(span, points, chunk_emit, req);
-    return httpd_resp_sendstr_chunk(req, NULL);
+    out_begin(req);
+    history_json(span, points, out_emit, NULL);
+    return out_end();
 }
 #endif
 
@@ -1705,6 +1789,14 @@ static esp_err_t route(httpd_req_t *req)
      * protects, so it must not wait for the lock while a slow client holds
      * it: it reads its body (up to 4 s) before anything else. */
     if (h == post_auth_login) return h(req);
+    /* Nor do the page itself, the CA download and the catch-all: they send
+     * from flash or their own stack. The page is 39 KB to anyone who asks,
+     * login or not, and a client that asked and then did not read held the
+     * lock, and with it the other server, for the length of the send. */
+    if (h == get_root || h == get_catchall) return h(req);
+#if CONFIG_UPSA_TLS
+    if (h == get_tls_ca) return h(req);
+#endif
     xSemaphoreTake(s_req_lock, portMAX_DELAY);
     esp_err_t r = h(req);
     xSemaphoreGive(s_req_lock);

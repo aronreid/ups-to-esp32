@@ -464,6 +464,8 @@ static void do_check(bool asked)
                   : "could not reach GitHub");
         return;
     }
+    /* GitHub answered over HTTPS: Wi-Fi, DNS, the clock and TLS all work. */
+    ota_note_proven();
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
     strlcpy(s_st.latest, tag, sizeof(s_st.latest));
@@ -496,6 +498,18 @@ static void do_install_gated(void)
     xSemaphoreGive(s_lock);
 
     if (!url[0]) { set_state(OTA_FAILED, "check for an update first"); return; }
+
+    /* Already installed and waiting for its restart. A second Install (two
+     * presses: the queue holds both) downloaded again into the same slot,
+     * the one the boot pointer now names. If that download failed, the
+     * update the page had reported as installed was gone. */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool installed = s_st.state == OTA_INSTALLED;
+    xSemaphoreGive(s_lock);
+    if (installed) {
+        ESP_LOGW(TAG, "install asked for again: already installed, restart to run it");
+        return;
+    }
 
     /* esp_https_ota_begin refuses while the running image is on trial, and
      * says nothing useful about why. */
@@ -758,6 +772,12 @@ esp_err_t ota_start(void)
 void ota_get_notes(char *tag, size_t tag_cap, char *url, size_t url_cap,
                    char *notes, size_t notes_cap)
 {
+    if (!s_lock) {
+        if (tag_cap) tag[0] = '\0';
+        if (url_cap) url[0] = '\0';
+        if (notes_cap) notes[0] = '\0';
+        return;
+    }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     strlcpy(tag, s_notes_tag, tag_cap);
     strlcpy(url, s_notes_url, url_cap);
@@ -765,8 +785,14 @@ void ota_get_notes(char *tag, size_t tag_cap, char *url, size_t url_cap,
     xSemaphoreGive(s_lock);
 }
 
+/* The getters below are called by the page and the display from the moment
+ * the web server is up, which is before ota_start(), and for good if
+ * ota_start() failed (main.c carries on). Taking a mutex that was never made
+ * asserts: every page load then crashed the board. Before start they answer
+ * with nothing. */
 void ota_get(ota_status_t *out)
 {
+    if (!s_lock) { memset(out, 0, sizeof(*out)); return; }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *out = s_st;
     xSemaphoreGive(s_lock);

@@ -497,8 +497,10 @@ void fleet_send_descriptor(void)
     xSemaphoreGive(s_kick);
 }
 
+/* As ota_get(): callable before fleet_start(), and after one that failed. */
 void fleet_descriptor_result(char *out, size_t n)
 {
+    if (!s_lock) { if (n) out[0] = '\0'; return; }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     strlcpy(out, s_desc_result, n);
     xSemaphoreGive(s_lock);
@@ -636,6 +638,7 @@ esp_err_t fleet_start(void)
 
 void fleet_get(fleet_status_t *out)
 {
+    if (!s_lock) { memset(out, 0, sizeof(*out)); return; }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *out = s_st;
     xSemaphoreGive(s_lock);
@@ -666,6 +669,7 @@ void fleet_checkin_soon(void)
 
 esp_err_t fleet_set(bool enabled, bool stats)
 {
+    if (!s_lock) return ESP_ERR_INVALID_STATE;
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;

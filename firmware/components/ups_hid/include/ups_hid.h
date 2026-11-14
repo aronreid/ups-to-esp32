@@ -112,8 +112,10 @@ enum {
                              * interrupt report, -1 if none */
     UPS_LL_VBUS,            /* after the VBUS cycle. a: 1 if the UPS left */
     UPS_LL_CLOSE_FAIL,      /* could not close it. a: 1 interrupt transfer
-                             * would not cancel, 2 control transfer parked;
-                             * b: seconds it has been parked */
+                             * would not cancel, 2 control transfer parked,
+                             * 3 a one-shot interrupt transfer parked, 4 the
+                             * USB stack refused the close; b: seconds it
+                             * has been parked */
     UPS_LL_PORT_HELD,       /* port cycle not done; a and b as CLOSE_FAIL */
     UPS_LL_PORT_CYCLE,      /* port powered off */
     UPS_LL_ENUM_FAIL,       /* enumeration failed */

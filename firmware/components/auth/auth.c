@@ -48,9 +48,10 @@ static void hash_pass(const uint8_t salt[AUTH_SALT_LEN], const char *pass,
 }
 
 /* Who is on the other end of a socket, as the lockout's key: the IPv4
- * address, or an IPv6 one's /64 prefix folded to 32 bits; 0 if the socket
- * cannot say. The prefix, not the address: a host can take any number of
- * addresses in its own /64, and each would start a fresh count. */
+ * address, or a hash of the whole IPv6 one (authc_src6); 0 if the socket
+ * cannot say. A host that takes many IPv6 addresses gets a fresh count with
+ * each, as one that aliases IPv4 addresses does: the board-wide limits are
+ * the backstop for both. */
 uint32_t auth_src_of_fd(int fd)
 {
     struct sockaddr_storage ss;
@@ -60,9 +61,7 @@ uint32_t auth_src_of_fd(int fd)
     if (v4) return v4;
 #if LWIP_IPV6
     if (ss.ss_family == AF_INET6) {
-        const uint32_t *w = (const uint32_t *)&((struct sockaddr_in6 *)&ss)->sin6_addr;
-        uint32_t k = w[0] ^ w[1];
-        return k ? k : 1;
+        return authc_src6((const uint8_t *)&((struct sockaddr_in6 *)&ss)->sin6_addr);
     }
 #endif
     return 0;

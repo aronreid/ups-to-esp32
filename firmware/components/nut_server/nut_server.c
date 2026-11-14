@@ -998,8 +998,7 @@ static void nut_listen_task(void *arg)
         struct timeval snd = { .tv_sec = NUT_SEND_S };
         setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &snd, sizeof(snd));
 
-        /* The per-peer key: the IPv4 address, or an IPv6 client's /64 (one
-         * host can take any number of addresses in its own prefix). */
+        /* The per-peer key: the IPv4 address, or a hash of the whole IPv6 one. */
         uint32_t peer_ip = auth_src_of_fd(sock);
         int same = 0;
         for (size_t i = 0; i < sizeof(s_peer_addr) / sizeof(s_peer_addr[0]); i++)
