@@ -143,6 +143,7 @@ update as before.
 
 | | |
 |---|---|
+| [`docs/QUICK-INSTALL.md`](docs/QUICK-INSTALL.md) | the five-step quick install guide |
 | [`docs/getting-started.md`](docs/getting-started.md) | flashing, setup, the login, a fixed address, recovery |
 | [`docs/tested-ups.md`](docs/tested-ups.md) | supported UPSes: verified on hardware, verified against their USB descriptors, and what cannot work |
 | [`docs/updates.md`](docs/updates.md) | how a board updates, signed images, update channels |

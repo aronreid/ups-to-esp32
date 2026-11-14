@@ -71,10 +71,12 @@ hardware/fab/ups-adaptor-cpl.csv
 tools/freerouting.jar
 hardware/tools/freerouting.jar
 
-# OLED cover: tracked for Rev B, whose display works (confirmed on built boards,
-# 2026-10-10). Not tracked for Rev A, whose display is disabled in firmware
-# (wired to the wrong pins): tools/gen-case.py still builds it there.
+# OLED cover: tracked for Rev B, whose display works (2026-11-02). Rev A's
+# board's cover is untested, so theirs are built but not tracked. Window
+# coupons (gen-case.py --coupon / --coupons) are test prints, never tracked.
 hardware/enclosure/reva/*-cover-oled*
+hardware/enclosure/*/*-coupon*
+hardware/enclosure/*/*/*-coupon*
 
 
 
