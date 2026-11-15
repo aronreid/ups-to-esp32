@@ -13,6 +13,7 @@
  */
 
 #include "microlink_internal.h"
+#include "ml_peer_evict.h"   /* local patch (GitHub #18) */
 #include "ml_config_httpd.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -951,7 +952,67 @@ static void wg_register_peer(microlink_t *ml, ml_peer_t *p) {
         }
     }
 }
+/* local patch (GitHub #18): peers refused for lack of room wait here, so one
+ * that contacts the board can be promoted (ml_peer_evict.h). wg_mgr only. */
+static int wait_find_key(microlink_t *ml, const uint8_t *key) {
+    for (int i = 0; i < ML_WAIT_MAX; i++)
+        if (ml->wait[i] && memcmp(ml->wait[i]->public_key, key, 32) == 0) return i;
+    return -1;
+}
+
+static void wait_drop(microlink_t *ml, int i) {
+    free(ml->wait[i]);
+    ml->wait[i] = NULL;
+    ml->wait_try_ms[i] = 0;
+}
+
+static void wait_put(microlink_t *ml, const ml_peer_update_t *u) {
+    int i = wait_find_key(ml, u->public_key);
+    if (i < 0) {
+        for (int j = 0; j < ML_WAIT_MAX; j++) if (!ml->wait[j]) { i = j; break; }
+        if (i < 0) return;      /* list full: the peer stays out, as upstream */
+        ml->wait[i] = ml_psram_calloc(1, sizeof(ml_peer_update_t));
+        if (!ml->wait[i]) return;
+        ml->wait_try_ms[i] = 0;
+    }
+    memcpy(ml->wait[i], u, sizeof(*u));
+    ml->wait[i]->action = ML_PEER_ADD;
+}
+
+static void wait_remove(microlink_t *ml, const ml_peer_update_t *u) {
+    for (int i = 0; i < ML_WAIT_MAX; i++) {
+        if (!ml->wait[i]) continue;
+        bool hit = u->has_node_id
+            ? (ml->wait[i]->has_node_id && ml->wait[i]->node_id == u->node_id)
+            : memcmp(ml->wait[i]->public_key, u->public_key, 32) == 0;
+        if (hit) wait_drop(ml, i);
+    }
+}
+
+static void wait_clear(microlink_t *ml) {
+    for (int i = 0; i < ML_WAIT_MAX; i++) if (ml->wait[i]) wait_drop(ml, i);
+}
+
+static int add_peer_as(microlink_t *ml, const ml_peer_update_t *update, int incoming);
+
 static int add_peer(microlink_t *ml, const ml_peer_update_t *update) {
+    /* A netmap entry: online (or not said) may take an offline peer's slot. */
+    bool on = update->has_online ? update->online : true;
+    int idx = add_peer_as(ml, update, on ? ML_EVICT_IN_ONLINE : ML_EVICT_IN_OFFLINE);
+    if (idx < 0) {
+        /* Refused for room (or the allowlist): wait, unless not allowed at all. */
+        if (ml_config_peer_is_allowed(ml->config_httpd, update->vpn_ip) &&
+            find_peer_by_key(ml, update->public_key) < 0) {
+            wait_put(ml, update);
+        }
+    } else {
+        int w = wait_find_key(ml, update->public_key);
+        if (w >= 0) wait_drop(ml, w);
+    }
+    return idx;
+}
+
+static int add_peer_as(microlink_t *ml, const ml_peer_update_t *update, int incoming) {
     /* Peer allowlist filter: don't waste WG slots on non-allowed peers.
      * Still process updates for existing peers (they may become allowed later). */
     if (!ml_config_peer_is_allowed(ml->config_httpd, update->vpn_ip)) {
@@ -999,6 +1060,48 @@ static int add_peer(microlink_t *ml, const ml_peer_update_t *update) {
                 }
                 ml->peers[evict_idx].active = false;
                 idx = evict_idx;
+            }
+        }
+
+        /* local patch (GitHub #18): a full table also makes room: a netmap
+         * peer that is online takes an offline peer's slot, and a waiting
+         * peer that contacted the board takes an offline or idle one. Never
+         * a peer with a WireGuard session. Rule in ml_peer_evict.h. */
+        if (idx < 0) {
+            ml_evict_view_t *view = ml->evict_view;
+            uint64_t now = ml_get_time_ms();
+            for (int i = 0; i < ML_MAX_PEERS; i++) {
+                const ml_peer_t *q = &ml->peers[i];
+                uint64_t act = q->last_send_ms;
+                if (q->last_pong_recv_ms > act) act = q->last_pong_recv_ms;
+                if (q->peer_added_ms > act) act = q->peer_added_ms;
+                bool up = false;
+                if (q->active && q->wg_peer_index >= 0 && ml->wg_netif) {
+                    up = wg_tcpip_peer_is_up((struct netif *)ml->wg_netif,
+                                             (u8_t)q->wg_peer_index, NULL, NULL) == ERR_OK;
+                }
+                view[i] = (ml_evict_view_t){
+                    .active = q->active,
+                    .protect = q->is_exit_node ||
+                               (ml->config.priority_peer_ip != 0 &&
+                                q->vpn_ip == ml->config.priority_peer_ip),
+                    .session_up = up,
+                    .online = q->online,
+                    .last_activity_ms = act,
+                };
+            }
+            int ev = ml_peer_pick_evict(view, ML_MAX_PEERS, now, incoming);
+            if (ev >= 0) {
+                ESP_LOGW(TAG, "Peer table full: %s (%s, idle %llus) makes room for %s",
+                         ml->peers[ev].hostname, ml->peers[ev].online ? "online" : "offline",
+                         (unsigned long long)((now - view[ev].last_activity_ms) / 1000),
+                         update->hostname);
+                if (ml->peers[ev].wg_peer_index >= 0 && ml->wg_netif) {
+                    wg_tcpip_remove_peer((struct netif *)ml->wg_netif,
+                                         ml->peers[ev].wg_peer_index);
+                }
+                ml->peers[ev].active = false;
+                idx = ev;
             }
         }
 
@@ -1114,6 +1217,8 @@ static int add_peer(microlink_t *ml, const ml_peer_update_t *update) {
 }
 
 static void remove_peer(microlink_t *ml, const ml_peer_update_t *update) {
+    /* local patch (#18): a removed (or ACL-revoked) peer stops waiting too. */
+    wait_remove(ml, update);
     /* PeersRemoved identifies the peer by NodeID (#42); the authoritative
      * sweep and the legacy nodekey form identify it by public key. */
     int idx = update->has_node_id ? find_peer_by_node_id(ml, update->node_id)
@@ -1157,6 +1262,9 @@ static void process_peer_updates(microlink_t *ml) {
             break;
         case ML_PEER_REMOVE:
             remove_peer(ml, update);
+            break;
+        case ML_PEER_WAIT_CLEAR:
+            wait_clear(ml);
             break;
         case ML_PEER_UPDATE_ENDPOINT:
             /* Delta from PeersChangedPatch. Look up by NodeID first (the
@@ -1702,6 +1810,23 @@ static void process_disco_packet(microlink_t *ml, const ml_rx_packet_t *pkt) {
      * the handlers below could do nothing with it anyway. */
     int sender_idx = find_peer_by_disco_key(ml, sender_disco_key);
     if (sender_idx < 0) {
+        /* local patch (GitHub #18): a netmap peer that was refused a slot
+         * and is now contacting the board gets one, from an offline or idle
+         * peer. At most one try per peer every 5 s; this packet is still
+         * dropped, the peer's next ping finds it in the table. */
+        for (int w = 0; w < ML_WAIT_MAX; w++) {
+            ml_peer_update_t *u = ml->wait[w];
+            if (!u || memcmp(u->disco_key, sender_disco_key, 32) != 0) continue;
+            uint64_t t = ml_get_time_ms();
+            if (ml->wait_try_ms[w] && t - ml->wait_try_ms[w] < 5000) break;
+            ml->wait_try_ms[w] = t;
+            ESP_LOGI(TAG, "Waiting peer %s contacted the board, asking for a slot", u->hostname);
+            if (add_peer_as(ml, u, ML_EVICT_IN_WANTED) >= 0) {
+                wait_drop(ml, w);
+                ml_peer_nvs_flush();
+            }
+            break;
+        }
         static uint64_t last_unknown_log_ms = 0;
         static uint32_t unknown_suppressed = 0;
         uint64_t now_ms = ml_get_time_ms();

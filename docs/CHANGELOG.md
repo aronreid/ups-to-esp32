@@ -5,6 +5,11 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- Tailscale (Rev B): the board now keeps up to 64 other devices at a time, up from 16, and a tailnet larger than that no longer locks devices out. Up to 256 more are remembered, and one gets a place as soon as it contacts the board, taking it from a device that is offline or has been idle for 10 minutes. Devices in use are never moved out. Before, the first 16 devices the tailnet listed kept their places for good and the rest could never connect.
+- IPv6: a device on another subnet that the board does not answer over IPv6 is now told so. The page replies with a short "Refused" message saying how to open the board instead, and NUT replies `ERR ACCESS-DENIED`. Both used to close the connection with no reply, which looked like the board had crashed.
+- Tripp Lite UPSes now report battery voltage, input and output voltage, and input and output frequency (`battery.voltage`, `input.voltage`, `output.voltage`, `input.frequency`, `output.frequency`), with the same per-model corrections NUT applies. These were missing before.
+- Tripp Lite UPSes that report real power without its scale (such as product ID 2012) now show `ups.realpower` in watts. It read close to 0 before.
+- Enclosure (Rev B): `oled-module-match-letter.pdf` and `oled-module-match-a4.pdf` in `hardware/enclosure/revb/diagrams/` are a one-page, full-size sheet with all three OLED hole patterns drawn on the same header. Print it at 100%, hold the module over it, and the pattern whose circles sit in the module's holes names the cover to print.
 - Rev B: the History note and the outage card no longer mention a "hub build" or "first UPS".
 - Boards with a display: with no UPS attached the top line reads MY UPS PAL.
 - Updates: pressing Install twice no longer downloads the update a second time over the copy that is waiting for its restart.

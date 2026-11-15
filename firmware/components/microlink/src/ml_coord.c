@@ -1723,6 +1723,53 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
 /* Defined below with the long-poll reader; both map paths share one framed stream. */
 static void lp_acc_append(microlink_t *ml, const uint8_t *data, size_t len);
 
+/* #32 sweep: any table entry whose nodekey is absent from an authoritative
+ * list gets queued for removal. This is what makes ACL revocation (and any
+ * other silent omission, e.g. NVS-cached peers from a previous control plane)
+ * actually reach the device.
+ *
+ * local patch (GitHub #18): queued BEFORE the adds. Upstream queued it after,
+ * so with the table full of cached peers at boot a new device's add was
+ * refused ("table full") before a departed peer's removal freed its slot, and
+ * the new device stayed out until the next full netmap. A peer that is in the
+ * list is never removed here, so the order cannot drop a listed peer. */
+static void sweep_unlisted_peers(microlink_t *ml, cJSON *peers)
+{
+    int swept = 0;
+    for (int i = 0; i < ML_MAX_PEERS; i++) {
+        if (!ml->peers[i].active) continue;
+
+        bool present = false;
+        cJSON *pj;
+        cJSON_ArrayForEach(pj, peers) {
+            cJSON *k = cJSON_GetObjectItem(pj, "Key");
+            if (!k || !k->valuestring) continue;
+            uint8_t key[32];
+            if (!parse_key32(k->valuestring, "nodekey:", key)) continue;
+            if (memcmp(key, ml->peers[i].public_key, 32) == 0) {
+                present = true;
+                break;
+            }
+        }
+        if (present) continue;
+
+        ml_peer_update_t *rm = ml_psram_calloc(1, sizeof(ml_peer_update_t));
+        if (!rm) continue;
+        rm->action = ML_PEER_REMOVE;
+        memcpy(rm->public_key, ml->peers[i].public_key, 32);
+        ESP_LOGI(TAG, "Peer sweep: %s not in authoritative netmap — removing",
+                 ml->peers[i].hostname);
+        if (xQueueSend(ml->peer_update_queue, &rm, pdMS_TO_TICKS(100)) != pdTRUE) {
+            free(rm);
+        } else {
+            swept++;
+        }
+    }
+    if (swept > 0) {
+        ESP_LOGI(TAG, "Peer sweep: %d stale peer(s) removed", swept);
+    }
+}
+
 static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
     /* Try all field names used by Tailscale (copied from v1 lines 3176-3184):
      *   "Peers"        - Full peer list (initial Stream=false response)
@@ -1753,6 +1800,18 @@ static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
 
     int count = cJSON_GetArraySize(peers);
     ESP_LOGI(TAG, "MapResponse: %d peers", count);
+
+    if (authoritative) {
+        /* local patch (#18): first forget the peers waiting for a slot (a
+         * revoked one must not get back in by pinging), then free the slots
+         * of peers that left, then the adds, which refill the waiting list. */
+        ml_peer_update_t *clr = ml_psram_calloc(1, sizeof(ml_peer_update_t));
+        if (clr) {
+            clr->action = ML_PEER_WAIT_CLEAR;
+            if (xQueueSend(ml->peer_update_queue, &clr, pdMS_TO_TICKS(100)) != pdTRUE) free(clr);
+        }
+        sweep_unlisted_peers(ml, peers);
+    }
 
     cJSON *peer;
     cJSON_ArrayForEach(peer, peers) {
@@ -1897,48 +1956,6 @@ static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
         if (xQueueSend(ml->peer_update_queue, &update, pdMS_TO_TICKS(100)) != pdTRUE) {
             ESP_LOGW(TAG, "Peer update queue full, dropping %s", update->hostname);
             free(update);
-        }
-    }
-
-    /* #32 sweep: any table entry whose nodekey is absent from an
-     * authoritative list gets queued for removal. This is what makes ACL
-     * revocation (and any other silent omission — e.g. NVS-cached peers
-     * from a previous control plane) actually reach the device. Queued
-     * AFTER the adds above, so listed peers are updated first and only
-     * true leftovers are removed. */
-    if (authoritative) {
-        int swept = 0;
-        for (int i = 0; i < ML_MAX_PEERS; i++) {
-            if (!ml->peers[i].active) continue;
-
-            bool present = false;
-            cJSON *pj;
-            cJSON_ArrayForEach(pj, peers) {
-                cJSON *k = cJSON_GetObjectItem(pj, "Key");
-                if (!k || !k->valuestring) continue;
-                uint8_t key[32];
-                if (!parse_key32(k->valuestring, "nodekey:", key)) continue;
-                if (memcmp(key, ml->peers[i].public_key, 32) == 0) {
-                    present = true;
-                    break;
-                }
-            }
-            if (present) continue;
-
-            ml_peer_update_t *rm = ml_psram_calloc(1, sizeof(ml_peer_update_t));
-            if (!rm) continue;
-            rm->action = ML_PEER_REMOVE;
-            memcpy(rm->public_key, ml->peers[i].public_key, 32);
-            ESP_LOGI(TAG, "Peer sweep: %s not in authoritative netmap — removing",
-                     ml->peers[i].hostname);
-            if (xQueueSend(ml->peer_update_queue, &rm, pdMS_TO_TICKS(100)) != pdTRUE) {
-                free(rm);
-            } else {
-                swept++;
-            }
-        }
-        if (swept > 0) {
-            ESP_LOGI(TAG, "Peer sweep: %d stale peer(s) removed", swept);
         }
     }
 

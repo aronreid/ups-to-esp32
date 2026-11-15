@@ -37,6 +37,15 @@ CONFIG_LWIP_MAX_SOCKETS=24
 # the air. A board that serves a UPS talks to a handful of peers.
 CONFIG_ML_NVS_MAX_PEERS=16
 
+# Devices the board keeps a WireGuard session with at once (GitHub #18).
+# MicroLink's default is 16. Each is a 904-byte wireguard_peer plus an
+# ml_peer_t, and both tables are heap blocks well over the 4 KB internal
+# threshold (SPIRAM_MALLOC_ALWAYSINTERNAL), so they sit in PSRAM: 64 costs
+# about 44 KB of the 8 MB and no internal RAM. A device beyond these waits
+# (up to 256 more, ML_WAIT_MAX) and gets a place when it contacts the board.
+# The NVS peer cache above stays 16: it only speeds up the first connection.
+CONFIG_ML_MAX_PEERS=64
+
 # The WireGuard device is owned by the TCPIP thread (components/tailnet/
 # README.md, local patch "TCPIP-thread ownership"): handshake processing
 # (X25519 plus BLAKE2s, a few hundred bytes of frames deep) and the vendored

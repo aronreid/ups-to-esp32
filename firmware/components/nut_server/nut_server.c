@@ -431,6 +431,17 @@ static void sendn(nut_conn_t *c, const char *s, size_t n)
 
 static void sendall(nut_conn_t *c, const char *s) { sendn(c, s, strlen(s)); }
 
+/* The one reply that does not go through sendn(): the refusal of a client
+ * from outside this network (IPv6, netmgr_ip6.h), in the accept loop, before
+ * there is a session, so before any STARTTLS could have started. NUT's own
+ * refusal word, so upsc and Home Assistant log a reason, not a dropped
+ * connection (GitHub #20). Non-blocking: it never holds up the accept loop. */
+static void refuse_before_session(int sock)
+{
+    static const char msg[] = "ERR ACCESS-DENIED\n";
+    send(sock, msg, sizeof(msg) - 1, MSG_DONTWAIT);
+}
+
 static int conn_recv(nut_conn_t *c, char *rx, size_t cap)
 {
 #if CONFIG_UPSA_TLS
@@ -971,6 +982,7 @@ static void nut_listen_task(void *arg)
         /* Over IPv6, only clients on this network (netmgr_ip6.h). */
         if (!netmgr_sockaddr_ok(&peer, plen)) {
             ESP_LOGW(TAG, "refused %s: not on this network", who);
+            refuse_before_session(sock);
             close(sock);
             continue;
         }

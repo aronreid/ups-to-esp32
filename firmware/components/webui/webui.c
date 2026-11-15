@@ -1774,9 +1774,18 @@ static esp_err_t route(httpd_req_t *req)
 {
     handler_fn h = (handler_fn)req->user_ctx;
     /* Over IPv6, only clients on this network (netmgr_ip6.h). IPv4 always
-     * passes. ESP_FAIL closes the connection without a reply. */
+     * passes. The refusal is said, then the connection closed (ESP_FAIL):
+     * closing with no reply showed as "Empty reply from server", which reads
+     * as a crash, not a rule (GitHub #20). It names no board or product. */
     if (!netmgr_fd_ok(httpd_req_to_sockfd(req))) {
         ESP_LOGW(TAG, "refused %s from outside this network", req->uri);
+        httpd_resp_set_status(req, "403 Forbidden");
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_set_hdr(req, "Connection", "close");
+        httpd_resp_sendstr(req,
+            "Refused: over IPv6 this device answers only devices on its own network "
+            "(link-local, unique local fc00::/7, or its own /64).\n"
+            "Open it by its IPv4 address, its .local name, or its unique local (fd...) address.\n");
         return ESP_FAIL;
     }
 #if CONFIG_UPSA_TLS

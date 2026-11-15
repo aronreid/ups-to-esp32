@@ -67,7 +67,10 @@ on, the board takes its IPv6 addresses from your router's announcements (SLAAC) 
 lists them on the card. DNS servers announced by the router or by stateless DHCPv6 are
 used after the IPv4 one, never in its place. NUT, the page and SNMP answer on the IPv6
 addresses, but only to devices on your own network: link-local and unique local
-addresses, and addresses in the board's own /64. There is no IPv6-only mode and no fixed
+addresses, and addresses in the board's own /64. A device on another subnet that reaches
+the board over IPv6 is refused with a short message (the page) or `ERR ACCESS-DENIED`
+(NUT): open the board by its IPv4 address, its `.local` name, or its unique local
+(`fd...`) address instead. There is no IPv6-only mode and no fixed
 IPv6 address: firmware updates come from GitHub, which has no IPv6 address, so IPv4 always
 stays on. The HTTPS certificate names the board's IPv4 address and `.local` names, so for
 HTTPS over IPv6 open `https://<name>.local/`.

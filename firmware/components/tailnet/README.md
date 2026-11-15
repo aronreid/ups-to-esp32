@@ -58,6 +58,15 @@ both "forget" and the factory reset erase those with `microlink_factory_reset()`
 `/api/status` reports `tailscale.{state, enabled, key_set, registered, ip, peers}`,
 never the key. Changes apply without a restart.
 
+**Large tailnets.** The board keeps WireGuard state for 64 other devices at a
+time. On a tailnet with more, up to 256 further devices are remembered, and
+one gets a place as soon as it contacts the board (opening the page or the NUT
+port over Tailscale does that). It takes the place of a device that is offline,
+or one that has not been in touch for 10 minutes. A device in active contact
+with the board, an exit node, and the configured priority peer are never moved
+out. Limiting which devices can reach the board with a Tailscale ACL keeps the
+table to the ones that need it.
+
 **The auth key is kept only until the board has registered.** Once the board is
 on the tailnet with an address, `ts_key` is erased from flash and the copy
 MicroLink was started with is wiped from RAM; `ts_reg` records that the node is

@@ -725,6 +725,8 @@ void microlink_destroy(microlink_t *ml) {
         if (ml->peer_update_queue) {
             while (xQueueReceive(ml->peer_update_queue, &upd, 0) == pdTRUE) free(upd);
         }
+        /* local patch (#18): peers waiting for a table slot. */
+        for (int i = 0; i < ML_WAIT_MAX; i++) { free(ml->wait[i]); ml->wait[i] = NULL; }
     }
 
     /* Delete queues */

@@ -140,6 +140,20 @@ DERP and control plane:
 
 Logging:
 
+- `src/ml_wg_mgr.c`, `src/ml_coord.c`, `include/ml_peer_evict.h`, GitHub #18:
+  `CONFIG_ML_MAX_PEERS` is 64 in `sdkconfig.defaults.tailscale` (upstream
+  default 16; both peer tables are PSRAM heap blocks). A peer refused for
+  lack of room waits (`microlink_t.wait`, PSRAM, 256), and
+  when it sends the board a DISCO packet it takes the slot of a peer that is
+  offline, or idle for 10 minutes with no WireGuard session (never the
+  priority peer or an exit node). A netmap peer that is online takes only an
+  offline peer's slot. Upstream evicted only for the priority peer, so on a
+  tailnet larger than the table the first 16 in netmap order held it for good.
+  Every authoritative netmap first clears the waiting list (new action
+  `ML_PEER_WAIT_CLEAR`), so a revoked peer cannot get back in by pinging, and
+  `remove_peer` drops a waiting entry too. The authoritative sweep is queued
+  before the adds, so a departed peer frees its slot before a new one asks.
+  `tools/test/test_tailnet_peer_table.py`.
 - `src/ml_wg_mgr.c`, `src/ml_derp.c`: per-packet and every-10-s log lines are
   at DEBUG (WG UDP TX, WG RX, WG INIT, direct probe, WG_SNAP, DISCO counts,
   DERP HEARTBEAT and status); "DERP output cb: not connected" is logged once

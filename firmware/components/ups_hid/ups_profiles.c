@@ -72,10 +72,39 @@ static void tl_status_page(hid_report_map_t *map)
     }
 }
 
+/* Power declared in watts or VA with no Unit Exponent. HID's SI Linear base is
+ * g*cm^2/s^3, 10^-7 W, so the declared exponent for a reading in watts is 7,
+ * which other Tripp Lites carry (3016, 4003: 0xD121 with exponent 7). A
+ * 09ae:2012 in the fleet (descriptor hash 5e228606cbea04e2) declares
+ * Output.ActivePower as 0xD121 with exponent 0, so ups.realpower would read
+ * 300 W as 0.00003. No UPS reports power in units of 100 nW: an exponent of 0
+ * on these units is a missing exponent, read as watts. Gated on that exact
+ * declaration, so a unit that does it right is untouched. */
+static void tl_power_exponent(hid_report_map_t *map)
+{
+    for (size_t i = 0; i < map->count; i++) {
+        hid_field_t *f = &map->fields[i];
+        if (f->usage_page == PWR && f->bit_size > 1 &&
+            (f->usage == 0x33 || f->usage == 0x34 ||     /* Apparent/ActivePower */
+             f->usage == 0x43 || f->usage == 0x44) &&    /* their Config* ratings */
+            f->unit == 0xD121 && f->unit_exponent == 0) {
+            f->decimal_shift = (int8_t)(f->decimal_shift + 7);
+        }
+    }
+}
+
+/* What every Tripp Lite gets: both corrections are gated on the descriptor
+ * showing the fault, and do nothing on a unit that declares it correctly. */
+static void tl_common(hid_report_map_t *map)
+{
+    tl_status_page(map);
+    tl_power_exponent(map);
+}
+
 /* battery_scale_0dot1: battery voltage reads ten times high. */
 static void tl_battery_tenth(hid_report_map_t *map)
 {
-    tl_status_page(map);
+    tl_common(map);
     shift_field(map, PWR, 0x30, HID_COLL_BATTERY, -1);
 }
 
@@ -95,7 +124,7 @@ static void tl_battery_tenth_nochem(hid_report_map_t *map)
  * x0.01. */
 static void tl_smart1500lcdt(hid_report_map_t *map)
 {
-    tl_status_page(map);
+    tl_common(map);
     shift_field(map, PWR, 0x30, HID_COLL_BATTERY, +5);
     shift_field(map, PWR, 0x30, HID_COLL_INPUT, +5);
     shift_field(map, PWR, 0x30, HID_COLL_OUTPUT, +5);
@@ -138,8 +167,9 @@ static const ups_profile_t s_profiles[] = {
         .pid   = UPS_PID_ANY,
         .name  = "Tripp Lite",
         .note  = "status flags moved to the Battery System page where a unit "
-                 "misplaces them (NUT tripplite-hid.c); no scaling",
-        .fixup = tl_status_page,
+                 "misplaces them (NUT tripplite-hid.c); power read as watts "
+                 "where the exponent is missing",
+        .fixup = tl_common,
     },
     /* Nothing for APC (0x051D). A Back-UPS RS 1000G was captured and parses
      * correctly on the generic path, which is the intended outcome. Same

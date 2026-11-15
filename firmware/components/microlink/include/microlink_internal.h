@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include "ml_peer_evict.h"   /* local patch (#18) */
 #include "microlink.h"
 #include "ml_config_httpd.h"
 #include "sdkconfig.h"
@@ -288,6 +289,8 @@ typedef struct {
         ML_PEER_ADD,
         ML_PEER_REMOVE,
         ML_PEER_UPDATE_ENDPOINT,
+        ML_PEER_WAIT_CLEAR,     /* local patch (#18): an authoritative netmap
+                                 * follows; forget peers waiting for a slot */
     } action;
     uint32_t vpn_ip;
     uint8_t public_key[32];
@@ -568,6 +571,16 @@ struct microlink_s {
     /* Peers (owned exclusively by wg_mgr task) */
     ml_peer_t peers[ML_MAX_PEERS];
     int peer_count;
+
+    /* local patch (GitHub #18): netmap peers refused for lack of room, kept
+     * so one that contacts the board can be given a slot (ml_wg_mgr.c,
+     * ml_peer_evict.h). Owned by wg_mgr; freed in microlink_destroy. */
+#define ML_WAIT_MAX 256
+    ml_peer_update_t *wait[ML_WAIT_MAX];
+    uint64_t wait_try_ms[ML_WAIT_MAX];
+    /* add_peer's scratch for the eviction rule: here (PSRAM), not on
+     * wg_mgr's 6 KB stack, which it would take 1.5 KB of at 64 peers. */
+    ml_evict_view_t evict_view[ML_MAX_PEERS];
 
     /* STUN results (written by coord, read by coord only) */
     uint32_t stun_public_ip;
