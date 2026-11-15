@@ -1201,6 +1201,71 @@ static esp_err_t post_ota_install(httpd_req_t *req)
                            HTTPD_RESP_USE_STRLEN);
 }
 
+/* Install from a file: the request body is the image (the release asset the
+ * board would download), streamed through ota_upload_*() so it is never held
+ * in RAM. For a board with no internet access (GitHub #19). A login is
+ * required, as for every change: may_write() refuses outright on a board with
+ * none, so nobody on the LAN can push a file to an unclaimed board. The image
+ * gets the same gates as a pulled update (ota.h), the signature included.
+ *
+ * If the board refuses the file partway (wrong board), the rest of the body is
+ * read and dropped so the browser gets the reason rather than a reset
+ * connection. A sender that stops sending is given up after ~10 s of
+ * silence, and the whole transfer after 3 minutes. */
+#define UPLOAD_CHUNK      4096
+#define UPLOAD_IDLE_TRIES 5                     /* recv_wait_timeout is 2 s */
+#define UPLOAD_MAX_US     (180LL * 1000000)
+
+static esp_err_t upload_reply(httpd_req_t *req, bool ok, const char *why)
+{
+    /* Both strings come from outside: the version is read from the uploaded
+     * file's own descriptor. jesc() as everywhere (test_json_escape.py). */
+    char out[256], e[128];
+    if (ok) {
+        ota_status_t st;
+        ota_get(&st);
+        snprintf(out, sizeof(out), "{\"ok\":true,\"version\":\"%s\"}", jesc(st.latest, e, sizeof(e)));
+    } else {
+        snprintf(out, sizeof(out), "{\"ok\":false,\"error\":\"%s\"}", jesc(why, e, sizeof(e)));
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, out);
+}
+
+static esp_err_t post_ota_upload(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char why[112] = "";
+    size_t total = req->content_len;
+    if (ota_upload_begin(total, why, sizeof(why)) != ESP_OK) {
+        ota_upload_end(false, NULL, 0);          /* releases, if begin got that far */
+        httpd_resp_set_hdr(req, "Connection", "close");
+        upload_reply(req, false, why[0] ? why : "could not start");
+        return ESP_FAIL;                         /* close: the body was not read */
+    }
+    char *buf = malloc(UPLOAD_CHUNK);
+    size_t left = total;
+    bool ok = buf != NULL, refused = false;
+    int idle = 0;
+    int64_t deadline = esp_timer_get_time() + UPLOAD_MAX_US;
+    while (left > 0 && buf) {
+        int n = httpd_req_recv(req, buf, left < UPLOAD_CHUNK ? left : UPLOAD_CHUNK);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT && ++idle < UPLOAD_IDLE_TRIES &&
+            esp_timer_get_time() < deadline) continue;
+        if (n <= 0 || esp_timer_get_time() >= deadline) { ok = false; break; }
+        idle = 0;
+        left -= (size_t)n;
+        if (!refused && ota_upload_write(buf, (size_t)n, why, sizeof(why)) != ESP_OK) {
+            refused = true;                       /* keep reading, drop the rest */
+        }
+    }
+    free(buf);
+    esp_err_t e = ota_upload_end(ok && !refused && left == 0, why, sizeof(why));
+    if (left) httpd_resp_set_hdr(req, "Connection", "close");
+    upload_reply(req, e == ESP_OK, why[0] ? why : "the upload did not complete; nothing was installed");
+    return left ? ESP_FAIL : ESP_OK;
+}
+
 /* Turns the periodic CHECK on or off. There is deliberately no equivalent for
  * installing: that always needs a person, so there is nothing to configure. */
 /* {"enabled":bool,"stats":bool}: the owner's fleet reporting choices. */
@@ -1833,7 +1898,7 @@ static esp_err_t route(httpd_req_t *req)
 #else
 #define ROUTES_TLS 0
 #endif
-#define ROUTE_COUNT (30 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
+#define ROUTE_COUNT (31 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
 
 /* Order matters: the server tries these in turn and the wildcard route
  * matches everything, so it has to be last or it swallows the API. */
@@ -1851,6 +1916,7 @@ static const struct { const char *uri; httpd_method_t method; handler_fn fn; } R
     { "/api/ota/check",        HTTP_POST, post_ota_check },
     { "/api/ota/install",      HTTP_POST, post_ota_install },
     { "/api/ota/auto",         HTTP_POST, post_ota_auto },
+    { "/api/ota/upload",       HTTP_POST, post_ota_upload },
     { "/api/fleet",            HTTP_POST, post_fleet },
     { "/api/fleet/descriptor", HTTP_POST, post_fleet_descriptor },
     { "/api/network",          HTTP_GET,  get_network },

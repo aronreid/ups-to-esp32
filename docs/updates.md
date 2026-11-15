@@ -36,6 +36,19 @@ is not its own.
 A board that is updated from a release that had no login must have one set
 right after the update; see [`getting-started.md`](getting-started.md#3-set-the-login).
 
+## A board with no internet access
+
+A board that cannot reach GitHub can be updated from a file. Download the
+release's application image for your board from the releases page (for
+example `ups-adaptor-revb.bin`, not the `-full` image), then on the board's
+page open Board, and under Firmware press **install from file** and choose it.
+It needs the board's login.
+
+The board checks the file the same way as a download: it must be built for
+this board, and a board running a release takes only files signed with the
+project's key. A file that fails either check is refused before anything runs,
+and the page says why. Then it restarts and runs on trial as above.
+
 ## Signed updates
 
 Release images are signed with the project's key, and a board running a

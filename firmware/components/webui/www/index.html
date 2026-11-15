@@ -556,6 +556,7 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
 
     <div class="gh" id="fw-home"><span class="k">Firmware</span><i></i></div>
     <div id="fw"></div>
+    <input type="file" id="fw-file" accept=".bin,application/octet-stream" hidden>
     <div id="fleet"></div>
 
     <div class="gh"><span class="k">Settings</span><i></i></div>
@@ -1294,6 +1295,7 @@ function ota(s){
         <span>Dev build <b>${esc(running)}</b> · release <b>${esc(o.latest)}</b> is published</span>
         <button id="fw-install">install ${esc(o.latest)}</button>
         <button id="fw-check">check now</button>
+        <button id="fw-upload" title="Install a firmware file you downloaded, for a board with no internet access">install from file</button>
         <div id="fw-notes" class="fwn"></div>
       </div>`;
   } else if(o.state===OTA.AVAILABLE && !o.pending){
@@ -1342,6 +1344,7 @@ function ota(s){
           title="The release asset this board installs. Another board's file is refused.">${esc(s.image||'')}</span>
           · <span${o.state===OTA.FAILED?' style="color:var(--bad)"':''}>${st}</span></span>
         <button id="fw-check">check now</button>
+        <button id="fw-upload" title="Install a firmware file you downloaded, for a board with no internet access">install from file</button>
         <label title="${s.fleet&&(s.fleet.channel==='dev'||s.fleet.channel==='debug')
           ?'Contacts github.com. This is a project test board, so what it finds installs by itself.'
           :'Contacts github.com. Never installs anything by itself.'}">
@@ -1364,12 +1367,44 @@ function ota(s){
               `Install ${o.latest}?\n\nIt downloads to the spare flash slot and runs after a restart. If it fails to come back, the board reverts to ${running} by itself.`)
       && post('/api/ota/install','Downloading…');
   if($('fw-reboot')) $('fw-reboot').onclick=()=>post('/api/reboot','Restarting…');
+  if($('fw-upload')) $('fw-upload').onclick=()=>{ fwRunning=running; $('fw-file').click(); };
   if($('fw-auto'))   $('fw-auto').onchange=async e=>{
     const r=await api('/api/ota/auto',{enabled:e.target.checked});
     toast(r.ok?(e.target.checked?'Will check daily':'Automatic checks off'):'failed');
     otaBuilt=null; poll();
   };
 }
+
+// Install from file (GitHub #19): for a board with no internet access. The
+// file is the release asset the board would download (ups-adaptor-<board>.bin,
+// not the -full image). Sent as the raw body, with XMLHttpRequest because
+// fetch() cannot report upload progress. The board checks it is built for this
+// board and signed with the project's key before it runs it.
+let fwRunning='';
+$('fw-file').onchange=()=>{
+  const f=$('fw-file').files[0]; $('fw-file').value='';
+  if(!f) return;
+  if(/-full\.bin$/i.test(f.name)){
+    toast('Use the file without -full: the -full image is for a first flash over USB'); return;
+  }
+  if(!confirm(`Install ${f.name}?\n\nThe board checks that it is built for this board and signed with `+
+              `the project's key, writes it to the spare flash slot and runs it after a restart. `+
+              `If it fails to come back, the board returns to ${fwRunning} by itself.`)) return;
+  const x=new XMLHttpRequest();
+  x.open('POST',forUps('/api/ota/upload'));
+  x.setRequestHeader('Content-Type','application/octet-stream');
+  if(tok) x.setRequestHeader('X-Auth-Token',tok);
+  x.upload.onprogress=e=>{ if(e.lengthComputable) toast(`Uploading ${f.name}: ${Math.round(e.loaded*100/e.total)}%`); };
+  x.onload=()=>{
+    let r={}; try{ r=JSON.parse(x.responseText); }catch(e){}
+    if(x.status===401 && r.login){ setTok(''); askLogin(); toast('Log in, then choose the file again'); }
+    else toast(r.ok?`Installed ${r.version}: restart to finish`:(r.error||'the upload failed'));
+    otaBuilt=null; poll();
+  };
+  x.onerror=()=>{ toast(NOREACH()); otaBuilt=null; poll(); };
+  toast(`Uploading ${f.name}…`);
+  x.send(f);
+};
 
 // "More from this UPS": /api/vars, fetched when the card is shown and then
 // every 30 s while it is open. The values change slowly; the list, never.

@@ -111,6 +111,26 @@ void ota_get_notes(char *tag, size_t tag_cap, char *url, size_t url_cap,
 esp_err_t ota_check(void);              /* ask GitHub, non-blocking */
 esp_err_t ota_install(void);            /* download and write, non-blocking */
 
+/* Install an image uploaded from the page, for a board with no internet access
+ * (GitHub #19). The web server streams the request body through these, in
+ * order, on its own task:
+ *
+ *   ota_upload_begin(size) -> ota_upload_write(chunk)... -> ota_upload_end(complete)
+ *
+ * The same gates as a pulled update: nothing while the running image is on
+ * trial or another install is in progress; the image must name this board
+ * (BOARD_IMAGE_NAME), checked from its own descriptor before a byte is written
+ * to the spare slot; and esp_ota_end() checks the signature in a signed build,
+ * so a board on a release takes only images signed with the project's key. The
+ * new image boots on trial and rolls back by itself, as after any update.
+ * Unlike a pulled update there is no published tag to hold the version to: the
+ * signature is what vouches for the file. Every call that fails fills `why`
+ * with a sentence for the page and leaves the running firmware untouched;
+ * after a failed begin or write, call ota_upload_end(false) to release. */
+esp_err_t ota_upload_begin(size_t size, char *why, size_t why_cap);
+esp_err_t ota_upload_write(const void *data, size_t len, char *why, size_t why_cap);
+esp_err_t ota_upload_end(bool complete, char *why, size_t why_cap);
+
 /* Permit or forbid the periodic check. Stored in NVS, so it survives a reboot
  * and an update. Installing still needs a person either way. */
 esp_err_t ota_set_auto_check(bool enabled);

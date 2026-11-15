@@ -321,6 +321,7 @@ network with no internet route.
 | `/api/cmd` | POST | `{cmd, arg}`: run a UPS command, see below |
 | `/api/ota/check` | POST | ask GitHub what the latest release is |
 | `/api/ota/install` | POST | download and write it |
+| `/api/ota/upload` | POST | body: an application image (the release `.bin`, not `-full`), sent as raw bytes; same checks as a download; needs the login |
 | `/api/ota/auto` | POST | `{enabled}`: permit the twelve-hourly check |
 | `/api/reboot` | POST | restart the board |
 | `/api/auth/login` | POST | `{user, pass}` → `{token}` |

@@ -5,6 +5,7 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- Updates: a board with no internet access can be updated from a file. On the page, Board, Firmware, **install from file** takes the release's `.bin` for the board. It needs the login, and the file gets the same checks as a download: it must be built for this board and, on a board running a release, signed with the project's key.
 - Tailscale (Rev B): the board now keeps up to 64 other devices at a time, up from 16, and a tailnet larger than that no longer locks devices out. Up to 256 more are remembered, and one gets a place as soon as it contacts the board, taking it from a device that is offline or has been idle for 10 minutes. Devices in use are never moved out. Before, the first 16 devices the tailnet listed kept their places for good and the rest could never connect.
 - IPv6: a device on another subnet that the board does not answer over IPv6 is now told so. The page replies with a short "Refused" message saying how to open the board instead, and NUT replies `ERR ACCESS-DENIED`. Both used to close the connection with no reply, which looked like the board had crashed.
 - Tripp Lite UPSes now report battery voltage, input and output voltage, and input and output frequency (`battery.voltage`, `input.voltage`, `output.voltage`, `input.frequency`, `output.frequency`), with the same per-model corrections NUT applies. These were missing before.

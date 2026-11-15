@@ -8,6 +8,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "esp_app_desc.h"
+#include "esp_app_format.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_https_ota.h"
@@ -20,6 +21,7 @@
 #include "nvs_flash.h"
 #include "nvs.h"
 #include <string.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <ctype.h>
 
@@ -435,8 +437,10 @@ static void do_check(bool asked)
     xSemaphoreGive(s_lock);
 
     /* The other slot is already written and the boot partition switched: a
-     * check must not replace "restart to finish" with a newer verdict. */
-    if (before == OTA_INSTALLED) return;
+     * check must not replace "restart to finish" with a newer verdict. Nor
+     * replace the progress of an upload from the page, which runs on the web
+     * server's task while this one is free to take a "check now". */
+    if (before == OTA_INSTALLED || before == OTA_DOWNLOADING) return;
 
     if (asked) {
         /* An explicit check means "look again", including at a release this
@@ -673,6 +677,188 @@ static void do_install(void)
     do_install_gated();
     if (s_quiet_hook) s_quiet_hook(false);
     ota_tls_give();
+}
+
+/* ---- An image uploaded from the page (GitHub #19) --------------------------
+ *
+ * For a board kept off the internet. Runs on the web server's task, not on
+ * ota_task, so it takes the same TLS gate do_install() holds for its whole
+ * download: whichever starts first, the other waits or is refused. The gates
+ * are do_install_gated()'s, in the same order: not on trial, not already
+ * installed, the image's own descriptor names this board before anything is
+ * written, and esp_ota_end() checks the signature. */
+
+/* The image header, its first segment header, then the app descriptor:
+ * esp_https_ota_get_img_desc() reads the same span. */
+#define UP_DESC_AT   (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t))
+#define UP_HEAD_LEN  (UP_DESC_AT + sizeof(esp_app_desc_t))
+
+static bool                   s_up_active;     /* between begin and end */
+static esp_ota_handle_t       s_up_handle;
+static const esp_partition_t *s_up_part;
+static size_t                 s_up_size, s_up_seen;
+static bool                   s_up_checked;    /* descriptor passed the gate */
+static bool                   s_up_open;       /* esp_ota_begin succeeded */
+static uint8_t               *s_up_head;       /* first UP_HEAD_LEN bytes, held back */
+
+static esp_err_t up_refuse(char *why, size_t cap, const char *msg)
+{
+    if (why && cap) strlcpy(why, msg, cap);
+    set_state(OTA_FAILED, msg);
+    return ESP_FAIL;
+}
+
+esp_err_t ota_upload_begin(size_t size, char *why, size_t why_cap)
+{
+    if (s_up_active) {
+        if (why && why_cap) strlcpy(why, "another upload is in progress", why_cap);
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool on_trial  = s_st.pending_verify;
+    bool installed = s_st.state == OTA_INSTALLED;
+    bool busy      = s_st.state == OTA_DOWNLOADING;
+    xSemaphoreGive(s_lock);
+    if (on_trial) {
+        if (why && why_cap) strlcpy(why, "the new firmware is still on trial; try again in a few minutes", why_cap);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (installed) {
+        if (why && why_cap) strlcpy(why, "an update is already installed: restart the board first", why_cap);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (busy || !ota_tls_take(0)) {
+        if (why && why_cap) strlcpy(why, "another update is in progress", why_cap);
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_up_active = true;
+    s_up_seen = 0; s_up_checked = false; s_up_open = false; s_up_size = size;
+
+    s_up_part = esp_ota_get_next_update_partition(NULL);
+    if (!s_up_part) return up_refuse(why, why_cap, "no spare firmware slot");
+    if (size < UP_HEAD_LEN || size > s_up_part->size) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "a firmware file is %u KB at most; this one is %u KB",
+                 (unsigned)(s_up_part->size / 1024), (unsigned)(size / 1024));
+        return up_refuse(why, why_cap, size < UP_HEAD_LEN ? "that file is too small to be firmware" : msg);
+    }
+    s_up_head = malloc(UP_HEAD_LEN);
+    if (!s_up_head) return up_refuse(why, why_cap, "not enough memory to start");
+
+    /* As do_install(): the UPS's USB goes quiet while the slot is written. */
+    if (s_quiet_hook && s_quiet_hook(true) != ESP_OK) {
+        ESP_LOGW(TAG, "UPS USB would not go quiet; installing anyway");
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    strlcpy(s_st.latest, "the uploaded file", sizeof(s_st.latest));
+    s_st.progress = 0;
+    xSemaphoreGive(s_lock);
+    set_state(OTA_DOWNLOADING, NULL);
+    ESP_LOGI(TAG, "upload: %u bytes into %s", (unsigned)size, s_up_part->label);
+    return ESP_OK;
+}
+
+esp_err_t ota_upload_write(const void *data, size_t len, char *why, size_t why_cap)
+{
+    if (!s_up_active) return ESP_ERR_INVALID_STATE;
+    const uint8_t *p = data;
+    if (s_up_seen + len > s_up_size) return up_refuse(why, why_cap, "the file is longer than it said");
+
+    if (!s_up_checked) {
+        /* Hold back the head until the descriptor can be read: nothing is
+         * written to the spare slot for a file that is not this board's. */
+        size_t take = UP_HEAD_LEN - s_up_seen;
+        if (take > len) take = len;
+        memcpy(s_up_head + s_up_seen, p, take);
+        s_up_seen += take; p += take; len -= take;
+        if (s_up_seen < UP_HEAD_LEN) return ESP_OK;
+
+        const esp_app_desc_t *d = (const esp_app_desc_t *)(s_up_head + UP_DESC_AT);
+        if (s_up_head[0] != ESP_IMAGE_HEADER_MAGIC || d->magic_word != ESP_APP_DESC_MAGIC_WORD) {
+            return up_refuse(why, why_cap, "that file is not firmware for this board");
+        }
+        if (strncmp(d->project_name, BOARD_IMAGE_NAME, sizeof(d->project_name)) != 0) {
+            ESP_LOGE(TAG, "REFUSED upload: image is \"%.32s\", this board runs \"%s\"",
+                     d->project_name, BOARD_IMAGE_NAME);
+            char msg[96];
+            snprintf(msg, sizeof(msg), "built as \"%.32s\", this board runs \"%s\"",
+                     d->project_name, BOARD_IMAGE_NAME);
+            return up_refuse(why, why_cap, msg);
+        }
+        ESP_LOGI(TAG, "upload identity ok: %.32s %.32s", d->project_name, d->version);
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        strlcpy(s_st.latest, d->version, sizeof(s_st.latest));
+        xSemaphoreGive(s_lock);
+        if (esp_ota_begin(s_up_part, OTA_WITH_SEQUENTIAL_WRITES, &s_up_handle) != ESP_OK) {
+            return up_refuse(why, why_cap, "could not start writing the spare slot");
+        }
+        s_up_open = true;
+        s_up_checked = true;
+        if (esp_ota_write(s_up_handle, s_up_head, UP_HEAD_LEN) != ESP_OK) {
+            return up_refuse(why, why_cap, "could not write the spare slot");
+        }
+    }
+    if (len) {
+        if (esp_ota_write(s_up_handle, p, len) != ESP_OK) {
+            return up_refuse(why, why_cap, "could not write the spare slot");
+        }
+        s_up_seen += len;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_st.progress = (int)((uint64_t)s_up_seen * 100 / s_up_size);
+    xSemaphoreGive(s_lock);
+    return ESP_OK;
+}
+
+esp_err_t ota_upload_end(bool complete, char *why, size_t why_cap)
+{
+    if (!s_up_active) return ESP_ERR_INVALID_STATE;
+    esp_err_t ret = ESP_OK;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool failed = s_st.state == OTA_FAILED;   /* a write already refused it */
+    xSemaphoreGive(s_lock);
+
+    if (!complete || failed || !s_up_checked || s_up_seen != s_up_size) {
+        if (s_up_open) esp_ota_abort(s_up_handle);
+        if (!failed) up_refuse(why, why_cap, "the upload did not complete; nothing was installed");
+        else if (why && why_cap) {
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            strlcpy(why, s_st.error, why_cap);
+            xSemaphoreGive(s_lock);
+        }
+        ret = ESP_FAIL;
+    } else {
+        /* Validates the image, and its signature in a signed build: the same
+         * call esp_https_ota_finish() makes for a pulled update. */
+        esp_err_t err = esp_ota_end(s_up_handle);
+        if (err != ESP_OK) {
+#if CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT
+            if (err == ESP_ERR_OTA_VALIDATE_FAILED) {
+                ESP_LOGE(TAG, "REFUSED upload: not signed with this board's update key, or damaged");
+            }
+            up_refuse(why, why_cap, err == ESP_ERR_OTA_VALIDATE_FAILED
+                      ? "refused: not signed with the project's key, or damaged; nothing was installed"
+                      : "could not finish the install");
+#else
+            up_refuse(why, why_cap, err == ESP_ERR_OTA_VALIDATE_FAILED
+                      ? "the image failed validation and was not installed"
+                      : "could not finish the install");
+#endif
+            ret = ESP_FAIL;
+        } else if (esp_ota_set_boot_partition(s_up_part) != ESP_OK) {
+            up_refuse(why, why_cap, "could not switch to the new firmware");
+            ret = ESP_FAIL;
+        } else {
+            ESP_LOGW(TAG, "uploaded update installed; reboot to run it");
+            set_state(OTA_INSTALLED, NULL);
+        }
+    }
+    free(s_up_head); s_up_head = NULL;
+    s_up_open = false;
+    s_up_active = false;
+    if (s_quiet_hook) s_quiet_hook(false);
+    ota_tls_give();
+    return ret;
 }
 
 void ota_set_quiet_hook(esp_err_t (*hook)(bool quiet))
