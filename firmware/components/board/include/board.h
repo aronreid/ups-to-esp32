@@ -180,6 +180,10 @@
 /* Bring up board-owned GPIO. Call once, first, from app_main. */
 esp_err_t board_init(void);
 
+/* NULL, or a sentence saying this firmware was built for another board
+ * (board_check.h): shown on the page and in NUT's ups.alarm. */
+const char *board_wrong_firmware(void);
+
 /* Assert or deassert VBUS on the USB-A host port.
  * Returns ESP_ERR_NOT_SUPPORTED on boards without a load switch, so callers
  * can log-and-continue rather than treating it as fatal. */

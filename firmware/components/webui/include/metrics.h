@@ -34,6 +34,11 @@ typedef struct {
     int         wifi_rssi;      /* dBm; 0 when not associated, and then left out */
     int         nut_clients;
     uint32_t    crashes;
+    /* The battery's replace-by date (battdate.h, GitHub #7): known only with a
+     * fitted or fixed date AND a set clock; then days left and overdue. */
+    bool        batt_due_known;
+    int32_t     batt_days_left;
+    bool        batt_overdue;
 } metrics_src_t;
 
 /* Called with each piece of the output in order; the handler streams them. */

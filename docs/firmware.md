@@ -268,6 +268,22 @@ Home Assistant users who want a watts sensor anyway can build one from
 `ups.load` and `ups.realpower.nominal`, which is the same arithmetic done
 somewhere the estimate is visible.
 
+### Battery dates
+
+`battery.date` is when the battery was fitted and `battery.date.maintenance`
+when it is due for replacement, NUT's own names for both. A UPS that stores a
+fitted date (most APC units) keeps it, and the page writes it there; for any
+other UPS the board keeps it, in its settings, against that UPS's USB IDs,
+model and serial, so swapping the UPS does not carry it over. Two UPSes of the
+same model that report no serial cannot be told apart, so set the date again
+after swapping one for another of the same model. The board keeps up to eight
+UPSes' dates. The replacement is due a number of years after the fitted date
+(three unless changed, 1 to 10), or on a fixed date set on the page. From that
+date `ups.alarm` carries "Battery replacement due!", after any alarm the UPS
+raises itself, so Home Assistant and NUT monitors can alert on it. The board
+never sets `RB` in `ups.status` for this: `RB` means the UPS itself found the
+battery needs replacing. Without a set clock nothing is due.
+
 ### Planning a failure exercise against this
 
 Three things to know before treating these numbers as a budget:
@@ -321,6 +337,7 @@ network with no internet route.
 | `/api/cmd` | POST | `{cmd, arg}`: run a UPS command, see below |
 | `/api/ota/check` | POST | ask GitHub what the latest release is |
 | `/api/ota/install` | POST | download and write it |
+| `/api/battery` | POST | `{fitted, years, due}`, each optional: the battery's fitted date (kept by the board only for a UPS that has none of its own), replace every N years, or a fixed replace-by date; `""` clears a date |
 | `/api/ota/upload` | POST | body: an application image (the release `.bin`, not `-full`), sent as raw bytes; same checks as a download; needs the login |
 | `/api/ota/auto` | POST | `{enabled}`: permit the twelve-hourly check |
 | `/api/reboot` | POST | restart the board |
@@ -584,7 +601,9 @@ which would be permanently zero here.
 
 The board's own health is under `ups_esp32_`: `ups_attached`, `build_info`,
 `uptime_seconds`, `crashes_total`, `heap_free_bytes`, `heap_min_free_bytes`,
-`wifi_rssi_dbm`, `nut_clients`.
+`wifi_rssi_dbm`, `nut_clients`, and once a replace-by date is known,
+`battery_replace_due` (1 once it has passed) and `battery_replace_days` (days to
+it, negative when overdue).
 
 A value the UPS does not report is **absent**, never 0: the same rule as NUT
 and `/api/status`. A missing series is honest; a battery charge of zero pages

@@ -329,6 +329,8 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
       <h2 id="headline">Looking for the UPS…</h2>
       <p id="detail"></p>
       <div class="codes" id="codes"></div>
+      <p class="note" id="battdue" hidden></p>
+      <p class="note" id="wrongfw" hidden></p>
     </div>
     <div class="herobox">
       <svg id="bigpal" viewBox="0 0 222 110" role="img" aria-label="Battery"></svg>
@@ -800,11 +802,19 @@ const GROUPS = [
     ['battery_charge','Charge', v => num(v,'%')],
     ['battery_voltage','Voltage', v => num(v,' V',1)],
     ['lowbatt_limit','Warn below', v => num(v,'%')],
-    ['battery_mfr_date','Fitted', v => {
+    ['bd_fitted','Fitted', v => {
        const y=(Date.now()-Date.parse(v))/31557600000;
-       if(!isFinite(y)) return v;
+       const by=curU&&curU.battdate&&curU.battdate.fitted_board?' <em style="color:var(--dim)">kept by this board</em>':'';
+       if(!isFinite(y)) return esc(v)+by;
        const c=y>=5?'var(--bad)':y>=3?'var(--warn)':'var(--dim)';
-       return `${v} <em style="color:${c}">${y.toFixed(1)} yr</em>`;
+       return `${esc(v)} <em style="color:${c}">${y.toFixed(1)} yr</em>${by}`;
+    }],
+    ['bd_due','Replace by', v => {
+       const b=curU&&curU.battdate||{};
+       if(!b.clock) return esc(v);
+       const d=b.days_left, c=b.overdue?'var(--bad)':d<=60?'var(--warn)':'var(--dim)';
+       const t=b.overdue?(d===0?'due today':`overdue ${-d} days`):`in ${d} days`;
+       return `${esc(v)} <em style="color:${c}">${t}</em>`;
     }],
   ]],
   ['Input', [
@@ -1595,26 +1605,50 @@ function controls(u){
        <button class="btn" id="lb-set">Set</button></div>`);
     $('lb-set').onclick=()=>cmd('battery.charge.low',numBox('lb'));
   }
-  if(u.caps & CAP_BATTDATE){
-    // The UPS stores the date its battery was fitted (HID ManufacturerDate:
-    // day in bits 0-4, month 5-8, years since 1980 from bit 9). Set it when a
-    // battery is replaced, so the "years old" figure under Power stays true.
-    c.insertAdjacentHTML('beforeend',
-      `<hr><div class="k">Battery fitted</div>
-       <p class="note" style="margin-top:2px">The date this UPS's battery was installed, kept by
-        the UPS. Set it when you replace the battery.</p>
-       <div class="row"><div><label for="bd">Date</label>
-       <input type="date" id="bd" min="1980-01-01" max="2107-12-31"></div>
-       <button class="btn" id="bd-set">Set</button></div>`);
-    $('bd-set').onclick=()=>{
-      const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec($('bd').value);
-      if(!m){ toast('Pick a date'); return; }
+  // Battery dates (GitHub #7). A UPS that stores the fitted date (HID
+  // ManufacturerDate: day in bits 0-4, month 5-8, years since 1980 from bit 9)
+  // has it written there, so the "years old" figure under Power stays true;
+  // for any other UPS the board keeps it. The board keeps the replace-by
+  // setting either way, and says so over NUT once it has passed.
+  const own=!!(u.caps & CAP_BATTDATE);
+  c.insertAdjacentHTML('beforeend',
+    `<hr><div class="k">Battery fitted</div>
+     <p class="note" style="margin-top:2px">${own
+       ?'The date this UPS\'s battery was installed, kept by the UPS. Set it when you replace the battery.'
+       :'The date this UPS\'s battery was installed. This UPS cannot store one, so this board keeps it. Set it when you replace the battery.'}</p>
+     <div class="row"><div><label for="bd">Date</label>
+     <input type="date" id="bd" min="1980-01-01" max="2107-12-31"></div>
+     <button class="btn" id="bd-set">Set</button></div>
+     <hr><div class="k">Replace battery</div>
+     <p class="note" style="margin-top:2px">When the battery is due, the board says so on this page and
+      over NUT (ups.alarm), so Home Assistant and other monitors can alert you. Leave the date empty to
+      count the years from the fitted date.</p>
+     <div class="row"><div><label for="by">Every (years)</label>
+     <input type="number" id="by" min="1" max="10" step="1"></div>
+     <div><label for="bdue">Or by date</label>
+     <input type="date" id="bdue" min="1980-01-01" max="2107-12-31"></div>
+     <button class="btn" id="by-set">Set</button></div>`);
+  $('bd-set').onclick=async()=>{
+    const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec($('bd').value);
+    if(!m){ toast('Pick a date'); return; }
+    if(own){
       const y=+m[1]-1980, mo=+m[2], d=+m[3];
       if(y<0){ toast('The UPS cannot store a date before 1980'); return; }
       cmd('battery.date',(y<<9)|(mo<<5)|d);
-    };
-  }
-  $('caps-note').textContent = u.caps ? '' : 'This UPS exposes no controls over USB, readings only.';
+      return;
+    }
+    const r=await api('/api/battery',{fitted:$('bd').value});
+    toast(r.ok?'Fitted date saved':(r.error||'failed')); poll();
+  };
+  $('by-set').onclick=async()=>{
+    const y=numBox('by');
+    if(isNaN(y)){ toast('Enter a whole number of years, 1 to 10'); return; }
+    const due=$('bdue').value;
+    if(due && !/^\d{4}-\d{2}-\d{2}$/.test(due)){ toast('Pick a date, or leave it empty'); return; }
+    const r=await api('/api/battery',{years:y,due:due||''});
+    toast(r.ok?(due?`Replace by ${due}`:`Replace every ${y} years`):(r.error||'failed')); poll();
+  };
+  $('caps-note').textContent = u.caps ? '' : 'This UPS has no controls over USB. The battery dates above are kept by this board.';
 
   $('danger-card').hidden=!(u.caps & CAP_SHUTDOWN);
   if(u.caps & CAP_SHUTDOWN){
@@ -1737,6 +1771,19 @@ async function poll(){
     $('tiles').innerHTML=TILES.filter(([k])=>u[k]!==null&&u[k]!==undefined).slice(0,TILE_MAX)
       .map(([k,label,f])=>`<div class="stat"><span class="sk">${label}</span><span class="sv">${f(u[k])}</span></div>`).join('');
 
+    // Firmware built for another board (board_check.h): say it plainly.
+    $('wrongfw').hidden=!s.wrong_firmware;
+    if(s.wrong_firmware) $('wrongfw').innerHTML=`<b style="color:var(--bad)">Wrong firmware for this board.</b> ${esc(s.wrong_firmware)}`;
+
+    // Battery dates (GitHub #7): the UPS's own fitted date, else the board's.
+    const bdt=u.battdate||{};
+    u.bd_fitted=bdt.fitted||u.battery_mfr_date||null;
+    u.bd_due=bdt.due||null;
+    $('battdue').hidden=!(u.attached&&bdt.overdue);
+    if(u.attached&&bdt.overdue)
+      $('battdue').innerHTML=`<b style="color:var(--bad)">Battery replacement due</b> since ${esc(bdt.due)}. `+
+        `After replacing it, set the new fitted date under Controls.`;
+
     $('stats').innerHTML = GROUPS.map(([name,rows])=>{
       const items=rows.filter(([k])=>u[k]!==null&&u[k]!==undefined)
         .map(([k,label,f])=>`<div class="stat"><span class="sk">${label}</span><span class="sv">${f(u[k])}</span></div>`);
@@ -1751,8 +1798,10 @@ async function poll(){
       b.setAttribute('aria-pressed',String(+b.dataset.b===u.beeper)));
     if($('lb')&&document.activeElement!==$('lb')&&u.lowbatt_limit!==null)
       $('lb').value=Math.round(u.lowbatt_limit);
-    if($('bd')&&document.activeElement!==$('bd')&&u.battery_mfr_date&&/^\d{4}-\d{2}-\d{2}$/.test(u.battery_mfr_date))
-      $('bd').value=u.battery_mfr_date;
+    if($('bd')&&document.activeElement!==$('bd')&&u.bd_fitted&&/^\d{4}-\d{2}-\d{2}$/.test(u.bd_fitted))
+      $('bd').value=u.bd_fitted;
+    if($('by')&&document.activeElement!==$('by')&&bdt.years) $('by').value=bdt.years;
+    if($('bdue')&&document.activeElement!==$('bdue')) $('bdue').value=bdt.due_fixed?bdt.due:'';
     // On a hub, the USB power switch feeds the hub, so every UPS drops off.
     $('reset-note').textContent=(u.slots
       ? 'If a UPS stops responding, power-cycling the USB port usually recovers it without unplugging anything. On this board that port feeds the hub, so every UPS disconnects for a few seconds.'

@@ -74,6 +74,22 @@ void metrics_render(const metrics_src_t *m, metrics_write_fn w, void *ctx)
         ups_gauge(w, ctx, ups, "ups.realpower.nominal", "Nameplate real power, watts.", d->ups_realpower_nom);
         ups_gauge(w, ctx, ups, "ups.power", "Apparent power, VA.", d->ups_apparentpower);
 
+        /* The board's own battery reminder (GitHub #7). Not a NUT variable,
+         * so in the board's own namespace: 1 once the replace-by date has
+         * passed, and the days to it (negative when overdue). */
+        if (m->batt_due_known) {
+            help(w, ctx, "ups_esp32_battery_replace_due", "gauge",
+                 "1 when the battery's replace-by date has passed, else 0.");
+            snprintf(line, sizeof(line), "ups_esp32_battery_replace_due{ups=\"%s\"} %d\n",
+                     ups, m->batt_overdue ? 1 : 0);
+            w(ctx, line);
+            help(w, ctx, "ups_esp32_battery_replace_days", "gauge",
+                 "Days until the battery's replace-by date; negative when overdue.");
+            snprintf(line, sizeof(line), "ups_esp32_battery_replace_days{ups=\"%s\"} %ld\n",
+                     ups, (long)m->batt_days_left);
+            w(ctx, line);
+        }
+
         /* Every flag every scrape, 0 or 1, as nut_exporter does: an alert on
          * flag="OB" needs the series to exist while it is 0. Left out only
          * when the status itself is unknown. */

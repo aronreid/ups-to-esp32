@@ -65,6 +65,22 @@ idf.py -B build-dev-s3 -p /dev/cu.usbserial-XXXX flash monitor
 idf.py -B build-dev-s3-psram -p /dev/cu.usbserial-XXXX flash monitor
 ```
 
+To flash from a browser instead, on a computer without ESP-IDF, merge the build
+into one file and write it with ESPHome's web flasher, https://web.esphome.io,
+in Chrome or Edge (Connect, then Install, then choose the file):
+
+```sh
+# dev-s3
+idf.py -B build-dev-s3 merge-bin -o dev-s3-full.bin
+
+# dev-s3-psram
+idf.py -B build-dev-s3-psram merge-bin -o dev-s3-psram-full.bin
+```
+
+The merged file covers the settings area too, so the board starts over with its
+setup network. The installer at https://myupspal.com/flash writes the signed
+releases for My UPS Pal boards only, not your own builds.
+
 On first boot the board starts its setup network. Join it and open
 `http://192.168.4.1/` to enter your Wi-Fi details and a login, the same as on a
 My UPS Pal board.

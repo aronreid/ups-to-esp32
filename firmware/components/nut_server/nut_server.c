@@ -2,6 +2,8 @@
 #include "ota.h"
 #include "nut_server.h"
 #include "ups_hid.h"
+#include "battdate.h"
+#include "board.h"
 #include "auth.h"
 #include "nut_line.h"
 #include "esp_timer.h"
@@ -315,10 +317,33 @@ static int build_vars(const ups_data_t *d, char *buf, size_t cap)
     {
         char st[64], alarm[200];
         const char *why = NULL;
-        if (ups_hid_nut_status(st, sizeof(st), alarm, sizeof(alarm), &why)) {
-            if (alarm[0]) n += emit_str(buf + n, cap - n, "ups.alarm", alarm);
-            if (why)      n += emit_str(buf + n, cap - n, "input.transfer.reason", why);
+        bool have = ups_hid_nut_status(st, sizeof(st), alarm, sizeof(alarm), &why);
+        if (!have) alarm[0] = '\0';
+        /* Battery dates (GitHub #7, battdate.h): NUT's own names, and the
+         * replacement-due alarm after any the UPS raises itself. Never RB in
+         * ups.status: that is the UPS measuring a bad battery. */
+        battdate_t bd;
+        battdate_get(d, &bd);
+        const char *due = battdate_alarm(&bd);
+        if (due) {
+            size_t l = strlen(alarm);
+            snprintf(alarm + l, sizeof(alarm) - l, "%s%s", l ? " " : "", due);
         }
+        /* Firmware built for another board (board_check.h): a NUT client
+         * alerts on it, since such a board may not drive its UPS port. */
+        if (board_wrong_firmware()) {
+            size_t l = strlen(alarm);
+            snprintf(alarm + l, sizeof(alarm) - l, "%sWrong firmware for this board!", l ? " " : "");
+        }
+        if (alarm[0]) n += emit_str(buf + n, cap - n, "ups.alarm", alarm);
+        if (have && why) n += emit_str(buf + n, cap - n, "input.transfer.reason", why);
+        /* As NUT writes dates (drivers/usbhid-ups.c date_conversion):
+         * YYYY/MM/DD, matching battery.mfr.date beside them. */
+        for (char *p = bd.fitted; *p; p++) if (*p == '-') *p = '/';
+        for (char *p = bd.due; *p; p++) if (*p == '-') *p = '/';
+        if (bd.fitted[0] && !in_table("battery.date"))
+            n += emit_str(buf + n, cap - n, "battery.date", bd.fitted);
+        if (bd.due[0]) n += emit_str(buf + n, cap - n, "battery.date.maintenance", bd.due);
     }
     if (!in_table("ups.beeper.status")) n += emit_str(buf + n, cap - n, "ups.beeper.status", beeper_word(d->beeper));
     if (!in_table("ups.test.result")) n += emit_str(buf + n, cap - n, "ups.test.result", test_word(d->test_result));

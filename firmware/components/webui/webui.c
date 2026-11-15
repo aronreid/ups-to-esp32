@@ -15,6 +15,7 @@
 #include "nut_server.h"
 #include "snmp.h"
 #include "ota.h"
+#include "battdate.h"
 #include "auth.h"
 #include "mbedtls/base64.h"
 #include "nvs.h"
@@ -236,6 +237,12 @@ static esp_err_t get_status(httpd_req_t *req)
                   (unsigned)crashes,
                   (unsigned)esp_get_free_heap_size(),
                   (unsigned)esp_get_minimum_free_heap_size());
+    /* Firmware built for another board (board_check.h): the page says so. */
+    {
+        const char *wf = board_wrong_firmware();
+        if (wf) n += snprintf(AT(n), ROOM(n), "\"wrong_firmware\":\"%s\",", jesc(wf, e1, sizeof(e1)));
+        else    n += snprintf(AT(n), ROOM(n), "\"wrong_firmware\":null,");
+    }
     /* A board on a cable has no Wi-Fi to show; the page hides the section
      * when it sees this. Absent on Wi-Fi boards. */
 #ifdef CONFIG_UPSA_NET_ETHERNET
@@ -287,6 +294,20 @@ static esp_err_t get_status(httpd_req_t *req)
                       jesc(d.battery_mfr_date, e1, sizeof(e1)));
     } else {
         n += snprintf(AT(n), ROOM(n), "\"battery_mfr_date\":null,");
+    }
+    /* Battery fitted and replace-by dates (GitHub #7, battdate.h). */
+    {
+        battdate_t bd;
+        battdate_get(&d, &bd);
+        n += snprintf(AT(n), ROOM(n),
+                      "\"battdate\":{\"fitted\":\"%s\",\"fitted_board\":%s,\"ups_has_date\":%s,"
+                      "\"years\":%u,\"due\":\"%s\",\"due_fixed\":%s,\"clock\":%s,"
+                      "\"overdue\":%s,\"days_left\":%ld},",
+                      jesc(bd.fitted, e1, sizeof(e1)), bd.fitted_board ? "true" : "false",
+                      bd.ups_has_date ? "true" : "false", (unsigned)bd.years,
+                      jesc(bd.due, e2, sizeof(e2)), bd.due_fixed ? "true" : "false",
+                      bd.clock ? "true" : "false", bd.overdue ? "true" : "false",
+                      (long)bd.days_left);
     }
     /* runtime_age_s: how long the UPS's runtime figure has gone unchanged,
      * -1 if never reported. desc: the report descriptor's fingerprint. */
@@ -489,6 +510,11 @@ static esp_err_t get_metrics(httpd_req_t *req)
         .nut_clients = nut_server_clients(),
         .crashes = crash_count(),
     };
+    battdate_t bd;
+    battdate_get(&d, &bd);
+    m.batt_due_known = d.attached && bd.clock && bd.due[0];
+    m.batt_days_left = bd.days_left;
+    m.batt_overdue = bd.overdue;
     httpd_resp_set_type(req, "text/plain; version=0.0.4; charset=utf-8");
     out_begin(req);
     metrics_render(&m, out_emit, NULL);
@@ -1419,6 +1445,41 @@ static esp_err_t post_names(httpd_req_t *req)
     return httpd_resp_send(req, "{\"ok\":true,\"restarting\":true}", HTTPD_RESP_USE_STRLEN);
 }
 
+/* Battery dates (GitHub #7): {"fitted":"YYYY-MM-DD"|"", "years":N,
+ * "due":"YYYY-MM-DD"|""}. Each field is optional: absent leaves it, "" clears
+ * a date. The fitted date is kept here only for a UPS that has none of its
+ * own; for one that does, the page writes it to the UPS (battery.date). */
+static esp_err_t post_battery(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[160];
+    int got = read_body(req, body, sizeof(body));
+    if (got < 0) return ESP_FAIL;               /* the error has been sent */
+    cJSON *root = cJSON_Parse(body);
+    char why[96] = "not JSON";
+    bool ok = false;
+    if (root) {
+        const cJSON *f = cJSON_GetObjectItemCaseSensitive(root, "fitted");
+        const cJSON *y = cJSON_GetObjectItemCaseSensitive(root, "years");
+        const cJSON *u = cJSON_GetObjectItemCaseSensitive(root, "due");
+        if ((f && !cJSON_IsString(f)) || (u && !cJSON_IsString(u)) || (y && !cJSON_IsNumber(y))) {
+            strlcpy(why, "dates must be text and years a number", sizeof(why));
+        } else if (y && (y->valuedouble != (int)y->valuedouble)) {
+            strlcpy(why, "years must be a whole number", sizeof(why));
+        } else {
+            ups_data_t d;
+            ups_hid_get(&d);
+            if (!d.attached) strlcpy(why, "no UPS attached", sizeof(why));
+            else ok = battdate_set(&d, f ? f->valuestring : NULL, y ? (int)y->valuedouble : -1,
+                                   u ? u->valuestring : NULL, why, sizeof(why)) == ESP_OK;
+        }
+    }
+    cJSON_Delete(root);
+    if (!ok) return send_err(req, why);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
 /* Everything about the board itself, for the page's Debug card: what a test
  * board sends the fleet (fleet_diag) plus what only makes sense locally. */
 /* Every NUT variable NUT's own table found on this UPS (ups_vartab.h), with
@@ -1898,7 +1959,7 @@ static esp_err_t route(httpd_req_t *req)
 #else
 #define ROUTES_TLS 0
 #endif
-#define ROUTE_COUNT (31 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
+#define ROUTE_COUNT (32 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
 
 /* Order matters: the server tries these in turn and the wildcard route
  * matches everything, so it has to be last or it swallows the API. */
@@ -1917,6 +1978,7 @@ static const struct { const char *uri; httpd_method_t method; handler_fn fn; } R
     { "/api/ota/install",      HTTP_POST, post_ota_install },
     { "/api/ota/auto",         HTTP_POST, post_ota_auto },
     { "/api/ota/upload",       HTTP_POST, post_ota_upload },
+    { "/api/battery",          HTTP_POST, post_battery },
     { "/api/fleet",            HTTP_POST, post_fleet },
     { "/api/fleet/descriptor", HTTP_POST, post_fleet_descriptor },
     { "/api/network",          HTTP_GET,  get_network },

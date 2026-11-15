@@ -5,6 +5,10 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- Firmware for the wrong board is now reported. A board installed over USB with firmware built for another board (Rev A firmware on a Rev B) says so in red on its page, names the right firmware to install from myupspal.com/flash, and adds "Wrong firmware for this board!" to NUT's `ups.alarm`. Before, it ran on the wrong pins with no sign of why.
+- Battery replacement reminder. Under Controls, the battery's fitted date can be set for every UPS: a UPS that stores one keeps it as before, and for any other UPS the board keeps it. Replace battery sets when it is due, every few years from the fitted date (three unless changed) or on a fixed date. From then on the page says so on the overview and under Power, and NUT reports `ups.alarm` "Battery replacement due!", so Home Assistant and other monitors can alert on it. NUT also gets `battery.date` and `battery.date.maintenance`, and `/metrics` gets `ups_esp32_battery_replace_due` and `ups_esp32_battery_replace_days`.
+## v0.20.3 -- 2026-11-15
+
 - Updates: a board with no internet access can be updated from a file. On the page, Board, Firmware, **install from file** takes the release's `.bin` for the board. It needs the login, and the file gets the same checks as a download: it must be built for this board and, on a board running a release, signed with the project's key.
 - Tailscale (Rev B): the board now keeps up to 64 other devices at a time, up from 16, and a tailnet larger than that no longer locks devices out. Up to 256 more are remembered, and one gets a place as soon as it contacts the board, taking it from a device that is offline or has been idle for 10 minutes. Devices in use are never moved out. Before, the first 16 devices the tailnet listed kept their places for good and the rest could never connect.
 - IPv6: a device on another subnet that the board does not answer over IPv6 is now told so. The page replies with a short "Refused" message saying how to open the board instead, and NUT replies `ERR ACCESS-DENIED`. Both used to close the connection with no reply, which looked like the board had crashed.

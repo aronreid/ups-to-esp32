@@ -3,6 +3,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_flash.h"
+#include "board_check.h"
 #include "sdkconfig.h"
 #if CONFIG_SPIRAM
 #include "freertos/idf_additions.h"
@@ -73,9 +75,29 @@ board_status_t board_status_get(void)
     return s_status;
 }
 
+/* Set once in board_init(), read by the page and NUT (board_check.h). */
+static const char *s_wrong_fw;
+
+const char *board_wrong_firmware(void) { return s_wrong_fw; }
+
 esp_err_t board_init(void)
 {
     ESP_LOGI(TAG, "target: %s", BOARD_NAME);
+
+    /* Is this the board the firmware was built for? (board_check.h) */
+    {
+#if CONFIG_UPSA_BOARD_REV_A || CONFIG_UPSA_BOARD_REVA_OLED
+        int target = BOARD_CHECK_REV_A;
+#elif CONFIG_UPSA_BOARD_REV_B
+        int target = BOARD_CHECK_REV_B;
+#else
+        int target = BOARD_CHECK_OTHER;
+#endif
+        uint32_t flash = 0;
+        if (esp_flash_get_physical_size(NULL, &flash) != ESP_OK) flash = 0;
+        s_wrong_fw = board_check(target, flash);
+        if (s_wrong_fw) ESP_LOGE(TAG, "WRONG FIRMWARE: %s (flash %lu bytes)", s_wrong_fw, (unsigned long)flash);
+    }
 
 #if BOARD_HAS_VBUS_SWITCH
     gpio_config_t en = {
