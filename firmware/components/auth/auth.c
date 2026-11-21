@@ -9,6 +9,7 @@
 #include "freertos/semphr.h"
 #include "lwip/sockets.h"
 #include "netmgr_ap.h"
+#include "netmgr.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -51,8 +52,15 @@ static void hash_pass(const uint8_t salt[AUTH_SALT_LEN], const char *pass,
  * address, or a hash of the whole IPv6 one (authc_src6); 0 if the socket
  * cannot say. A host that takes many IPv6 addresses gets a fresh count with
  * each, as one that aliases IPv4 addresses does: the board-wide limits are
- * the backstop for both. */
-uint32_t auth_src_of_fd(int fd)
+ * the backstop for both. A ROUTED IPv6 client (from another network, GitHub
+ * #20) is keyed on its /64 instead: one host on the internet has 2^64
+ * addresses to rotate through, so per-address counting would never lock it
+ * out. */
+static uint32_t src_of_fd(int fd, bool routed_by_64);
+uint32_t auth_src_of_fd(int fd)  { return src_of_fd(fd, true); }
+uint32_t auth_peer_of_fd(int fd) { return src_of_fd(fd, false); }
+
+static uint32_t src_of_fd(int fd, bool routed_by_64)
 {
     struct sockaddr_storage ss;
     socklen_t sl = sizeof(ss);
@@ -61,7 +69,10 @@ uint32_t auth_src_of_fd(int fd)
     if (v4) return v4;
 #if LWIP_IPV6
     if (ss.ss_family == AF_INET6) {
-        return authc_src6((const uint8_t *)&((struct sockaddr_in6 *)&ss)->sin6_addr);
+        uint8_t a[16];
+        memcpy(a, &((struct sockaddr_in6 *)&ss)->sin6_addr, 16);
+        if (routed_by_64 && !netmgr_sockaddr_local(&ss, sl)) memset(a + 8, 0, 8);   /* its /64 */
+        return authc_src6(a);
     }
 #endif
     return 0;
@@ -74,6 +85,9 @@ esp_err_t auth_init(void)
     s_lock = xSemaphoreCreateMutex();
     if (!s_lock) return ESP_ERR_NO_MEM;
     memset(&s_a, 0, sizeof(s_a));
+    /* Routed IPv6 clients are answered only while a login exists (GitHub
+     * #20, netmgr.h); until this runs they are not answered at all. */
+    netmgr_ip6_login_hook(auth_enabled);
 
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return ESP_OK;   /* nothing saved */

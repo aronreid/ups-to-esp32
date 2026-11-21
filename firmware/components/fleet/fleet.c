@@ -195,6 +195,9 @@ static cJSON *diag_object(void)
     cJSON_AddNumberToObject(g, "ups_port_cycles", l.port_cycles);
     cJSON_AddNumberToObject(g, "ups_port_held", l.port_cycles_held);
     cJSON_AddNumberToObject(g, "ups_came_back", l.came_back);
+    cJSON_AddNumberToObject(g, "ups_ipipe_errs", l.ipipe_errs);
+    cJSON_AddNumberToObject(g, "ups_ipipe_off", l.ipipe_off);
+    cJSON_AddNumberToObject(g, "usb_stray", l.usb_stray);
     cJSON_AddBoolToObject(g, "vbus_fault", board_vbus_fault());
 
     ota_status_t o;
@@ -202,6 +205,7 @@ static cJSON *diag_object(void)
     cJSON_AddStringToObject(g, "ota_latest", o.latest);
     cJSON_AddNumberToObject(g, "ota_state", o.state);
     cJSON_AddBoolToObject(g, "ota_on_trial", o.pending_verify);
+    cJSON_AddBoolToObject(g, "ota_rc", o.rc_opt);
     if (o.error[0]) cJSON_AddStringToObject(g, "ota_error", o.error);
     return g;
 }
@@ -264,6 +268,13 @@ static int send_heartbeat(bool with_stats, bool with_diag)
      * panic's own reason, nothing about the owner. */
     const char *crash = crashlog_last();
     cJSON_AddItemToObject(b, "p_crash", crash[0] ? cJSON_CreateString(crash) : cJSON_CreateNull());
+    /* The owner chose "offer release candidates" on the page (GitHub #23), so
+     * the project can see which boards run an rc by choice. A setting, not a
+     * reading: sent whatever the stats consent. Needs telemetry/supabase-v6.sql
+     * on the server, which accepts it. */
+    ota_status_t o;
+    ota_get(&o);
+    cJSON_AddBoolToObject(b, "p_rc", o.rc_opt);
     /* Explicit null when opted out: the server then clears what it kept. */
     cJSON *st = with_stats ? stats_object(with_diag) : NULL;
     cJSON_AddItemToObject(b, "p_stats", st ? st : cJSON_CreateNull());

@@ -24,6 +24,17 @@
  * From the second attempt in a row, a UPS still connected after the VBUS
  * cycle has the host port powered off and on instead: a real disconnect and
  * a bus reset, the nearest thing to pulling the cable.
+ *
+ * Lost to the port cycle. A UPS normally enumerates again a second or two
+ * after the port powers on. One that does not is not waited for: with no
+ * device there is nothing to poll, so nothing counts as failing and no
+ * further recovery ever runs. An APC Back-UPS BX1600MI came back from 9 port
+ * cycles and stayed away after the 10th, read as "not detected" until the
+ * board was restarted by hand (GitHub issue #5). The board's own restart
+ * brings the USB host up from scratch, which is what brought that UPS back
+ * every time, so after PORT_CYCLE_BACK_US without it the board restarts.
+ * That cannot loop: a restart is only ever asked for by a port cycle, and a
+ * port cycle needs a UPS that attached and answered.
  */
 #ifndef UPSA_LINK_RECOVERY_H
 #define UPSA_LINK_RECOVERY_H
@@ -70,6 +81,18 @@ static inline bool light_poll_full(uint32_t tick)
 static inline bool recover_use_port_cycle(uint32_t attempt)
 {
     return attempt >= 2;
+}
+
+/* How long after the board's own port power cycle the UPS has to enumerate
+ * again before the board restarts. Far beyond the second or two it takes. */
+#define PORT_CYCLE_BACK_US (30LL * 1000 * 1000)
+
+/* Whether a UPS taken off by the board's own port cycle is lost to it.
+ * `since_us` is when the wait began (0: no port cycle is being waited on),
+ * `have_dev` whether a UPS has enumerated since. */
+static inline bool port_cycle_lost(int64_t since_us, int64_t now_us, bool have_dev)
+{
+    return since_us != 0 && !have_dev && now_us - since_us > PORT_CYCLE_BACK_US;
 }
 
 #endif /* UPSA_LINK_RECOVERY_H */

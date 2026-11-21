@@ -91,6 +91,9 @@ typedef struct {
     uint32_t port_cycles;       /* of them, host port power cycles */
     uint32_t port_cycles_held;  /* port cycles not done: a transfer was still out */
     uint32_t came_back;         /* recoveries followed by a good poll */
+    uint32_t ipipe_errs;        /* interrupt endpoint transfers that failed */
+    uint32_t ipipe_off;         /* times listening on it was given up */
+    uint32_t usb_stray;         /* stray host channel interrupts ignored (USB stack) */
 } ups_hid_link_t;
 void ups_hid_link_get(ups_hid_link_t *out);
 
@@ -122,6 +125,11 @@ enum {
     UPS_LL_BACK,            /* answering again. a: recovery attempts */
     UPS_LL_LATE,            /* a parked transfer came back. a: status;
                              * b: seconds it was parked */
+    UPS_LL_ABORT,           /* a parked transfer given up on (GitHub #5).
+                             * a: 0 the USB stack was asked to cancel it,
+                             *    b: seconds it had been parked;
+                             *    1 it came back cancelled, b: seconds the
+                             *    cancel took */
 };
 typedef struct {
     uint32_t t_s;           /* seconds since boot */
@@ -133,6 +141,30 @@ typedef struct {
 #define UPS_LINK_LOG_N 24
 /* Copies up to `cap` events, oldest first; returns how many. */
 size_t ups_hid_link_log(ups_link_event_t *out, size_t cap);
+
+/* The control requests that timed out this boot, the last UPS_STUCK_N of
+ * them, kept apart from the link log so the recovery events that follow a
+ * stuck request cannot push it out. For a UPS that goes quiet (GitHub #5):
+ * whether it is always the same report, after how many answered requests,
+ * and whether it lands next to the UPS's own interrupt reports. Debug card
+ * only, never the check-in. */
+typedef struct {
+    uint32_t t_s;               /* seconds since boot it was sent */
+    uint8_t  bmRequestType;
+    uint8_t  bRequest;
+    uint16_t wValue;            /* for GET/SET_REPORT: report type << 8 | ID */
+    uint16_t wIndex;
+    uint16_t wLength;
+    uint32_t answered;          /* control requests answered since the attach */
+    int32_t  gap_ms;            /* since the previous control request was sent, -1 none */
+    int32_t  ir_before_ms;      /* last interrupt report before it was sent, -1 none */
+    int32_t  ir_after_ms;       /* first interrupt report after it was sent, -1 none yet */
+    int32_t  back_s;            /* it came back this long after it was sent, -1 not yet */
+    uint8_t  cancelled;         /* it came back because the board gave up on it */
+} ups_stuck_req_t;
+#define UPS_STUCK_N 4
+/* Copies up to `cap` entries, oldest first; returns how many. */
+size_t ups_hid_stuck_log(ups_stuck_req_t *out, size_t cap);
 
 /* NUT variables from NUT's per-vendor tables (ups_vartab.h), beyond the fixed
  * set in ups_data_t. Count includes ones not read yet; _get() returns false

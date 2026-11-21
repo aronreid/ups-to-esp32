@@ -75,7 +75,7 @@ has never checked in is on `production`.
 
 | Channel | Offers | Installs |
 |---|---|---|
-| `production` | full releases only, never a release candidate | when you press Install |
+| `production` | full releases only, plus release candidates if you turn on **offer release candidates** | when you press Install |
 | `debug` | the release named for that board, otherwise the latest full release | by itself |
 | `dev` | the newest release of any kind, including release candidates | by itself |
 
@@ -85,8 +85,9 @@ board is placed on them only on purpose.
 
 ## Release candidates
 
-A release candidate (`vX.Y-rcN`) is a pre-release. Production boards never
-see one. Candidates are removed from the release list once the release they
+A release candidate (`vX.Y-rcN`) is a pre-release. A production board is
+offered one only if its owner turns on **offer release candidates** on the
+Board page, next to check daily, and it still waits for Install. Candidates are removed from the release list once the release they
 led to is published, so the list stays a list of releases.
 
 ## Flashing over USB

@@ -150,6 +150,19 @@ int netmgr_ip6_addrs(netmgr_ip6_addr_t *out, int max);
 bool netmgr_sockaddr_ok(const void *sa, unsigned len);
 /* The same for a connected socket. False if it cannot say who is there. */
 bool netmgr_fd_ok(int fd);
+
+/* The same, but on this network only, whatever the routed switch says: for
+ * what must never be done from elsewhere (creating the first login). */
+bool netmgr_sockaddr_local(const void *sa, unsigned len);
+bool netmgr_fd_local(int fd);
+
+/* "Answer IPv6 from other networks" (GitHub #20), off by default. Takes
+ * effect at once, and only while IPv6 is on and a login is set
+ * (netmgr_ip6_routed_active); auth_init() registers the login check. */
+bool netmgr_ip6_routed(void);
+bool netmgr_ip6_routed_active(void);
+esp_err_t netmgr_ip6_routed_set(bool on);
+void netmgr_ip6_login_hook(bool (*has_login)(void));
 /* A client's address as text, IPv4 shown plain even from a v4-mapped one. */
 void netmgr_sockaddr_str(const void *sa, unsigned len, char *out, size_t cap);
 

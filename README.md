@@ -54,6 +54,8 @@ The production board, Rev B. Rev A differs in memory and fuse rating; see
 | UPS input | USB HID Power Device, polled |
 | Metrics | Prometheus `/metrics`, names follow `nut_exporter` |
 | SNMP | v2c, UPS-MIB (RFC 1628), read only, with traps. Off until you set a community. |
+| MQTT | readings and outputs, with Home Assistant discovery. Off until you set a broker. |
+| Outputs | four header pins as switches or buttons you name, for a relay module |
 | Web page | live readings, battery gauge, NUT connection string and UPS controls, over HTTPS |
 | NUT commands | self-test, beeper and shutdown, if your UPS supports them. Shutdown needs `OFF` typed to arm it. |
 
@@ -86,7 +88,10 @@ The production board, Rev B. Rev A differs in memory and fuse rating; see
   the board is at `ups-esp32-XXXX.local`, or at a name you give it.
 - **Updates itself**, signed, with automatic rollback if a new version does not come up.
 - **Recovers on its own** from a Wi-Fi drop or a UPS that stops answering.
-- **Prometheus `/metrics`**, **SNMP** with traps, and an optional OLED display.
+- **Prometheus `/metrics`**, **SNMP** with traps, **MQTT** with Home Assistant discovery,
+  and an optional OLED display.
+- **Four outputs** on the expansion header: switches or buttons you name and wire to a
+  relay module, operated from the page or from Home Assistant.
 
 ## Works with
 
@@ -97,6 +102,7 @@ The production board, Rev B. Rev A differs in memory and fuse rating; see
 | **TrueNAS / unraid** | UPS service in "slave" or network mode, same address and port. |
 | **Linux / Proxmox** | `upsmon` / `upsc ups@ups-esp32-XXXX.local` |
 | **Prometheus** | Scrape `http://ups-esp32-XXXX.local/metrics` directly. Metric names follow `nut_exporter`, so its dashboards and alerts carry over. |
+| **Home Assistant over MQTT** | Turn MQTT on under Connect on the board's Board page and enter your broker (for example the Mosquitto add-on). The UPS and its outputs appear in Home Assistant by themselves. |
 | **LibreNMS, PRTG, Zabbix** | Turn SNMP on under Connect on the board's Board page and set a community. Poll it as a UPS-MIB (RFC 1628) device over SNMP v2c, and give it your trap receiver's address to get on-battery, low-battery and back-on-mains traps. |
 
 Which UPSes work: [`docs/tested-ups.md`](docs/tested-ups.md), or search the

@@ -49,6 +49,11 @@
 #define BOARD_HAS_VBUS_SWITCH   1
 #define BOARD_HAS_VBUS_FAULT    1
 #define BOARD_HAS_STATUS_LEDS   1
+/* The expansion header J5, pins 4 to 7: the four Outputs (components/outputs).
+ * Same pins on Rev A and Rev B. */
+#define BOARD_OUT_PINS          { GPIO_NUM_10, GPIO_NUM_11, GPIO_NUM_12, GPIO_NUM_13 }
+#define BOARD_OUT_HEADER_PIN0   4            /* J5 pin of the first output */
+#define BOARD_HAS_OUTPUTS       1
 /* A display on plain Rev A only with a VCC-first module; Kconfig hides every
  * other way, and this catches an edit to it. */
 #if defined(CONFIG_UPSA_HAVE_OLED) && !defined(CONFIG_UPSA_REVA_OLED_VCC_FIRST)
@@ -76,6 +81,11 @@
 #define BOARD_HAS_VBUS_SWITCH   1
 #define BOARD_HAS_VBUS_FAULT    1
 #define BOARD_HAS_STATUS_LEDS   1
+/* The expansion header J5, pins 4 to 7: the four Outputs (components/outputs).
+ * Same pins on Rev A and Rev B. */
+#define BOARD_OUT_PINS          { GPIO_NUM_10, GPIO_NUM_11, GPIO_NUM_12, GPIO_NUM_13 }
+#define BOARD_OUT_HEADER_PIN0   4            /* J5 pin of the first output */
+#define BOARD_HAS_OUTPUTS       1
 /* This target exists FOR a VCC-first module: Kconfig ties the two together
  * (UPSA_BOARD_REVA_OLED selects UPSA_REVA_OLED_VCC_FIRST), so this catches an
  * edit that lets them drift apart rather than a module that was never fitted. */
@@ -103,6 +113,11 @@
 #define BOARD_HAS_VBUS_SWITCH   1
 #define BOARD_HAS_VBUS_FAULT    1
 #define BOARD_HAS_STATUS_LEDS   1
+/* The expansion header J5, pins 4 to 7: the four Outputs (components/outputs).
+ * Same pins on Rev A and Rev B. */
+#define BOARD_OUT_PINS          { GPIO_NUM_10, GPIO_NUM_11, GPIO_NUM_12, GPIO_NUM_13 }
+#define BOARD_OUT_HEADER_PIN0   4            /* J5 pin of the first output */
+#define BOARD_HAS_OUTPUTS       1
 /* The Rev B build is only right with sdkconfig.defaults.revb loaded. Without
  * it the image is laid out for 4 MB and no PSRAM: it would boot, and never see
  * the flash or memory Rev B exists for. */
@@ -148,6 +163,8 @@
 #define BOARD_HAS_VBUS_SWITCH   0
 #define BOARD_HAS_VBUS_FAULT    0
 #define BOARD_HAS_STATUS_LEDS   0
+/* No Outputs: nothing is known about what a dev board's pins are wired to. */
+#define BOARD_HAS_OUTPUTS       0
 
 #else
 #error "No target board selected. Run idf.py menuconfig -> My UPS Pal board."

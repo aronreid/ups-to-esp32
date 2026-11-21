@@ -82,6 +82,7 @@ typedef enum { REQ_CHECK, REQ_CHECK_AUTO, REQ_INSTALL } req_t;
 #define NVS_KEY_CH     "ota_ch"
 #define NVS_KEY_TGT    "ota_tgt"
 #define NVS_KEY_AI     "ota_ai"
+#define NVS_KEY_RCOPT  "ota_rcopt"   /* the owner's "offer release candidates" */
 #define NVS_KEY_TRY    "ota_try"     /* the release last auto-installed ... */
 #define NVS_KEY_TRIES  "ota_tries"   /* ... and how many times it was tried */
 #define AUTO_TRIES_MAX 2
@@ -232,18 +233,21 @@ static esp_err_t fetch_latest(char *tag, size_t tag_cap, char *url, size_t url_c
 {
     ota_channel_t ch;
     char target[32];
+    bool rc_opt;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     ch = s_st.channel;
     strlcpy(target, s_st.target, sizeof(target));
+    rc_opt = s_st.rc_opt;
     xSemaphoreGive(s_lock);
 
-    /* production: the latest full release. debug: the named release, or the
-     * latest full one if none is named yet. dev: the named release, or the
-     * newest of any kind. */
+    /* production: the latest full release, or with the owner's "offer release
+     * candidates" the newest of any kind (still only offered). debug: the
+     * named release, or the latest full one if none is named yet. dev: the
+     * named release, or the newest of any kind. */
     char api[160];
     if (ch != OTA_CH_PRODUCTION && target[0]) {
         snprintf(api, sizeof(api), GH_TAG "%s", target);
-    } else if (ch == OTA_CH_DEV) {
+    } else if (ch == OTA_CH_DEV || (ch == OTA_CH_PRODUCTION && rc_opt)) {
         char newest[48];
         esp_err_t e = newest_tag(newest, sizeof(newest));
         if (e != ESP_OK) return e;
@@ -936,6 +940,7 @@ esp_err_t ota_start(void)
         size_t len = sizeof(s_st.target);
         if (nvs_get_str(h, NVS_KEY_TGT, s_st.target, &len) != ESP_OK) s_st.target[0] = '\0';
         if (nvs_get_u8(h, NVS_KEY_AI, &v) == ESP_OK) s_st.auto_install = v != 0;
+        if (nvs_get_u8(h, NVS_KEY_RCOPT, &v) == ESP_OK) s_st.rc_opt = v != 0;
         nvs_close(h);
     }
 
@@ -1006,6 +1011,31 @@ esp_err_t ota_set_auto_check(bool enabled)
     s_st.auto_check = enabled;
     xSemaphoreGive(s_lock);
     ESP_LOGI(TAG, "periodic update check %s", enabled ? "enabled" : "disabled");
+    return ESP_OK;
+}
+
+esp_err_t ota_set_rc_opt(bool enabled)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool same = s_st.rc_opt == enabled;
+    xSemaphoreGive(s_lock);
+    if (same) return ESP_OK;
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    nvs_set_u8(h, NVS_KEY_RCOPT, enabled ? 1 : 0);
+    err = nvs_commit(h);
+    nvs_close(h);
+    if (err != ESP_OK) return err;
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_st.rc_opt = enabled;
+    xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "release candidates %s", enabled ? "offered" : "not offered");
+    /* What is on offer just changed: look now. The setting is saved either
+     * way, so a full queue is not this call failing. */
+    (void)enqueue(REQ_CHECK);
     return ESP_OK;
 }
 

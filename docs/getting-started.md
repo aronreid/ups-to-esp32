@@ -75,6 +75,14 @@ IPv6 address: firmware updates come from GitHub, which has no IPv6 address, so I
 stays on. The HTTPS certificate names the board's IPv4 address and `.local` names, so for
 HTTPS over IPv6 open `https://<name>.local/`.
 
+**Answer IPv6 from other networks** (under IPv6, off by default) lets devices on other
+subnets reach the board over IPv6, for a network split into VLANs. Turn it on only if
+your router blocks incoming IPv6 from the internet, as most do. If it does not, anyone
+on the internet can read your UPS over NUT, which needs no password, and can try to
+guess your login, and anything sent over plain http, your password included, is not
+encrypted. It needs a login, and it does nothing while no login is set. The first login
+can only be created from the board's own network.
+
 ## Recovery
 
 | Situation | What to do |

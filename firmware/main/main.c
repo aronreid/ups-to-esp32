@@ -4,12 +4,15 @@
  *
  * Startup order matters:
  *   board   -> GPIO sane, VBUS held off
+ *   outputs -> right after board: the expansion-header outputs back at their
+ *              start-up level before anything slow runs
  *   netmgr  -> Wi-Fi or provisioning AP
  *   webui   -> setup reachable even if the UPS never enumerates
  *   display -> optional OLED, so bring-up messages have somewhere to go
  *   ups_hid -> raises VBUS and starts polling
  *   nut     -> last, so it never serves a snapshot that was never populated
  *   snmp    -> after nut, whose ups.status it reports; off until turned on
+ *   mqtt    -> after nut and outputs, which it publishes; off until turned on
  *   outagelog -> Rev B only; after ups_hid, which it reads, and its quiet hook
  *   history -> Rev B only; after outagelog, whose boot number and clock it uses
  *   tailnet -> Rev B with CONFIG_UPSA_TAILSCALE only; waits for Wi-Fi itself
@@ -20,6 +23,8 @@
 #include "ups_hid.h"
 #include "nut_server.h"
 #include "snmp.h"
+#include "outputs.h"
+#include "mqttlink.h"
 #include "auth.h"
 #include "webui.h"
 #include "ota.h"
@@ -279,6 +284,8 @@ void app_main(void)
     ESP_ERROR_CHECK(auth_init());
 
     ESP_ERROR_CHECK(board_init());
+    /* Never fatal: a board whose outputs will not start still serves NUT. */
+    if ((err = outputs_init()) != ESP_OK) ESP_LOGE(TAG, "outputs did not start: %s", esp_err_to_name(err));
     board_status_set(BOARD_STATUS_BOOTING);
 
     /* No-ops unless CONFIG_UPSA_HAVE_OLED, and tolerant of an absent module. */
@@ -295,6 +302,7 @@ void app_main(void)
     if ((err = nut_server_start(NUT_DEFAULT_PORT)) != ESP_OK) start_failed("NUT server", err);
     /* An extra, like the fleet heartbeat: never start_failed()'s business. */
     if ((err = snmp_start()) != ESP_OK) ESP_LOGE(TAG, "SNMP did not start: %s", esp_err_to_name(err));
+    if ((err = mqttlink_start()) != ESP_OK) ESP_LOGE(TAG, "MQTT did not start: %s", esp_err_to_name(err));
     ota_set_quiet_hook(ups_hid_quiet);   /* no UPS USB traffic while an update writes */
     if ((err = ota_start()) != ESP_OK) start_failed("updates", err);
 #if CONFIG_UPSA_OUTAGE_LOG

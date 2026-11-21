@@ -495,7 +495,8 @@ static const char *echo_word(char *out, size_t cap, const char *name)
  * refused; with one, the connection's USERNAME and PASSWORD must match it. */
 static bool nut_may_write(nut_conn_t *c)
 {
-    switch (auth_nut_write(auth_src_of_fd(c->sock), c->have_user ? c->user : NULL, c->have_pass ? c->pass : NULL)) {
+    uint32_t src = netmgr_fd_local(c->sock) ? auth_src_of_fd(c->sock) : AUTH_SRC_NUT_ROUTED;
+    switch (auth_nut_write(src, c->have_user ? c->user : NULL, c->have_pass ? c->pass : NULL)) {
     case AUTHC_NUT_ALLOW:             return true;
     case AUTHC_NUT_USERNAME_REQUIRED: sendall(c, "ERR USERNAME-REQUIRED\n"); break;
     case AUTHC_NUT_PASSWORD_REQUIRED: sendall(c, "ERR PASSWORD-REQUIRED\n"); break;
@@ -1035,8 +1036,10 @@ static void nut_listen_task(void *arg)
         struct timeval snd = { .tv_sec = NUT_SEND_S };
         setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &snd, sizeof(snd));
 
-        /* The per-peer key: the IPv4 address, or a hash of the whole IPv6 one. */
-        uint32_t peer_ip = auth_src_of_fd(sock);
+        /* The per-peer key: the IPv4 address, or a hash of the whole IPv6
+         * one. Not the lockout's key: that is a routed client's /64, and a
+         * NAS, a server and Home Assistant on one VLAN are three peers. */
+        uint32_t peer_ip = auth_peer_of_fd(sock);
         int same = 0;
         for (size_t i = 0; i < sizeof(s_peer_addr) / sizeof(s_peer_addr[0]); i++)
             if (s_peer_addr[i] == peer_ip) same++;

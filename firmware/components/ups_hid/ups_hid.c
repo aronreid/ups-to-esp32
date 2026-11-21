@@ -97,6 +97,9 @@ static size_t   s_poll_status_n;
 static volatile bool    s_port_off;         /* powered off by us, not yet on */
 static volatile bool    s_port_on_ready;    /* the UPS is closed: power on at s_port_on_at_us */
 static volatile int64_t s_port_on_at_us, s_port_off_since_us;
+/* Since when ups_task has waited for the UPS to enumerate again after our
+ * own port power cycle, 0 when it is not waiting (link_recovery.h). */
+static int64_t s_port_cycle_wait_us;
 
 /* What the debug page shows: ups_hid_link_get(). Under s_lock. */
 static ups_hid_link_t s_link;
@@ -137,6 +140,43 @@ size_t ups_hid_link_log(ups_link_event_t *out, size_t cap)
     }
     portEXIT_CRITICAL(&s_linklog_mux);
     return n;
+}
+
+/* The stuck-request log (ups_hid.h). Written only from ups_task (ctrl_run,
+ * ctrl_reclaim, and ipipe_cb, which that task's event pump runs), read by the
+ * web server: under s_linklog_mux. */
+static ups_stuck_req_t s_stuck[UPS_STUCK_N];
+static uint32_t        s_stuck_n;               /* entries written, ever */
+static uint32_t        s_ctrl_answered;         /* since the attach */
+static int64_t         s_ctrl_prev_us;          /* last control request sent */
+static int64_t         s_stuck_sent_us;         /* the newest entry's send time */
+
+static ups_stuck_req_t *stuck_newest(void)
+{
+    return s_stuck_n ? &s_stuck[(s_stuck_n - 1) % UPS_STUCK_N] : NULL;
+}
+
+size_t ups_hid_stuck_log(ups_stuck_req_t *out, size_t cap)
+{
+    if (!out) return 0;
+    portENTER_CRITICAL(&s_linklog_mux);
+    uint32_t total = s_stuck_n;
+    size_t n = total < UPS_STUCK_N ? total : UPS_STUCK_N;
+    if (n > cap) n = cap;
+    for (size_t i = 0; i < n; i++) out[i] = s_stuck[(total - n + i) % UPS_STUCK_N];
+    portEXIT_CRITICAL(&s_linklog_mux);
+    return n;
+}
+
+/* The first interrupt report since the newest stuck request was sent. */
+static void stuck_note_report(int64_t now_us)
+{
+    portENTER_CRITICAL(&s_linklog_mux);
+    ups_stuck_req_t *e = stuck_newest();
+    if (e && e->ir_after_ms < 0 && e->back_s < 0) {
+        e->ir_after_ms = (int32_t)((now_us - s_stuck_sent_us) / 1000);
+    }
+    portEXIT_CRITICAL(&s_linklog_mux);
 }
 
 /* For the log: when the control transfer now parked was parked, when the
@@ -320,18 +360,88 @@ static void ctrl_cb(usb_transfer_t *xfer)
  * unambiguous. */
 static usb_transfer_t *s_ctrl_parked;
 
+/* A parked transfer this old is given up on (GitHub #5). Some UPSes (an APC
+ * Back-UPS BX1600MI, for one) stop answering one control request for good
+ * while their interrupt reports keep coming: parked for hours, the request
+ * held EP0, so nothing else could be sent, the port could not be cycled and
+ * the device could not be closed, and the UPS read as stale until it was
+ * unplugged. A UPS that is only slow answers within a second or two, so this
+ * is far beyond any late answer seen.
+ *
+ * usb_host_transfer_abort_control() is the project's patch to ESP-IDF's USB
+ * stack (firmware/patches/usb-ep0-abort.patch): the stack halts EP0, hands
+ * the transfer back through its callback with status CANCELED, and makes EP0
+ * ready for a fresh SETUP, as it already does after an EP0 error. The
+ * transfer is freed only once it has come back, as for any parked one. */
+#define CTRL_ABORT_AFTER_US   (20LL * 1000 * 1000)
+/* Asked to cancel, and not handed back in this long: the stack itself is
+ * stuck (its halt waits for the channel without a limit), and the transfer
+ * can never be freed or EP0 used again. Nothing short of a restart recovers
+ * that, and staying up means a UPS that reads as stale until someone
+ * notices. */
+#define CTRL_ABORT_GIVE_UP_US (15LL * 1000 * 1000)
+static int64_t s_ctrl_abort_us;             /* when the cancel was asked, 0 if not */
+static volatile bool s_dev_gone;            /* defined with the client callback, below */
+
+static void ctrl_abort_stale(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (s_ctrl_abort_us) {
+        /* Not if it is back and only waiting to be collected: nobody
+         * collects during a quiet spell, and that is not the stack stuck. */
+        if (now - s_ctrl_abort_us > CTRL_ABORT_GIVE_UP_US && uxSemaphoreGetCount(s_ctrl_done) == 0) {
+            ESP_LOGE(TAG, "a control transfer asked to cancel %llds ago has not come back: "
+                          "the USB stack is stuck, restarting",
+                     (long long)((now - s_ctrl_abort_us) / 1000000));
+            /* Soon after boot it counts against this UPS like a hang
+             * (usb_guard.h), or one that does this every time is a restart
+             * a minute for ever. */
+            usb_guard_note_hung(&s_guard, now);
+            esp_restart();
+        }
+        return;
+    }
+    /* Gone: the stack flushes EP0 itself and the transfer comes back. */
+    if (now - s_ctrl_parked_us < CTRL_ABORT_AFTER_US || !s_dev || s_dev_gone) return;
+    esp_err_t e = usb_host_transfer_abort_control(s_client, s_dev);
+    ESP_LOGW(TAG, "control transfer parked %llds: asked the USB stack to cancel it (%s)",
+             (long long)((now - s_ctrl_parked_us) / 1000000), esp_err_to_name(e));
+    linklog(UPS_LL_ABORT, 0, secs_since(s_ctrl_parked_us));
+    /* Whatever the answer, it is asked once. ESP_ERR_NOT_FOUND means the
+     * stack has already finished with it and the callback is on its way; the
+     * give-up above covers a transfer that then never arrives. */
+    s_ctrl_abort_us = now;
+}
+
 /* Reclaim the parked transfer if it has completed, waiting up to wait_ms.
- * True when nothing is parked any more. */
+ * True when nothing is parked any more. A transfer parked for
+ * CTRL_ABORT_AFTER_US is cancelled first. */
 static bool ctrl_reclaim(int wait_ms)
 {
     if (!s_ctrl_parked) return true;
+    ctrl_abort_stale();
     for (int waited = 0; ; waited += 10) {
         if (xSemaphoreTake(s_ctrl_done, 0) == pdTRUE) {
-            ESP_LOGW(TAG, "late control transfer completed (status %d); freed",
-                     s_ctrl_parked->status);
-            linklog(UPS_LL_LATE, s_ctrl_parked->status, secs_since(s_ctrl_parked_us));
+            bool cancelled = s_ctrl_parked->status == USB_TRANSFER_STATUS_CANCELED;
+            if (cancelled) {
+                ESP_LOGW(TAG, "cancelled control transfer came back; freed, EP0 free again");
+                linklog(UPS_LL_ABORT, 1, secs_since(s_ctrl_abort_us));
+            } else {
+                ESP_LOGW(TAG, "late control transfer completed (status %d); freed",
+                         s_ctrl_parked->status);
+                linklog(UPS_LL_LATE, s_ctrl_parked->status, secs_since(s_ctrl_parked_us));
+            }
+            portENTER_CRITICAL(&s_linklog_mux);
+            ups_stuck_req_t *e = stuck_newest();
+            if (e && e->back_s < 0) {
+                e->back_s = (int32_t)((esp_timer_get_time() - s_stuck_sent_us) / 1000000);
+                e->cancelled = cancelled;
+            }
+            portEXIT_CRITICAL(&s_linklog_mux);
+            if (!cancelled) s_ctrl_answered++;      /* late, but answered */
             usb_host_transfer_free(s_ctrl_parked);
             s_ctrl_parked = NULL;
+            s_ctrl_abort_us = 0;
             return true;
         }
         if (waited >= wait_ms) return false;
@@ -379,16 +489,42 @@ static bool ctrl_pipe_free(void)
 static bool ctrl_run(usb_transfer_t *xfer)
 {
     xSemaphoreTake(s_ctrl_done, 0);         /* nothing else is in flight */
+    int64_t sent_us = esp_timer_get_time();
+    int64_t prev_us = s_ctrl_prev_us;
     if (usb_host_transfer_submit_control(s_client, xfer) != ESP_OK) return false;
+    s_ctrl_prev_us = sent_us;
     /* Transfer callbacks are delivered from usb_host_client_handle_events,
      * which this same task owns. Blocking on the semaphore without pumping
      * events deadlocks: the callback that would give it can never run. So
      * pump while waiting. */
     for (int waited = 0; waited < CTRL_TIMEOUT_MS; waited += 10) {
         usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
-        if (xSemaphoreTake(s_ctrl_done, 0) == pdTRUE) return true;
+        if (xSemaphoreTake(s_ctrl_done, 0) == pdTRUE) {
+            s_ctrl_answered++;
+            return true;
+        }
     }
-    ESP_LOGW(TAG, "control transfer timed out; parked until the UPS answers");
+    const usb_setup_packet_t *sp = (const usb_setup_packet_t *)xfer->data_buffer;
+    ESP_LOGW(TAG, "control transfer timed out (%02x %02x %04x %04x %u, %lu answered before it); "
+                  "parked until the UPS answers", sp->bmRequestType, sp->bRequest, sp->wValue,
+             sp->wIndex, sp->wLength, (unsigned long)s_ctrl_answered);
+    ups_stuck_req_t e = {
+        .t_s = (uint32_t)(sent_us / 1000000),
+        .bmRequestType = sp->bmRequestType, .bRequest = sp->bRequest,
+        .wValue = sp->wValue, .wIndex = sp->wIndex, .wLength = sp->wLength,
+        .answered = s_ctrl_answered,
+        .gap_ms = prev_us ? (int32_t)((sent_us - prev_us) / 1000) : -1,
+        .ir_before_ms = s_ipipe_last_us && s_ipipe_last_us <= sent_us
+                        ? (int32_t)((sent_us - s_ipipe_last_us) / 1000) : -1,
+        .ir_after_ms = s_ipipe_last_us > sent_us
+                       ? (int32_t)((s_ipipe_last_us - sent_us) / 1000) : -1,
+        .back_s = -1,
+    };
+    portENTER_CRITICAL(&s_linklog_mux);
+    s_stuck[s_stuck_n % UPS_STUCK_N] = e;
+    s_stuck_n++;
+    s_stuck_sent_us = sent_us;
+    portEXIT_CRITICAL(&s_linklog_mux);
     s_ctrl_parked = xfer;
     s_ctrl_parked_us = esp_timer_get_time();
     if (!s_ctrl_fail_logged) { linklog(UPS_LL_CTRL_FAIL, 1, 0); s_ctrl_fail_logged = true; }
@@ -576,6 +712,8 @@ static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
         s_live_until_us = esp_timer_get_time() + USB_GUARD_LIVE_US;
         ESP_LOGI(TAG, "USB device attached at address %u", s_dev_addr);
         linklog(UPS_LL_ATTACH, s_dev_addr, 0);
+        s_ctrl_answered = 0;                /* the stuck-request log counts per attach */
+        s_ctrl_prev_us = 0;
         break;
     case USB_HOST_CLIENT_EVENT_DEV_GONE:
         /* Heap is logged on every attach and detach so a leak across
@@ -936,17 +1074,32 @@ static uint8_t          s_ipipe_buf[64];
 static volatile int     s_ipipe_len;
 static bool             s_ipipe_on;
 /* A transfer that ends in an error leaves the endpoint halted in the host
- * controller, and every later submit is refused until it is cleared. That
- * used to end the pipe for the whole attachment after one bus glitch, and
- * with it APC Modbus, whose last readings then stood as current. Now the
- * endpoint is cleared and listening carries on; only IPIPE_ERR_MAX errors
- * with no good transfer between them, each within IPIPE_ERR_SPAN_US of the
- * last, give the pipe up. */
+ * controller, and every later submit is refused until it is cleared.
+ *
+ * For most UPSes the pipe only brings a status change in before the next
+ * poll, so the first error simply ends listening for this attachment and
+ * polling carries every reading. Clearing the endpoint and resubmitting
+ * straight after each error re-arms the host controller's channel in the
+ * same breath as its error, which the USB stack's interrupt handler did not
+ * survive on some UPSes (see firmware/patches/usb-stray-chan-guard.patch).
+ *
+ * APC Modbus rides on the pipe, and without it its readings go (mb_poll), so
+ * with Modbus the endpoint is recovered, gently: the retry waits
+ * IPIPE_RETRY_US, doubling per error up to IPIPE_RETRY_MAX_US, then the
+ * endpoint is halted, flushed and cleared and the transfer resubmitted.
+ * IPIPE_ERR_MAX errors with no good transfer between them, each within
+ * IPIPE_ERR_SPAN_US of the last, give the pipe up. */
 #define IPIPE_ERR_MAX       5
 #define IPIPE_ERR_SPAN_US   (60 * 1000000LL)
+#define IPIPE_RETRY_US      (1000000LL)
+#define IPIPE_RETRY_MAX_US  (8000000LL)
 static volatile bool    s_ipipe_err;
 static int              s_ipipe_errs;
 static int64_t          s_ipipe_err_us;
+static int64_t          s_ipipe_retry_us;   /* Modbus: retry after this; 0 = error not yet seen */
+/* For the debug page and check-in (ups_hid_link_get): this boot's interrupt
+ * transfer errors, and the times listening was given up. ups_task only. */
+static uint32_t         s_ipipe_err_n, s_ipipe_off_n;
 
 static void ipipe_cb(usb_transfer_t *x)
 {
@@ -959,6 +1112,7 @@ static void ipipe_cb(usb_transfer_t *x)
             s_ipipe_len = n;
             s_ipipe_ready = true;
             s_ipipe_last_us = esp_timer_get_time();
+            if (s_ctrl_parked) stuck_note_report(s_ipipe_last_us);
         }
     } else if (xfer_halted(x)) {
         s_ipipe_err = true;
@@ -982,6 +1136,7 @@ static void ipipe_start(void)
     s_ipipe_busy = s_ipipe_ready = false;
     s_ipipe_err = false;
     s_ipipe_errs = 0;
+    s_ipipe_retry_us = 0;
     s_ipipe_on = true;
     ESP_LOGI(TAG, "listening on interrupt endpoint 0x%02x", s_intr_ep);
 }
@@ -990,17 +1145,36 @@ static void ipipe_kick(void)
 {
     if (!s_ipipe_on || s_ipipe_busy || s_dev_gone || !s_dev || s_quiet) return;
     if (s_ipipe_err) {
-        s_ipipe_err = false;
         int64_t now = esp_timer_get_time();
-        if (now - s_ipipe_err_us > IPIPE_ERR_SPAN_US) s_ipipe_errs = 0;
-        s_ipipe_err_us = now;
-        if (++s_ipipe_errs > IPIPE_ERR_MAX) {
-            s_ipipe_on = false;
-            ESP_LOGW(TAG, "interrupt endpoint failed %d times running; not listening", IPIPE_ERR_MAX);
+        if (!s_ipipe_retry_us) {            /* a new error */
+            s_ipipe_err_n++;
+            if (!s_mb) {
+                s_ipipe_err = false;
+                s_ipipe_on = false;
+                s_ipipe_off_n++;
+                ESP_LOGW(TAG, "interrupt transfer failed; not listening (polling carries on)");
+                return;
+            }
+            if (now - s_ipipe_err_us > IPIPE_ERR_SPAN_US) s_ipipe_errs = 0;
+            s_ipipe_err_us = now;
+            if (++s_ipipe_errs > IPIPE_ERR_MAX) {
+                s_ipipe_err = false;
+                s_ipipe_on = false;
+                s_ipipe_off_n++;
+                ESP_LOGW(TAG, "interrupt endpoint failed %d times running; not listening", IPIPE_ERR_MAX);
+                return;
+            }
+            int64_t wait = IPIPE_RETRY_US << (s_ipipe_errs - 1);
+            if (wait > IPIPE_RETRY_MAX_US) wait = IPIPE_RETRY_MAX_US;
+            s_ipipe_retry_us = now + wait;
+            ESP_LOGW(TAG, "interrupt transfer failed; retrying in %d s (%d of %d)",
+                     (int)(wait / 1000000), s_ipipe_errs, IPIPE_ERR_MAX);
             return;
         }
-        ESP_LOGW(TAG, "interrupt transfer failed; clearing the endpoint (%d of %d)",
-                 s_ipipe_errs, IPIPE_ERR_MAX);
+        if (now < s_ipipe_retry_us) return;
+        s_ipipe_err = false;
+        s_ipipe_retry_us = 0;
+        usb_host_endpoint_halt(s_dev, s_intr_ep);   /* already halted by the error: a no-op */
         usb_host_endpoint_flush(s_dev, s_intr_ep);
         usb_host_endpoint_clear(s_dev, s_intr_ep);
     }
@@ -1024,6 +1198,14 @@ static bool ipipe_stop(void)
         }
         usb_host_endpoint_clear(s_dev, s_intr_ep);
         if (s_ipipe_busy) return false;     /* still the stack's: do not free */
+    } else if (s_mb && s_dev && !s_dev_gone && (s_ipipe_err || s_ipipe_retry_us)) {
+        /* Stopped while waiting to retry after an error: the endpoint is
+         * still halted from it, and ipipe_start() forgets that. Left so, the
+         * next transfer is refused and a Modbus UPS loses its readings until
+         * it is enumerated again. Clear it now, as the retry would have. */
+        usb_host_endpoint_halt(s_dev, s_intr_ep);
+        usb_host_endpoint_flush(s_dev, s_intr_ep);
+        usb_host_endpoint_clear(s_dev, s_intr_ep);
     }
     usb_host_transfer_free(s_ipipe);
     s_ipipe = NULL;
@@ -2913,6 +3095,7 @@ static void ups_task(void *arg)
                     s_port_on_ready = true;
                     usb_host_lib_unblock();
                 }
+                s_port_cycle_wait_us = esp_timer_get_time();
             } else {
                 s_recover_attempt = 0;      /* unplugged, by hand or by VBUS */
             }
@@ -2959,7 +3142,27 @@ static void ups_task(void *arg)
                 }
             } else {
                 s_enum_backoff_us = ENUM_RETRY_MIN_US;
+                s_port_cycle_wait_us = 0;       /* back from our port cycle, if any */
                 if (s_guard_level == USB_GUARD_NORMAL) ipipe_start();
+            }
+        }
+
+        /* Our own port power cycle took the UPS off and it has not
+         * enumerated again (link_recovery.h). Nothing below notices: an
+         * empty port is at rest, not failing. Time spent quiet does not
+         * count, since nothing is enumerated then. */
+        if (s_port_cycle_wait_us) {
+            int64_t t = esp_timer_get_time();
+            if (s_quiet) {
+                s_port_cycle_wait_us = t;
+            } else if (port_cycle_lost(s_port_cycle_wait_us, t, s_dev != NULL)) {
+                ESP_LOGE(TAG, "the UPS has not come back %llds after the USB port power "
+                              "cycle: restarting",
+                         (long long)((t - s_port_cycle_wait_us) / 1000000));
+                /* Soon after boot it counts against this UPS like a hang
+                 * (usb_guard.h): the guard then stops the restarts. */
+                usb_guard_note_hung(&s_guard, t);
+                esp_restart();
             }
         }
 
@@ -3657,6 +3860,9 @@ void ups_hid_link_get(ups_hid_link_t *out)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *out = s_link;
     xSemaphoreGive(s_lock);
+    out->ipipe_errs = s_ipipe_err_n;
+    out->ipipe_off = s_ipipe_off_n;
+    out->usb_stray = usb_host_stray_chan_events();
 }
 
 /* The same hang, caught without anyone asking for quiet. Only history and the

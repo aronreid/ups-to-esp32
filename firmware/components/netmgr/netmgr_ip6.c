@@ -42,13 +42,39 @@ static const char *TAG = "net6";
 
 #define NVS_NS      "upsa"
 #define NVS_KEY_IP6 "ip6"
+#define NVS_KEY_IP6R "ip6r"          /* answer routed IPv6 clients (GitHub #20) */
 
 static bool s_on;                    /* the stored setting, read once at boot */
+static bool s_routed;                /* the owner turned on "answer IPv6 from other networks" */
+static bool (*s_has_login)(void);    /* auth_enabled, registered by auth_init() */
 static esp_netif_t *s_netif;         /* the LAN interface: STA or Ethernet */
 
 /* ---- the setting ---------------------------------------------------------- */
 
 bool netmgr_ip6_enabled(void) { return s_on; }
+
+/* Routed IPv6 clients are answered only with IPv6 on, the owner's switch on,
+ * AND a login set. Without a login the switch does nothing: a board with no
+ * login can be claimed by whoever reaches it first. */
+void netmgr_ip6_login_hook(bool (*has_login)(void)) { s_has_login = has_login; }
+bool netmgr_ip6_routed(void) { return s_routed; }
+bool netmgr_ip6_routed_active(void) { return s_on && s_routed && s_has_login && s_has_login(); }
+
+esp_err_t netmgr_ip6_routed_set(bool on)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = on ? nvs_set_u8(h, NVS_KEY_IP6R, 1) : nvs_erase_key(h, NVS_KEY_IP6R);
+    if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    if (err == ESP_OK) {
+        s_routed = on;               /* at once: no restart for this one */
+        ESP_LOGW(TAG, "IPv6 from other networks: %s", on ? "ANSWERED (owner's choice)" : "refused");
+    }
+    return err;
+}
 
 static void restart_cb(void *arg) { esp_restart(); }
 
@@ -120,6 +146,9 @@ void netmgr_ip6_init(void)
     uint8_t v = 0;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         nvs_get_u8(h, NVS_KEY_IP6, &v);
+        uint8_t r = 0;
+        nvs_get_u8(h, NVS_KEY_IP6R, &r);
+        s_routed = r != 0;
         nvs_close(h);
     }
     s_on = v != 0;
@@ -197,7 +226,8 @@ int netmgr_ip6_raw(esp_ip6_addr_t *out, int max)
 
 /* ---- who may talk to us ----------------------------------------------------- */
 
-bool netmgr_sockaddr_ok(const void *sa, unsigned len)
+/* routed: also answer routed clients if the owner's switch is active. */
+static bool peer_ok(const void *sa, unsigned len, bool routed)
 {
     const struct sockaddr *s = sa;
     if (!s || len < (socklen_t)sizeof(sa_family_t)) return false;
@@ -208,15 +238,28 @@ bool netmgr_sockaddr_ok(const void *sa, unsigned len)
     uint8_t mine[LWIP_IPV6_NUM_ADDRESSES][16];
     int n = s_on && s_netif ? esp_netif_get_all_ip6(s_netif, got) : 0;
     for (int i = 0; i < n; i++) memcpy(mine[i], got[i].addr, 16);
-    return netmgr_ip6_peer_local(a, mine, n);
+    return netmgr_ip6_peer_allowed(a, mine, n, routed && netmgr_ip6_routed_active());
+}
+
+bool netmgr_sockaddr_ok(const void *sa, unsigned len) { return peer_ok(sa, len, true); }
+bool netmgr_sockaddr_local(const void *sa, unsigned len) { return peer_ok(sa, len, false); }
+
+static bool fd_peer(int fd, struct sockaddr_storage *ss, socklen_t *sl)
+{
+    *sl = sizeof(*ss);
+    return fd >= 0 && getpeername(fd, (struct sockaddr *)ss, sl) == 0;
 }
 
 bool netmgr_fd_ok(int fd)
 {
-    struct sockaddr_storage ss;
-    socklen_t sl = sizeof(ss);
-    if (fd < 0 || getpeername(fd, (struct sockaddr *)&ss, &sl) != 0) return false;
-    return netmgr_sockaddr_ok(&ss, sl);
+    struct sockaddr_storage ss; socklen_t sl;
+    return fd_peer(fd, &ss, &sl) && netmgr_sockaddr_ok(&ss, sl);
+}
+
+bool netmgr_fd_local(int fd)
+{
+    struct sockaddr_storage ss; socklen_t sl;
+    return fd_peer(fd, &ss, &sl) && netmgr_sockaddr_local(&ss, sl);
 }
 
 void netmgr_sockaddr_str(const void *sa, unsigned len, char *out, size_t cap)

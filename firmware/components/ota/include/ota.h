@@ -91,6 +91,11 @@ typedef struct {
      * debug boards, which are the project's own. Never over a local build,
      * never twice for a release that failed to take. */
     bool  auto_install;
+    /* The owner's own choice, from the page: on a production board, offer
+     * release candidates as well as full releases (GitHub #23). Separate from
+     * the fleet's channel, which never changes it, and it never installs
+     * anything by itself: the owner still presses Install. */
+    bool  rc_opt;
 } ota_status_t;
 
 /* Called with true before an update starts downloading and with false once
@@ -134,6 +139,11 @@ esp_err_t ota_upload_end(bool complete, char *why, size_t why_cap);
 /* Permit or forbid the periodic check. Stored in NVS, so it survives a reboot
  * and an update. Installing still needs a person either way. */
 esp_err_t ota_set_auto_check(bool enabled);
+
+/* Offer release candidates on a production board (rc_opt above). Stored in
+ * NVS; a change triggers a check. Does not make the board a project test
+ * board: it sends no diagnostics and installs nothing by itself. */
+esp_err_t ota_set_rc_opt(bool enabled);
 
 /* From the fleet heartbeat. Persisted, so a board keeps its channel when the
  * server cannot be reached; flash is written only when something changes, and

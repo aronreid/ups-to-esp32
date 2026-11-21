@@ -29,6 +29,8 @@ components/board/ pin maps, VBUS load switch, fault line, button, status LEDs
 components/ups_hid/ USB host, descriptor parsing, feature-report polling
 components/nut_server/ TCP 3493, NUT protocol
 components/snmp/ SNMP v2c agent (UDP 161, UPS-MIB) and trap sender
+components/outputs/ the expansion header's four outputs: switches and buttons
+components/mqttlink/ MQTT with Home Assistant discovery: readings and outputs
 components/webui/ HTTP setup + status + OTA, embedded single page, /metrics
 components/netmgr/ Wi-Fi STA, provisioning SoftAP, reconnect forever, mDNS, names
 components/auth/ the login: hashing, tokens, lockout
@@ -347,9 +349,13 @@ network with no internet route.
 | `/api/snmp` | GET | SNMP settings and counters; never the community |
 | `/api/snmp` | POST | `{agent, traps, community, trap_host, trap_port, location, contact}`, every field optional; an empty community keeps the saved one |
 | `/api/snmp/test` | POST | send a warmStart trap to the saved receiver |
+| `/api/outputs` | GET | each output's settings and state, and the log of recent changes |
+| `/api/outputs` | POST | settings: `{mqtt_control, outputs: [{n, mode, name, active_low, restore, pulse_ms}]}`, every field optional; or an action: `{n, on}` for a Switch, `{n, press: true}` for a Button |
+| `/api/mqtt` | GET | MQTT settings and connection state; never the password |
+| `/api/mqtt` | POST | `{enabled, discovery, host, port, user, pass, clear_pass}`, every field optional; an empty password keeps the saved one, unless the user name is empty too |
 | `/api/names` | GET, POST | the board's name and the UPS's name (see Discovery) |
 | `/api/network` | GET, POST | the fixed IPv4 address; GET also gives `ip6` (the setting) and `ip6_addrs` (`{addr, scope}` each) |
-| `/api/ipv6` | POST | `{ip6: true}` for IPv4 + IPv6, `false` for IPv4 only; the board restarts onto it |
+| `/api/ipv6` | POST | `{ip6: true}` for IPv4 + IPv6, `false` for IPv4 only; the board restarts onto it. `{routed: true}` answers IPv6 clients from other networks (needs a login and IPv6 on; no restart) |
 | `/api/vars` | GET | every NUT variable, as JSON |
 | `/api/descriptor` | GET | the UPS's report descriptor, byte for byte |
 | `/api/modbus` | GET | the last exchanges with an APC Smart-UPS over Modbus, for a bug report |
@@ -720,6 +726,94 @@ has been turned on.
 ```sh
 snmpwalk -v2c -c <community> ups-esp32-XXXX.local 1.3.6.1.2.1.33
 snmptrapd -f -Lo     # with "authCommunity log <community>" in snmptrapd.conf
+```
+
+## Outputs
+
+`components/outputs` turns the expansion header's four GPIOs (J5 pins 4 to 7,
+GPIO10 to GPIO13) into outputs the owner names and uses for whatever they
+like: a relay module that switches a fan or a light, a buzzer, or a
+momentary contact across a wall-button's terminals. Each is set up on the
+Board page, under Outputs, as one of:
+
+| Kind | What it does |
+|---|---|
+| Off | not driven: the pin floats, as at power-up. The default. |
+| Switch | stays on or off until changed. Optionally comes back on after a restart if it was on. |
+| Button | on for a set time (0.1 to 10 seconds, 0.5 by default), then off, like pressing a wall button. |
+
+Each output can be active low, for relay modules that switch on with a low
+input. They are operated from the Controls page and from `/api/outputs`,
+both behind the login, and over MQTT if the owner allows it (see below).
+Nothing else can operate them: not NUT, not SNMP, and not the project's
+check-in.
+
+**Restarts.** A restart does not make an output click. Every driven pin's pad
+is held at its level (`gpio_hold_en`), which lasts through a software restart
+(an update, a crash, the watchdog), and the board sets the same level again
+before it lets go. A planned restart (an update, Restart on the page) first
+releases a Button that is mid-press, and a Button is always off after any
+restart. A Switch comes back off unless "comes back on after a restart" is
+ticked. At power-up the pins float for a few hundred milliseconds until the
+firmware takes them, so use a relay module that stays off while its input is
+not connected.
+
+**Limits.** An output changes at most twice a second, from any source, so a
+script or an automation stuck in a loop cannot chatter a relay. A Button
+cannot be pressed again while a press is still running. Changing an output's
+kind or polarity turns it off. The last 50 changes and refusals, with where
+each came from, are listed under Controls.
+
+**Electrical.** The pins are 3.3 V logic and can drive only a few milliamps.
+Never drive a relay coil directly: use a relay module with its own transistor
+or optocoupler, powered from J5 pin 2 (5 V, about 70 to 90 mA per relay from
+the USB-C supply) and J5 pin 3 (GND). Anything outside the box, mains above
+all, goes through the relay's contacts, never to the pin.
+
+Settings are in NVS namespace `upsa`, so pressing BOOT five times clears them.
+Dev boards have no outputs: nothing is known about what their pins are wired to.
+
+## MQTT
+
+`components/mqttlink` publishes the UPS's readings and the outputs to an MQTT
+broker, with Home Assistant's MQTT discovery, so the UPS and every output show
+up in Home Assistant by themselves (and in anything else that speaks MQTT:
+Node-RED, openHAB). It is a second way out alongside NUT, not a replacement:
+NUT on port 3493 is still what a NAS or `upsmon` should use to shut down.
+
+It is off until the owner turns it on and enters a broker (a host name or
+IPv4 address, port 1883 by default, and a user name and password if the
+broker wants them) on the Board page, under Connect. Plain MQTT, so keep the
+broker on your own network. Topics, under `myupspal/<host name>/`:
+
+| Topic | |
+|---|---|
+| `status` | `online`, or `offline` (the will, sent by the broker if the board drops off) |
+| `ups` | the readings as JSON, every 30 seconds and at once when the UPS's status changes: `status` (NUT's `ups.status`), `on_battery`, `low_battery`, `charge`, `runtime`, `load`, `power`, `input_voltage`, `output_voltage`, `battery_voltage`, `power_estimated`, `model`. A reading the UPS does not give is `null`, and with no UPS answering so are `status`, `on_battery` and `low_battery`: Home Assistant shows them as unknown. |
+| `output/<n>` | `ON` or `OFF`, n = 1 to 4 |
+| `output/<n>/set` | `ON` or `OFF` switches a Switch |
+| `output/<n>/press` | `PRESS` presses a Button |
+
+The board answers `output/<n>/set` and `output/<n>/press` only if "MQTT may
+operate the outputs" is ticked under Outputs: off by default, because anyone
+who can publish to the broker could then switch them. With it off, Home
+Assistant shows each output's state but cannot change it. A command the broker
+replays as retained is ignored: published with the retain flag, it acts once
+when sent, and the copy the broker hands the board at every reconnect does
+nothing.
+
+Discovery messages go under `homeassistant/`, retained, after every connection,
+whenever Home Assistant restarts (its `homeassistant/status` birth
+message), and when an output's settings change. Each output is a `switch`, a `button`, or a read-only
+`binary_sensor`; changing its kind removes the old entity. Untick Home
+Assistant discovery to publish only the topics above.
+
+The client and its buffers (about 20 KB of RAM) exist only once MQTT has been
+turned on.
+
+```sh
+mosquitto_sub -h <broker> -v -t 'myupspal/#'
+mosquitto_pub -h <broker> -t myupspal/ups-esp32-xxxx/output/1/set -m ON
 ```
 
 ## Discovery

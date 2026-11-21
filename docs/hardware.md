@@ -145,6 +145,10 @@ cutting near the antenna or the connectors.
 | 6 | GPIO12 |
 | 7 | GPIO13 |
 
+Pins 4 to 7 are the firmware's four Outputs: switches or buttons set up on the
+board's page, for a relay module or anything else that takes a 3.3 V logic
+input (see Outputs in `docs/firmware.md`).
+
 There is no separate 5 V input header. Pins 2 and 3 of J5 are 5 V and GND, so
 an enclosure can be fed from here. Do not feed J5 while USB-C is plugged in:
 the two 5 V sources are in parallel with no ORing diode, and one supply is

@@ -39,4 +39,21 @@ static inline bool netmgr_ip6_peer_local(const uint8_t peer[16], const void *min
     return false;
 }
 
+/* A routed client (GitHub #20): a global unicast address, 2000::/3, that is
+ * not on this network. Answered only when the owner has turned on "answer
+ * IPv6 from other networks" AND the board has a login (netmgr_ip6.c):
+ * a SLAAC address can be reachable from the internet if the router lets
+ * IPv6 in, and a board with no login could otherwise be claimed from there. */
+static inline bool netmgr_ip6_peer_routed(const uint8_t peer[16])
+{
+    return (peer[0] & 0xe0) == 0x20;
+}
+
+static inline bool netmgr_ip6_peer_allowed(const uint8_t peer[16], const void *mine, int n,
+                                           bool routed_on)
+{
+    if (netmgr_ip6_peer_local(peer, mine, n)) return true;
+    return routed_on && netmgr_ip6_peer_routed(peer);
+}
+
 #endif /* UPSA_NETMGR_IP6_H */

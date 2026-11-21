@@ -5,7 +5,9 @@ the board, and the server never keeps your IP.
 
 ## The check-in
 
-A short check-in (hardware ID, which board or build, firmware version, uptime, why the board last restarted)
+A short check-in (hardware ID, which board or build, firmware version, uptime, why the board last restarted,
+where in the firmware it last crashed if it did,
+and whether you chose to be offered release candidates)
 is on by default so the board can be supported if something goes wrong. The page says
 so, and one click turns it off. It never slows the board down: lowest priority, backs
 off if the server is slow or unreachable, and the board behaves exactly the same either

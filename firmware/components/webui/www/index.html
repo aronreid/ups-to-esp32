@@ -142,6 +142,11 @@ button.btn.warm{background:var(--sun)}
 button.btn.danger{background:var(--bad);color:#fff}
 button.btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
 #snmp-card input:disabled{opacity:.5;cursor:not-allowed}
+.orow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 0;border-top:1px solid var(--line)}
+.orow:first-child{border-top:0}
+.orow b{flex:1 1 140px}
+.oset{border:2px solid var(--line);border-radius:14px;padding:10px 12px;margin:10px 0}
+.oset legend{font-weight:700;padding:0 4px}
 button.link{border:0;background:none;color:var(--dim);font:inherit;font-size:12px;
   text-decoration:underline;cursor:pointer;padding:0}
 .seg{display:flex;gap:4px;background:var(--soft);border:2px solid var(--line);border-radius:99px;
@@ -388,6 +393,12 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
       <div id="controls"></div>
       <p class="note" id="caps-note"></p>
     </div>
+    <div class="card" id="out-card" hidden>
+      <div class="k">Outputs</div>
+      <div id="out-list"></div>
+      <p class="note" id="out-note"></p>
+      <details id="out-logbox"><summary class="note">Recent changes</summary><div id="out-log" class="note"></div></details>
+    </div>
     <div class="card">
       <div class="k">Maintenance</div>
       <p class="note" id="reset-note">If the UPS stops responding, power-cycling its USB interface usually
@@ -435,6 +446,39 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
       <button class="btn pri" id="snmp-save">Save</button>
       <button class="btn" id="snmp-test">Send a test trap</button>
       <p class="note">The test trap is a standard warmStart, so your monitoring tool may log it as "agent restarted". The board does not restart.</p>
+    </details>
+    <details class="card" id="mqtt-card">
+      <summary><span class="k">MQTT</span><span id="mqtt-sum"> </span></summary>
+      <p class="note" style="margin-top:10px">Sends the UPS's readings and the Outputs to an MQTT broker, such as
+        Home Assistant's Mosquitto add-on. With Home Assistant discovery on, the UPS and each output appear in
+        Home Assistant by themselves. This is plain MQTT, so keep the broker on your own network.</p>
+      <label class="chk"><input type="checkbox" id="mqtt-on"> connect to a broker</label>
+      <label class="chk"><input type="checkbox" id="mqtt-disc" checked> Home Assistant discovery</label>
+      <label for="mqtt-host">Broker (host name or IPv4 address)</label>
+      <input id="mqtt-host" maxlength="63" placeholder="e.g. homeassistant.local" autocomplete="off">
+      <label for="mqtt-port">Port</label>
+      <input id="mqtt-port" inputmode="numeric" value="1883" maxlength="5">
+      <label for="mqtt-user">User name <span class="note">(optional)</span></label>
+      <input id="mqtt-user" maxlength="63" autocomplete="off">
+      <label for="mqtt-pass">Password <span class="note" id="mqtt-passnote"></span></label>
+      <input id="mqtt-pass" type="password" maxlength="63" autocomplete="new-password">
+      <p class="note" id="mqtt-stats"></p>
+      <button class="btn pri" id="mqtt-save">Save</button>
+    </details>
+
+    <div class="gh" id="outset-home" hidden><span class="k">Outputs</span><i></i></div>
+    <details class="card" id="outset-card" hidden>
+      <summary><span class="k">Expansion header</span><span id="outset-sum"> </span></summary>
+      <p class="note" style="margin-top:10px">J5 pins 4 to 7 can each be a <b>Switch</b> (stays on or off) or a
+        <b>Button</b> (on for a moment, like pressing a wall button). What they drive is up to you. The pins are
+        3.3 V and can only drive a few milliamps: use a relay module with its own transistor, powered from J5
+        pin 2 (5 V), and pick one that stays off while its input is not connected. Changing an output's kind
+        or polarity turns it off.</p>
+      <div id="outset-rows"></div>
+      <label class="chk"><input type="checkbox" id="out-mqtt"> MQTT may operate the outputs</label>
+      <p class="note">Off: Home Assistant shows them but cannot switch them. On: anyone who can publish to your
+        broker can switch them.</p>
+      <button class="btn pri" id="outset-save">Save</button>
     </details>
 
     <div class="gh"><span class="k">Network</span><i></i></div>
@@ -513,6 +557,13 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
       <label class="chk"><input type="radio" name="v6" id="a6-on"> IPv4 + IPv6</label>
       <p class="note" id="a6-addrs" hidden></p>
       <button class="btn pri" id="a6-save">Save IPv6 setting and restart</button>
+      <div id="a6r" hidden>
+        <label class="chk"><input type="checkbox" id="a6-routed"> Answer IPv6 from other networks</label>
+        <p class="note" id="a6r-note"><b style="color:var(--bad)">Off unless you need it.</b> Turn this on
+          only if your router blocks incoming IPv6 from the internet (most do). If it does not, anyone on
+          the internet can read your UPS over NUT, which needs no password, and can try to guess your
+          login; anything sent over plain http, your password included, is not encrypted. Needs a login.</p>
+      </div>
     </details>
     <details class="card" id="names-card" hidden>
       <summary><span class="k">Names</span><span id="names-sum"> </span></summary>
@@ -1185,11 +1236,12 @@ function show(n,focus){
   $('fw-nudge').hidden=!fwNudge||n==='board';
   setHash(); crumb(); menu(false,focus);
   if(n==='board'&&!document.body.classList.contains('setup')) loadBoard();
+  if(n==='controls') loadOutputs(false);
   window.scrollTo(0,0);
 }
 /* The Board section's rows show their value before they are opened. */
 function loadBoard(){
-  loadNet(); loadSnmp(false);
+  loadNet(); loadSnmp(false); loadMqtt(false); loadOutputs(false);
   if(!$('names-card').open) loadNames();
 }
 /* Wide screens: the menu is a sidebar, not a dialog over the page. */
@@ -1277,7 +1329,8 @@ let otaBuilt=null, fwNudge='';
 function ota(s){
   const o=s.ota; if(!o) return;
   const running=s.version;
-  const key=[o.state,o.latest,o.progress,o.pending,o.auto,o.error,o.refused,o.dev].join('|');
+  const testBoard=!!(s.fleet&&(s.fleet.channel==='dev'||s.fleet.channel==='debug'));
+  const key=[o.state,o.latest,o.progress,o.pending,o.auto,o.error,o.refused,o.dev,o.rc,testBoard].join('|');
   if(key===otaBuilt) return;
   otaBuilt=key;
 
@@ -1288,6 +1341,18 @@ function ota(s){
   };
   const svg=g=>`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff"
       stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${g}</svg>`;
+
+  // "check daily" and "offer release candidates". On the calm card and on the
+  // update card too: with a candidate on offer the calm card is gone, and the
+  // switch that says "turn this off to go back" has to be somewhere.
+  const fwSwitches=`<label title="${testBoard
+          ?'Contacts github.com. This is a project test board, so what it finds installs by itself.'
+          :'Contacts github.com. Never installs anything by itself.'}">
+          <input type="checkbox" id="fw-auto"${o.auto?' checked':''}> check daily
+        </label>
+        ${testBoard?'':`<label title="Also offer release candidates: test versions published before a full release. They are signed like every release and still wait for you to press Install. Turn this off to go back to full releases only.">
+          <input type="checkbox" id="fw-rc"${o.rc?' checked':''}> offer release candidates
+        </label>`}`;
 
   const loud=(bg,icon,title,body,buttons='')=>
     `<div class="hero-card loud" style="--fwbg:${bg}">
@@ -1311,9 +1376,11 @@ function ota(s){
   } else if(o.state===OTA.AVAILABLE && !o.pending){
     fwNudge=`Update ${o.latest} is ready to install`;
     html=loud('#b3261e',ICO.down,'Firmware update available',
-      `<p class="note" style="margin:2px 0 0">Version <b>${esc(o.latest)}</b> is published for this
+      `<p class="note" style="margin:2px 0 0">Version <b>${esc(o.latest)}</b>${
+       /-rc\d/.test(o.latest||'')?', a release candidate,':''} is published for this
        board. You are running <b>${esc(running)}</b>. Nothing installs until you choose to.${o.error?` ${esc(o.error)}.`:''}</p>
-       <div id="fw-notes"></div>`,
+       <div id="fw-notes"></div>
+       <div class="calm" style="margin-top:8px">${fwSwitches}</div>`,
       `<button class="act" id="fw-install">Install ${esc(o.latest)}</button>
        <button class="ghost2" id="fw-check">Check again</button>`);
   } else if(o.state===OTA.DOWNLOADING){
@@ -1355,11 +1422,7 @@ function ota(s){
           · <span${o.state===OTA.FAILED?' style="color:var(--bad)"':''}>${st}</span></span>
         <button id="fw-check">check now</button>
         <button id="fw-upload" title="Install a firmware file you downloaded, for a board with no internet access">install from file</button>
-        <label title="${s.fleet&&(s.fleet.channel==='dev'||s.fleet.channel==='debug')
-          ?'Contacts github.com. This is a project test board, so what it finds installs by itself.'
-          :'Contacts github.com. Never installs anything by itself.'}">
-          <input type="checkbox" id="fw-auto"${o.auto?' checked':''}> check daily
-        </label>
+        ${fwSwitches}
       </div>`;
   }
   $('fw').innerHTML=html;
@@ -1381,6 +1444,12 @@ function ota(s){
   if($('fw-auto'))   $('fw-auto').onchange=async e=>{
     const r=await api('/api/ota/auto',{enabled:e.target.checked});
     toast(r.ok?(e.target.checked?'Will check daily':'Automatic checks off'):'failed');
+    otaBuilt=null; poll();
+  };
+  if($('fw-rc'))     $('fw-rc').onchange=async e=>{
+    const r=await api('/api/ota/auto',{rc:e.target.checked});
+    toast(r.ok?(e.target.checked?'Release candidates will be offered: checking…'
+                                :'Full releases only: checking…'):'failed');
     otaBuilt=null; poll();
   };
 }
@@ -1980,6 +2049,9 @@ async function loadNet(){
   $('a-fields').hidden=!n.static;
   $(n.ip6?'a6-on':'a6-off').checked=true;
   $('a6-save').dataset.was=n.ip6?'1':'';
+  // GitHub #20: only once IPv6 is on, and only with a login.
+  $('a6r').hidden=!n.ip6;
+  $('a6-routed').checked=!!n.ip6_routed;
 }
 $('a-dhcp').onchange=$('a-static').onchange=()=>{ $('a-fields').hidden=!$('a-static').checked; };
 $('a-save').onclick=async()=>{
@@ -2000,6 +2072,18 @@ $('a6-save').onclick=async()=>{
   if(!r.ok){ toast(r.error||'failed'); return; }
   $('sub').textContent=on?'saved, restarting with IPv6 on':'saved, restarting with IPv4 only';
   toast('Restarting');
+};
+
+$('a6-routed').onchange=async e=>{
+  const on=e.target.checked;
+  if(on && !confirm('Answer IPv6 from other networks?\n\n'+
+      'Only if your router blocks incoming IPv6 from the internet. If it does not, anyone on the internet '+
+      'can read your UPS over NUT and try to guess your login, and plain-http traffic is not encrypted.')){
+    e.target.checked=false; return;
+  }
+  let r; try{ r=await api('/api/ipv6',{routed:on}); }catch(err){ r={ok:false,error:NOREACH()}; }
+  if(!r.ok){ e.target.checked=!on; toast(r.error||'failed'); return; }
+  toast(on?'Answering IPv6 from other networks':'IPv6 from this network only');
 };
 
 // The Names card: filled from /api/names when the Board section shows and
@@ -2066,6 +2150,103 @@ $('snmp-save').onclick=async()=>{
   toast(r.ok?'Saved':(r.error||'failed'));
   if(r.ok){ $('snmp-comm').value=''; loadSnmp(false); }
 };
+// The MQTT card: filled from /api/mqtt when opened. The password is never
+// sent to the page; leaving the box empty keeps the saved one.
+async function loadMqtt(fill){
+  let n; try{ n=await (await get('/api/mqtt')).json(); }catch(e){ return; }
+  if(n.ok===false) return;
+  $('mqtt-sum').textContent=!n.enabled?' off':n.connected?' connected':' not connected';
+  $('mqtt-passnote').textContent=n.pass_set?'(saved; leave empty to keep it)':'(optional)';
+  $('mqtt-stats').textContent=!n.enabled?'':n.connected?
+    `Connected, publishing under ${n.base}/. ${n.published} messages sent`+
+    `${n.commands?`, ${n.commands} output commands received`:''}.`:
+    `Not connected${n.last_error?`: ${n.last_error}`:''}. The board keeps trying every 10 seconds.`;
+  if(!fill) return;
+  $('mqtt-on').checked=n.enabled; $('mqtt-disc').checked=n.discovery;
+  $('mqtt-host').value=n.host||''; $('mqtt-port').value=n.port||1883;
+  $('mqtt-user').value=n.user||''; $('mqtt-pass').value='';
+}
+$('mqtt-card').addEventListener('toggle',()=>{ if($('mqtt-card').open) loadMqtt(true); });
+$('mqtt-save').onclick=async()=>{
+  const port=Number($('mqtt-port').value.trim()||1883);
+  const r=await api('/api/mqtt',{enabled:$('mqtt-on').checked,discovery:$('mqtt-disc').checked,
+    host:$('mqtt-host').value.trim(),port,user:$('mqtt-user').value,pass:$('mqtt-pass').value});
+  toast(r.ok?'Saved':(r.error||'failed'));
+  if(r.ok){ $('mqtt-pass').value=''; setTimeout(()=>loadMqtt(false),1500); }
+};
+
+// Outputs: the controls (Controls section) and their settings (Board section),
+// both from /api/outputs. A Button's press shows until it is over.
+const OUT_ACT=['turned off','turned on','pressed'];
+let outTimer=0;
+async function loadOutputs(fill){
+  let d; try{ d=await (await get('/api/outputs')).json(); }catch(e){ return; }
+  if(d.ok===false) return;
+  const avail=!!d.available;
+  $('out-card').hidden=!avail; $('outset-card').hidden=!avail; $('outset-home').hidden=!avail;
+  if(!avail) return;
+  const used=d.outputs.filter(o=>o.mode!=='off');
+  $('outset-sum').textContent=used.length?` ${used.length} set up`:' none set up';
+  $('out-list').innerHTML=used.map(o=>`<div class="orow"><b>${esc(o.name)}</b>`+
+    `<span class="note">${o.mode==='switch'?(o.on?'On':'Off'):(o.on?'Pressing':'Button')} · J5 pin ${o.pin}</span>`+
+    (o.mode==='switch'
+      ?`<button class="btn${o.on?'':' pri'} o-act" data-n="${o.n}" data-on="${o.on?0:1}">Turn ${o.on?'off':'on'}</button>`
+      :`<button class="btn pri o-act" data-n="${o.n}" data-press="1"${o.on?' disabled':''}>Press</button>`)+
+    `</div>`).join('');
+  $('out-note').textContent=used.length?'':'No outputs are set up yet. Set them up under Board, Outputs.';
+  const nm=n=>esc((d.outputs[n-1]||{}).name||`Output ${n}`);
+  const when=e=>e[1]?new Date(e[1]*1000).toLocaleString():`${secs(d.uptime_s-e[0])} ago`;
+  $('out-log').innerHTML=d.log.length?d.log.map(e=>`${when(e)}: ${nm(e[2])} `+
+    `${e[5]?OUT_ACT[e[3]]:`not ${OUT_ACT[e[3]]} (refused)`} from the ${e[4]==='restart'?'restart':e[4]==='mqtt'?'MQTT broker':'page'}`).join('<br>')
+    :'Nothing yet.';
+  clearTimeout(outTimer);
+  if(d.outputs.some(o=>o.mode==='button'&&o.on)) outTimer=setTimeout(()=>loadOutputs(false),400);
+  if(fill){
+    $('out-mqtt').checked=d.mqtt_control;
+    $('outset-rows').innerHTML=d.outputs.map(o=>`<fieldset class="oset" data-n="${o.n}">`+
+      `<legend>Output ${o.n} · J5 pin ${o.pin} (GPIO${o.gpio})</legend>`+
+      `<label>Name</label><input class="o-name" maxlength="23" value="${esc(o.name)}">`+
+      `<label>Kind</label><select class="o-mode">`+
+      ['off','switch','button'].map(m=>`<option value="${m}"${o.mode===m?' selected':''}>${{off:'Off (not driven)',switch:'Switch',button:'Button'}[m]}</option>`).join('')+
+      `</select>`+
+      `<label>Button press, seconds</label><input class="o-pulse" inputmode="decimal" value="${o.pulse_ms/1000}">`+
+      `<label class="chk"><input type="checkbox" class="o-low"${o.active_low?' checked':''}> on drives the pin low (for relay modules that switch on with a low input)</label>`+
+      `<label class="chk"><input type="checkbox" class="o-restore"${o.restore?' checked':''}> a Switch that was on comes back on after a restart</label>`+
+      `</fieldset>`).join('');
+    outModeUi();
+  }
+}
+function outModeUi(){
+  document.querySelectorAll('#outset-rows .oset').forEach(f=>{
+    const m=f.querySelector('.o-mode').value;
+    f.querySelector('.o-pulse').disabled=m!=='button';
+    f.querySelector('.o-restore').disabled=m!=='switch';
+    f.querySelector('.o-low').disabled=m==='off';
+  });
+}
+$('outset-rows').addEventListener('change',e=>{ if(e.target.classList.contains('o-mode')) outModeUi(); });
+$('outset-card').addEventListener('toggle',()=>{ if($('outset-card').open) loadOutputs(true); });
+$('out-list').addEventListener('click',async e=>{
+  const b=e.target.closest('.o-act'); if(!b) return;
+  b.disabled=true;
+  const n=Number(b.dataset.n);
+  const r=await api('/api/outputs',b.dataset.press?{n,press:true}:{n,on:b.dataset.on==='1'});
+  if(!r.ok) toast(r.error||'failed');
+  loadOutputs(false);
+});
+$('outset-save').onclick=async()=>{
+  const outs=[];
+  for(const f of document.querySelectorAll('#outset-rows .oset')){
+    const sec=Number(f.querySelector('.o-pulse').value.replace(',','.'));
+    if(!(sec>=0.1&&sec<=10)){ toast(`Output ${f.dataset.n}: the press must be 0.1 to 10 seconds`); return; }
+    outs.push({n:Number(f.dataset.n),name:f.querySelector('.o-name').value.trim(),
+      mode:f.querySelector('.o-mode').value,active_low:f.querySelector('.o-low').checked,
+      restore:f.querySelector('.o-restore').checked,pulse_ms:Math.round(sec*1000)});
+  }
+  const r=await api('/api/outputs',{mqtt_control:$('out-mqtt').checked,outputs:outs});
+  toast(r.ok?'Saved':(r.error||'failed'));
+  if(r.ok) loadOutputs(true);
+};
 $('snmp-test').onclick=async()=>{
   const r=await api('/api/snmp/test');
   toast(r.ok?'Test trap sent: it arrives as a warmStart; the board did not restart':(r.error||'failed'));
@@ -2089,8 +2270,23 @@ function llText([t,c,a,b,r]){
     7:a===1?'could not close it: the interrupt request would not cancel':`could not close it: a request is still out${llWait(b)}`,
     8:a===1?'port cycle held: the interrupt request would not cancel':`port cycle held: a request is still out${llWait(b)}`,
     9:'USB port powered off and on',10:'enumeration failed',
-    11:`answering again after ${a} recovery attempt(s)`,12:`a waiting request came back after ${secs(b)} (status ${a})`}[c]||`event ${c} ${a} ${b}`;
+    11:`answering again after ${a} recovery attempt(s)`,12:`a waiting request came back after ${secs(b)} (status ${a})`,
+    13:a?`the given-up request came back cancelled after ${secs(b)}; requests can be sent again`
+        :`gave up on a request waiting ${secs(b)}: asked the USB stack to cancel it`}[c]||`event ${c} ${a} ${b}`;
   return `${secs(t)}: ${w}${r?` (×${r+1})`:''}`;
+}
+// One stuck control request (ups_hid.h): [t, bmRequestType, bRequest, wValue,
+// wIndex, wLength, answered, gap ms, last report ms, next report ms, back s,
+// cancelled (the board gave up on it)].
+const hx=(v,n)=>v.toString(16).padStart(n,'0');
+function stText([t,rt,rq,wv,wi,wl,ans,gap,irb,ira,back,cancelled]){
+  const rep={1:'GET_REPORT',9:'SET_REPORT',6:'GET_DESCRIPTOR'}[rq];
+  const kind=rq===1||rq===9?` ${['','input','output','feature'][wv>>8]||'type '+(wv>>8)} report 0x${hx(wv&255,2)}`:'';
+  const what=`${rep||'request 0x'+hx(rq,2)}${kind} (${hx(rt,2)} ${hx(rq,2)} ${hx(wv,4)} ${hx(wi,4)} ${wl})`;
+  const ms=v=>v<0?'—':`${v} ms`;
+  return `${secs(t)}: ${what}, after ${ans} answered; previous request ${ms(gap)} before, `+
+    `interrupt report ${ms(irb)} before / ${ms(ira)} after; ${back<0?'never came back'
+      :cancelled?`never answered: cancelled after ${secs(back)}`:`came back after ${secs(back)}`}`;
 }
 async function loadDebug(s){
   let d; try{ d=await (await get('/api/debug')).json(); }catch(e){ return; }
@@ -2107,12 +2303,13 @@ async function loadDebug(s){
     ['Tasks',d.tasks],['Settings storage',d.nvs],
     ['Up',secs(d.uptime_s)],['Last reset',s.last_reset],['Crashes since flashing',d.crashes],
     ['Last crash',d.last_crash||'none'],
-    ['Tier',`${d.tier}${d.tier_target?' → '+d.tier_target:''}${d.auto_install?' · installs by itself':''}`],
+    ['Tier',`${d.tier}${d.tier_target?' → '+d.tier_target:''}${d.auto_install?' · installs by itself':''}${d.ota_rc?' · release candidates offered':''}`],
     ['Check-ins',`${d.checkins} this boot · last ${secs(d.last_checkin_s_ago)} ago`],
     ['Update',`latest seen ${d.ota_latest||'—'}${d.ota_on_trial?' · new image on trial':''}${d.ota_error?' · '+d.ota_error:''}`],
     ['UPS poll failures',d.ups_poll_failures],['VBUS fault',d.vbus_fault?'YES':'no'],
-    ['UPS link',`${['full polling','light polling (model)','light polling (went quiet)'][d.ups_light]||'—'} · went quiet ${d.ups_went_quiet??'—'}×${d.ups_went_quiet?` (last after ${secs(d.ups_answered_s)})`:''} · recoveries ${d.ups_recoveries??'—'}, ${d.ups_port_cycles??'—'} port${d.ups_port_held?` (${d.ups_port_held} held)`:''}, ${d.ups_came_back??'—'} came back`],
+    ['UPS link',`${['full polling','light polling (model)','light polling (went quiet)'][d.ups_light]||'—'} · went quiet ${d.ups_went_quiet??'—'}×${d.ups_went_quiet?` (last after ${secs(d.ups_answered_s)})`:''} · recoveries ${d.ups_recoveries??'—'}, ${d.ups_port_cycles??'—'} port${d.ups_port_held?` (${d.ups_port_held} held)`:''}, ${d.ups_came_back??'—'} came back${d.ups_ipipe_errs?` · interrupt endpoint ${d.ups_ipipe_errs} error${d.ups_ipipe_errs>1?'s':''}${d.ups_ipipe_off?`, stopped listening ${d.ups_ipipe_off}×`:''}`:''}${d.usb_stray?` · ${d.usb_stray} stray USB interrupt${d.usb_stray>1?'s':''} ignored`:''}`],
     ['UPS link log',(d.ups_log||[]).length?d.ups_log.map(llText):'nothing yet'],
+    ['UPS stuck requests',(d.ups_stuck||[]).length?d.ups_stuck.map(stText):'none'],
   ];
   $('dbg').innerHTML=rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${Array.isArray(v)?v.map(esc).join('<br>'):esc(v??'—')}</dd>`).join('');
   $('dbg-sum').textContent=` ${d.mac} · ${kb(d.heap_free)} free`;
@@ -2163,6 +2360,9 @@ $('reset').onclick=async()=>{
 let authBuilt=null;
 function authUI(a,setup){
   const on=!!a.enabled;
+  // "Answer IPv6 from other networks" needs a login (GitHub #20).
+  $('a6-routed').disabled=!on;
+  $('a6-routed').title=on?'':'Set a login first';
   $('setup-login').hidden = !setup || on;
   $('auth-card').hidden = setup || !on;
   // No login yet, and not in setup: only the create-login screen.

@@ -25,6 +25,14 @@ typedef enum { AUTH_OK, AUTH_BAD, AUTH_LOCKED } auth_result_t;
 /* The lockout key for the peer of a socket (0 if unknown): wrong passwords are
  * counted per source address, so one host cannot lock the others out. */
 uint32_t auth_src_of_fd(int fd);
+/* One key per peer ADDRESS (0 if unknown), for counting a peer's connections:
+ * unlike the lockout key, hosts sharing a routed IPv6 /64 are told apart. */
+uint32_t auth_peer_of_fd(int fd);
+/* The one lockout key every NUT client from another network shares. Web
+ * logins have a board-wide limit behind the per-source one; NUT's password
+ * check has only the per-source one, and a routed host with a /56 has 256
+ * /64s to take a fresh count from. */
+#define AUTH_SRC_NUT_ROUTED 0xFFFFFF01u
 
 esp_err_t auth_init(void);                  /* load from NVS; call after nvs_flash_init */
 bool auth_enabled(void);

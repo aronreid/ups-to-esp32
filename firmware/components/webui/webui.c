@@ -14,6 +14,8 @@
 #endif
 #include "nut_server.h"
 #include "snmp.h"
+#include "outputs.h"
+#include "mqttlink.h"
 #include "ota.h"
 #include "battdate.h"
 #include "auth.h"
@@ -327,7 +329,7 @@ static esp_err_t get_status(httpd_req_t *req)
                   "\"pending\":%s,\"auto\":%s,\"checked\":%s,\"dev\":%s,"
                   "\"error\":\"%s\","
                   "\"refused\":\"%s\",\"channel\":\"%s\",\"target\":\"%s\","
-                  "\"auto_install\":%s},",
+                  "\"auto_install\":%s,\"rc\":%s},",
                   board_vbus_fault() ? "true" : "false",
                   (int)o.state, jesc(o.latest, e1, sizeof(e1)), o.progress,
                   o.pending_verify ? "true" : "false",
@@ -337,7 +339,8 @@ static esp_err_t get_status(httpd_req_t *req)
                   jesc(o.error, e2, sizeof(e2)), jesc(o.refused, e3, sizeof(e3)),
                   jesc(ota_channel_name(o.channel), e5, sizeof(e5)),
                   jesc(o.target, e4, sizeof(e4)),
-                  o.auto_install ? "true" : "false");
+                  o.auto_install ? "true" : "false",
+                  o.rc_opt ? "true" : "false");
     /* Where the last crash happened: the panic's reason and a backtrace to
      * decode against the release's ELF. "" if none has been recorded. */
     n += snprintf(AT(n), ROOM(n), "\"last_crash\":\"%s\",",
@@ -811,6 +814,14 @@ static esp_err_t post_auth_set(httpd_req_t *req)
 {
     /* Creating the first login needs no login; changing it does. */
     if (auth_enabled() ? !may_write(req) : !origin_ok(req)) return ESP_OK;
+    /* The first login only from this network, never from a routed IPv6
+     * client (GitHub #20): whoever creates it owns the board. The routed
+     * switch is inactive without a login anyway; this holds regardless. */
+    if (!auth_enabled() && !netmgr_fd_local(httpd_req_to_sockfd(req))) {
+        deny(req, "403 Forbidden",
+             "{\"ok\":false,\"error\":\"create the login from a device on the board's own network\"}");
+        return ESP_OK;
+    }
     char body[192];
     cJSON *root = read_json(req, body, sizeof(body));
     /* ESP_FAIL makes the server close the connection. ESP_OK would make it
@@ -1345,12 +1356,14 @@ static esp_err_t get_network(httpd_req_t *req)
     int n = snprintf(out, sizeof(out),
              "{\"static\":%s,\"ip\":\"%s\",\"mask\":\"%s\",\"gw\":\"%s\",\"dns\":\"%s\","
              "\"fell_back\":%s,\"current\":{\"static\":%s,\"ip\":\"%s\",\"mask\":\"%s\","
-             "\"gw\":\"%s\",\"dns\":\"%s\"},\"ip6\":%s,\"ip6_addrs\":[",
+             "\"gw\":\"%s\",\"dns\":\"%s\"},\"ip6\":%s,\"ip6_routed\":%s,"
+             "\"ip6_routed_active\":%s,\"ip6_addrs\":[",
              c.is_static ? "true" : "false", jesc(c.ip, a, sizeof(a)), jesc(c.mask, b, sizeof(b)),
              jesc(c.gw, d, sizeof(d)), jesc(c.dns, e, sizeof(e)), fell_back ? "true" : "false",
              cur.is_static ? "true" : "false", jesc(cur.ip, f, sizeof(f)),
              jesc(cur.mask, g, sizeof(g)), jesc(cur.gw, h, sizeof(h)), jesc(cur.dns, i, sizeof(i)),
-             netmgr_ip6_enabled() ? "true" : "false");
+             netmgr_ip6_enabled() ? "true" : "false", netmgr_ip6_routed() ? "true" : "false",
+             netmgr_ip6_routed_active() ? "true" : "false");
     /* The addresses only lwIP wrote: hex digits, colons and dots. */
     netmgr_ip6_addr_t v6[4];
     int k = netmgr_ip6_addrs(v6, 4);
@@ -1390,12 +1403,23 @@ static esp_err_t post_ipv6(httpd_req_t *req)
     if (got < 0) return ESP_FAIL;
     cJSON *root = cJSON_Parse(body);
     const cJSON *v = root ? cJSON_GetObjectItemCaseSensitive(root, "ip6") : NULL;
-    bool ok = cJSON_IsBool(v);
-    bool on = cJSON_IsTrue(v);
+    const cJSON *r = root ? cJSON_GetObjectItemCaseSensitive(root, "routed") : NULL;
+    bool bad = (!v && !r) || (v && !cJSON_IsBool(v)) || (r && !cJSON_IsBool(r));
+    bool on = cJSON_IsTrue(v), routed = cJSON_IsTrue(r);
     cJSON_Delete(root);
-    if (!ok) return send_err(req, "ip6 must be true or false");
-    if (netmgr_ip6_set(on) != ESP_OK) return send_err(req, "could not save the setting");
+    if (bad) return send_err(req, "ip6 and routed must be true or false");
+    /* "Answer IPv6 from other networks" (GitHub #20): only with a login and
+     * IPv6 on; takes effect at once. */
+    if (r) {
+        if (routed && !auth_enabled()) return send_err(req, "set a login first");
+        if (routed && !(v ? on : netmgr_ip6_enabled())) return send_err(req, "turn IPv6 on first");
+        if (netmgr_ip6_routed_set(routed) != ESP_OK) return send_err(req, "could not save the setting");
+    }
     httpd_resp_set_type(req, "application/json");
+    if (!v || on == netmgr_ip6_enabled()) {
+        return httpd_resp_send(req, "{\"ok\":true,\"restarting\":false}", HTTPD_RESP_USE_STRLEN);
+    }
+    if (netmgr_ip6_set(on) != ESP_OK) return send_err(req, "could not save the setting");
     return httpd_resp_send(req, "{\"ok\":true,\"restarting\":true}", HTTPD_RESP_USE_STRLEN);
 }
 
@@ -1548,6 +1572,24 @@ static esp_err_t get_debug(httpd_req_t *req)
             cJSON_AddItemToArray(arr, e);
         }
     }
+    /* The control requests that got stuck (ups_hid.h), oldest first:
+     * [seconds since boot, bmRequestType, bRequest, wValue, wIndex, wLength,
+     *  answered since attach, ms since the previous request, ms since the last
+     *  interrupt report, ms to the next one, seconds until it came back]. */
+    {
+        ups_stuck_req_t st[UPS_STUCK_N];
+        size_t n = ups_hid_stuck_log(st, UPS_STUCK_N);
+        cJSON *arr = cJSON_AddArrayToObject(o, "ups_stuck");
+        for (size_t i = 0; arr && i < n; i++) {
+            const double v[12] = { st[i].t_s, st[i].bmRequestType, st[i].bRequest,
+                                   st[i].wValue, st[i].wIndex, st[i].wLength,
+                                   st[i].answered, st[i].gap_ms, st[i].ir_before_ms,
+                                   st[i].ir_after_ms, st[i].back_s, st[i].cancelled };
+            cJSON *e = cJSON_CreateDoubleArray(v, 12);
+            if (!e) break;
+            cJSON_AddItemToArray(arr, e);
+        }
+    }
     nvs_stats_t ns;
     if (nvs_get_stats(NULL, &ns) == ESP_OK) {
         snprintf(s, sizeof(s), "%u of %u entries", (unsigned)ns.used_entries,
@@ -1566,6 +1608,11 @@ static esp_err_t get_debug(httpd_req_t *req)
     ota_get(&ot);
     cJSON_AddStringToObject(o, "tier", ota_channel_name(ot.channel));
     cJSON_AddStringToObject(o, "tier_target", ot.target);
+    cJSON_AddBoolToObject(o, "ota_rc", ot.rc_opt);
+    if (outputs_available()) {
+        cJSON_AddNumberToObject(o, "out_levels", outputs_levels());
+        cJSON_AddNumberToObject(o, "out_boot", outputs_boot_levels());
+    }
     cJSON_AddBoolToObject(o, "auto_install", ot.auto_install);
     fleet_status_t f;
     fleet_get(&f);
@@ -1588,9 +1635,13 @@ static esp_err_t post_ota_auto(httpd_req_t *req)
     int got = read_body(req, body, sizeof(body));
     if (got < 0) return ESP_FAIL;               /* the error has been sent */
 
+    /* {"enabled":bool} is the daily check; {"rc":bool} is "offer release
+     * candidates" (GitHub #23). One route for both: the route table is full. */
     cJSON *root = cJSON_Parse(body);
     const cJSON *en = root ? cJSON_GetObjectItemCaseSensitive(root, "enabled") : NULL;
+    const cJSON *rc = root ? cJSON_GetObjectItemCaseSensitive(root, "rc") : NULL;
     esp_err_t err = cJSON_IsBool(en) ? ota_set_auto_check(cJSON_IsTrue(en))
+                  : cJSON_IsBool(rc) ? ota_set_rc_opt(cJSON_IsTrue(rc))
                                      : ESP_ERR_INVALID_ARG;
     cJSON_Delete(root);
 
@@ -1727,6 +1778,191 @@ static esp_err_t post_snmp_test(httpd_req_t *req)
     if (!may_write(req)) return ESP_OK;
     char why[96] = "";
     if (snmp_send_test(why, sizeof(why)) != ESP_OK) return send_err(req, why);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
+/* ---- Outputs (the expansion header's four pins) ---------------------------
+ * GET: the settings, each output's state and the press log. POST: either the
+ * settings ({mqtt_control, outputs:[{n, mode, name, active_low, restore,
+ * pulse_ms}]}, every field optional) or an action ({n, on} for a Switch,
+ * {n, press:true} for a Button). One route for both keeps the table small. */
+static esp_err_t get_outputs(httpd_req_t *req)
+{
+    if (!may_read(req)) return ESP_OK;
+    out_cfg_t c;
+    outputs_get_cfg(&c);
+    const size_t cap = 4096;
+    char *out = malloc(cap);
+    out_log_t *lg = malloc(sizeof(out_log_t) * OUT_LOG_N);
+    if (!out || !lg) {
+        free(out);
+        free(lg);
+        return send_err(req, "out of memory");
+    }
+    size_t o = (size_t)snprintf(out, cap, "{\"available\":%s,\"mqtt_control\":%s,\"outputs\":[",
+                                outputs_available() ? "true" : "false", c.mqtt_control ? "true" : "false");
+    for (int i = 0; i < OUT_N && o < cap; i++) {
+        char nm[OUT_NAME_MAX * 2];
+        o += (size_t)snprintf(out + o, cap - o,
+                              "%s{\"n\":%d,\"pin\":%d,\"gpio\":%d,\"mode\":\"%s\",\"name\":\"%s\","
+                              "\"active_low\":%s,\"restore\":%s,\"pulse_ms\":%u,\"on\":%s}",
+                              i ? "," : "", i + 1, outputs_header_pin(i), outputs_gpio(i),
+                              out_mode_name(c.pin[i].mode), jesc(c.pin[i].name, nm, sizeof(nm)),
+                              c.pin[i].active_low ? "true" : "false", c.pin[i].restore ? "true" : "false",
+                              c.pin[i].pulse_ms, outputs_is_on(i) ? "true" : "false");
+    }
+    int n = outputs_log(lg, OUT_LOG_N);
+    if (o < cap) o += (size_t)snprintf(out + o, cap - o, "],\"log\":[");
+    for (int k = 0; k < n && o < cap; k++) {
+        o += (size_t)snprintf(out + o, cap - o, "%s[%lu,%lld,%d,%d,\"%s\",%d]", k ? "," : "",
+                              (unsigned long)lg[k].up_s, (long long)lg[k].epoch, lg[k].idx + 1,
+                              lg[k].act, out_src_name(lg[k].src), lg[k].ok);
+    }
+    if (o < cap) o += (size_t)snprintf(out + o, cap - o, "],\"uptime_s\":%lu}",
+                                      (unsigned long)(esp_timer_get_time() / 1000000));
+    free(lg);
+    if (o >= cap) {
+        free(out);
+        return send_err(req, "too much to send");
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_send(req, out, (ssize_t)o);
+    free(out);
+    return err;
+}
+
+static esp_err_t post_outputs(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[1024];
+    cJSON *root = read_json(req, body, sizeof(body));
+    if (!root) return ESP_FAIL;
+    char why[160] = "";
+    esp_err_t err = ESP_OK;
+    const cJSON *jn = cJSON_GetObjectItemCaseSensitive(root, "n");
+    if (cJSON_IsNumber(jn)) {
+        /* An action. */
+        int i = jn->valueint - 1;
+        const cJSON *on = cJSON_GetObjectItemCaseSensitive(root, "on");
+        const cJSON *press = cJSON_GetObjectItemCaseSensitive(root, "press");
+        if (cJSON_IsBool(on)) err = outputs_set(i, cJSON_IsTrue(on), OUT_SRC_PAGE, why, sizeof(why));
+        else if (cJSON_IsTrue(press)) err = outputs_press(i, OUT_SRC_PAGE, why, sizeof(why));
+        else { err = ESP_ERR_INVALID_ARG; strlcpy(why, "say on or press", sizeof(why)); }
+    } else {
+        /* Settings. */
+        out_cfg_t c;
+        outputs_get_cfg(&c);
+        const cJSON *mc = cJSON_GetObjectItemCaseSensitive(root, "mqtt_control");
+        if (cJSON_IsBool(mc)) c.mqtt_control = cJSON_IsTrue(mc);
+        const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "outputs");
+        const cJSON *it;
+        cJSON_ArrayForEach(it, arr) {
+            const cJSON *n = cJSON_GetObjectItemCaseSensitive(it, "n");
+            if (!cJSON_IsNumber(n) || n->valueint < 1 || n->valueint > OUT_N) {
+                err = ESP_ERR_INVALID_ARG;
+                strlcpy(why, "no such output", sizeof(why));
+                break;
+            }
+            out_pin_cfg_t *p = &c.pin[n->valueint - 1];
+            const char *mode = jstr(it, "mode");
+            if (mode) {
+                int m = out_mode_parse(mode);
+                if (m < 0) { err = ESP_ERR_INVALID_ARG; strlcpy(why, "unknown mode", sizeof(why)); break; }
+                p->mode = (uint8_t)m;
+            }
+            const char *name = jstr(it, "name");
+            if (name) {
+                if (strlen(name) >= sizeof(p->name)) {
+                    err = ESP_ERR_INVALID_ARG;
+                    strlcpy(why, "a name is too long", sizeof(why));
+                    break;
+                }
+                strlcpy(p->name, name, sizeof(p->name));
+            }
+            const cJSON *al = cJSON_GetObjectItemCaseSensitive(it, "active_low");
+            if (cJSON_IsBool(al)) p->active_low = cJSON_IsTrue(al);
+            const cJSON *rs = cJSON_GetObjectItemCaseSensitive(it, "restore");
+            if (cJSON_IsBool(rs)) p->restore = cJSON_IsTrue(rs);
+            const cJSON *pm = cJSON_GetObjectItemCaseSensitive(it, "pulse_ms");
+            if (pm) {
+                if (!cJSON_IsNumber(pm) || pm->valuedouble < OUT_PULSE_MIN_MS ||
+                    pm->valuedouble > OUT_PULSE_MAX_MS) {
+                    err = ESP_ERR_INVALID_ARG;
+                    strlcpy(why, "the press must be 0.1 to 10 seconds", sizeof(why));
+                    break;
+                }
+                p->pulse_ms = (uint16_t)pm->valuedouble;
+            }
+        }
+        if (err == ESP_OK) err = outputs_set_cfg(&c, why, sizeof(why));
+    }
+    cJSON_Delete(root);
+    if (err != ESP_OK) return send_err(req, why[0] ? why : "could not do that");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
+/* ---- MQTT ------------------------------------------------------------------
+ * The password is never sent to the page: pass_set says whether one is saved. */
+static esp_err_t get_mqtt(httpd_req_t *req)
+{
+    if (!may_read(req)) return ESP_OK;
+    mqtt_cfg_t c;
+    mqttlink_status_t st;
+    mqttlink_get_cfg(&c);
+    mqttlink_get_status(&st);
+    char out[640], h[MQTT_HOST_MAX * 2], u[MQTT_USER_MAX * 2], e[136], b[MQTT_BASE_MAX * 2];
+    snprintf(out, sizeof(out),
+             "{\"enabled\":%s,\"discovery\":%s,\"host\":\"%s\",\"port\":%u,\"user\":\"%s\","
+             "\"pass_set\":%s,\"connected\":%s,\"connects\":%lu,\"published\":%lu,\"commands\":%lu,"
+             "\"last_error\":\"%s\",\"base\":\"%s\"}",
+             c.enabled ? "true" : "false", c.discovery ? "true" : "false",
+             jesc(c.host, h, sizeof(h)), c.port, jesc(c.user, u, sizeof(u)),
+             c.pass[0] ? "true" : "false", st.connected ? "true" : "false",
+             (unsigned long)st.connects, (unsigned long)st.published, (unsigned long)st.commands,
+             jesc(st.last_error, e, sizeof(e)), jesc(st.base, b, sizeof(b)));
+    memset(&c, 0, sizeof(c));
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+}
+
+/* {enabled, discovery, host, port, user, pass, clear_pass}: every field
+ * optional; an absent or empty password keeps the saved one. */
+static esp_err_t post_mqtt(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[512];
+    cJSON *root = read_json(req, body, sizeof(body));
+    memset(body, 0, sizeof(body));             /* it held the password */
+    if (!root) return ESP_FAIL;
+    mqtt_cfg_t c;
+    mqttlink_get_cfg(&c);
+    c.pass[0] = '\0';                          /* empty: keep the saved one */
+    const cJSON *en = cJSON_GetObjectItemCaseSensitive(root, "enabled");
+    const cJSON *di = cJSON_GetObjectItemCaseSensitive(root, "discovery");
+    const cJSON *port = cJSON_GetObjectItemCaseSensitive(root, "port");
+    if (cJSON_IsBool(en)) c.enabled = cJSON_IsTrue(en);
+    if (cJSON_IsBool(di)) c.discovery = cJSON_IsTrue(di);
+    bool clear = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "clear_pass"));
+    bool too_long = false, bad_port = false;
+    copy_str(root, "host", c.host, sizeof(c.host), &too_long);
+    copy_str(root, "user", c.user, sizeof(c.user), &too_long);
+    copy_str(root, "pass", c.pass, sizeof(c.pass), &too_long);
+    if (port) {
+        if (cJSON_IsNumber(port) && port->valuedouble >= 1 && port->valuedouble <= 65535 &&
+            port->valuedouble == (double)(int)port->valuedouble) c.port = (uint16_t)port->valueint;
+        else bad_port = true;
+    }
+    cJSON_Delete(root);
+    char why[120] = "";
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (too_long) strlcpy(why, "a field is too long", sizeof(why));
+    else if (bad_port) strlcpy(why, "the port must be 1 to 65535", sizeof(why));
+    else err = mqttlink_set_cfg(&c, clear, why, sizeof(why));
+    memset(&c, 0, sizeof(c));
+    if (err != ESP_OK) return send_err(req, why[0] ? why : "could not save the settings");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
 }
@@ -1959,7 +2195,7 @@ static esp_err_t route(httpd_req_t *req)
 #else
 #define ROUTES_TLS 0
 #endif
-#define ROUTE_COUNT (32 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
+#define ROUTE_COUNT (36 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
 
 /* Order matters: the server tries these in turn and the wildcard route
  * matches everything, so it has to be last or it swallows the API. */
@@ -1995,6 +2231,10 @@ static const struct { const char *uri; httpd_method_t method; handler_fn fn; } R
     { "/api/snmp",             HTTP_GET,  get_snmp },
     { "/api/snmp",             HTTP_POST, post_snmp },
     { "/api/snmp/test",        HTTP_POST, post_snmp_test },
+    { "/api/outputs",          HTTP_GET,  get_outputs },
+    { "/api/outputs",          HTTP_POST, post_outputs },
+    { "/api/mqtt",             HTTP_GET,  get_mqtt },
+    { "/api/mqtt",             HTTP_POST, post_mqtt },
 #if CONFIG_UPSA_TAILSCALE
     { "/api/tailscale",        HTTP_POST, post_tailscale },
 #endif
