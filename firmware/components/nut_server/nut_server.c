@@ -68,7 +68,12 @@ typedef struct { int sock; uint32_t peer; } nut_accepted_t;
  * hash, INSTCMD and SET VAR are queued to ups_task (ups_hid_command ->
  * call_task), readings come from ups_hid's in-RAM snapshot, the certificate
  * is read from RAM (tlscert_get), and OTA only counts the request
- * (ota_note_request_served). Without PSRAM (Rev A) there are fewer workers,
+ * (ota_note_request_served). That list was wrong once: battdate_get() read
+ * its record from NVS on a miss, and a client listing variables restarted
+ * the board (2026-11-23). It answers from RAM here now (battdate.c,
+ * may_read_flash). Anything new a client can reach that keeps settings must
+ * do the same; creating a flash mapping counts as a flash operation too.
+ * tools/test/test_psram_stack_flash.py checks this file. Without PSRAM (Rev A) there are fewer workers,
  * in internal RAM, made only as clients arrive. */
 #if CONFIG_SPIRAM
 #define NUT_WORKERS      6

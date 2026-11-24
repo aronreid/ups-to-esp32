@@ -182,6 +182,26 @@ void      ota_tls_give(void);
  * that. Associating proves the radio works, nothing more. */
 bool      ota_confirm(void);
 
+/* The owner says the image is good, from the page (GitHub #25), so a restart
+ * they need now (a new address, IPv6, a name) does not take them back to the
+ * old version. Their pressing a button on the page is itself the evidence
+ * ota_confirm() waits for, but not in the first OTA_KEEP_MIN_UPTIME_S: a crash
+ * on the first request, the first update check (a minute in, the largest
+ * allocation this firmware makes) and the 60 s USB-hang restart all still get
+ * their rollback. A fault that first shows between then and the five minutes
+ * ota_confirm() waits is not covered once the owner keeps: that is the trade
+ * they are making, and the page says so.
+ * ESP_OK when the image is (or already was) confirmed, ESP_ERR_INVALID_STATE
+ * while too early or before ota_start(), ESP_FAIL if marking it failed. */
+#define OTA_KEEP_MIN_UPTIME_S  120
+esp_err_t ota_keep(void);
+
+/* Seconds until ota_confirm() confirms on uptime alone (it also wants three
+ * served requests, which a page being looked at supplies at once), and until
+ * ota_keep() is allowed. Both 0 when nothing is on trial. */
+uint32_t  ota_trial_left_s(void);
+uint32_t  ota_keep_in_s(void);
+
 /* Evidence that the web server is not merely listening but answering. Called
  * by the HTTP layer on each completed request, by the NUT server, by the SNMP
  * agent on each answer to a known community and by /metrics: whichever of

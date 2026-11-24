@@ -318,9 +318,14 @@ static esp_err_t get_status(httpd_req_t *req)
                   (long long)(d.runtime_changed_us
                               ? (esp_timer_get_time() - d.runtime_changed_us) / 1000000 : -1),
                   jesc(d.desc_hash, e1, sizeof(e1)), (unsigned)d.desc_len);
+    uint16_t test_n;
+    bool test_seen;
+    ups_hid_test_seen(&test_n, &test_seen);
     n += snprintf(AT(n), ROOM(n),
-                  "\"caps\":%lu,\"beeper\":%u,\"test_result\":%u",
-                  (unsigned long)d.caps, d.beeper, d.test_result);
+                  "\"caps\":%lu,\"beeper\":%u,\"test_result\":%u,"
+                  "\"test_n\":%u,\"test_seen\":%s",
+                  (unsigned long)d.caps, d.beeper, d.test_result,
+                  (unsigned)test_n, test_seen ? "true" : "false");
     ota_status_t o;
     ota_get(&o);
     n += snprintf(AT(n), ROOM(n),
@@ -329,7 +334,8 @@ static esp_err_t get_status(httpd_req_t *req)
                   "\"pending\":%s,\"auto\":%s,\"checked\":%s,\"dev\":%s,"
                   "\"error\":\"%s\","
                   "\"refused\":\"%s\",\"channel\":\"%s\",\"target\":\"%s\","
-                  "\"auto_install\":%s,\"rc\":%s},",
+                  "\"auto_install\":%s,\"rc\":%s,"
+                  "\"trial_left\":%lu,\"keep_in\":%lu},",
                   board_vbus_fault() ? "true" : "false",
                   (int)o.state, jesc(o.latest, e1, sizeof(e1)), o.progress,
                   o.pending_verify ? "true" : "false",
@@ -340,7 +346,8 @@ static esp_err_t get_status(httpd_req_t *req)
                   jesc(ota_channel_name(o.channel), e5, sizeof(e5)),
                   jesc(o.target, e4, sizeof(e4)),
                   o.auto_install ? "true" : "false",
-                  o.rc_opt ? "true" : "false");
+                  o.rc_opt ? "true" : "false",
+                  (unsigned long)ota_trial_left_s(), (unsigned long)ota_keep_in_s());
     /* Where the last crash happened: the panic's reason and a backtrace to
      * decode against the release's ELF. "" if none has been recorded. */
     n += snprintf(AT(n), ROOM(n), "\"last_crash\":\"%s\",",
@@ -920,6 +927,34 @@ static esp_err_t send_err(httpd_req_t *req, const char *why)
     return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
 }
 
+/* {"keep":true} on a save that restarts the board (GitHub #25): the owner
+ * has agreed to keep the firmware on trial, so the restart does not go back
+ * to the previous version. Part of the save, not a request of its own before
+ * it, so a save that is refused (a bad address, a bad name) does not end the
+ * trial for nothing. keep_early() refuses before anything is stored;
+ * keep_now() runs once the setting is saved, ahead of the restart, which
+ * every one of these defers by a second or so. */
+static bool keep_asked(const cJSON *root)
+{
+    return root && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "keep"));
+}
+
+static bool keep_early(bool keep, char *why, size_t cap)
+{
+    uint32_t in = keep ? ota_keep_in_s() : 0;
+    if (!in) return false;
+    snprintf(why, cap, "this version is too new to keep: try again in %lu seconds",
+             (unsigned long)in);
+    return true;
+}
+
+static void keep_now(bool keep)
+{
+    if (keep && ota_keep() != ESP_OK) {
+        ESP_LOGW(TAG, "could not keep the firmware on trial: this restart goes back");
+    }
+}
+
 static esp_err_t post_wifi(httpd_req_t *req)
 {
     if (!may_write(req)) return ESP_OK;
@@ -956,6 +991,12 @@ static esp_err_t post_wifi(httpd_req_t *req)
         cJSON_Delete(root);
         return send_err(req, "a network name is required");
     }
+    bool setup = netmgr_state() == NETMGR_AP_PROVISIONING;
+    bool keep = !setup && keep_asked(root);
+    if (keep_early(keep, why, sizeof(why))) {
+        cJSON_Delete(root);
+        return send_err(req, why);
+    }
     bool made_login = false;
     if (au && au[0] && !auth_enabled()) {
         esp_err_t aerr = auth_set_credentials(au, ap);
@@ -971,7 +1012,6 @@ static esp_err_t post_wifi(httpd_req_t *req)
         made_login = true;
     }
 
-    bool setup = netmgr_state() == NETMGR_AP_PROVISIONING;
     esp_err_t err = netmgr_provision(ssid->valuestring,
                                      cJSON_IsString(pass) ? pass->valuestring : "", &ip);
     cJSON_Delete(root);
@@ -991,6 +1031,7 @@ static esp_err_t post_wifi(httpd_req_t *req)
         return httpd_resp_send(req, "{\"ok\":true,\"joining\":true}",
                                HTTPD_RESP_USE_STRLEN);
     }
+    keep_now(keep);
     ESP_LOGI(TAG, "provisioned, restarting");
     return httpd_resp_send(req, "{\"ok\":true,\"restarting\":true}",
                            HTTPD_RESP_USE_STRLEN);
@@ -1226,6 +1267,27 @@ static esp_err_t post_ota_check(httpd_req_t *req)
                            HTTPD_RESP_USE_STRLEN);
 }
 
+/* The owner keeps the new image now instead of waiting out its trial
+ * (GitHub #25): a restart on trial goes back to the old version, and the
+ * settings that need one would otherwise quietly undo the update. */
+static esp_err_t post_ota_keep(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    esp_err_t err = ota_keep();
+    httpd_resp_set_type(req, "application/json");
+    if (err == ESP_OK) return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+    char out[112];
+    if (err == ESP_ERR_INVALID_STATE && ota_keep_in_s() > 0) {
+        snprintf(out, sizeof(out), "{\"ok\":false,\"error\":\"give it %lu more seconds first\"}",
+                 (unsigned long)ota_keep_in_s());
+    } else if (err == ESP_ERR_INVALID_STATE) {
+        strlcpy(out, "{\"ok\":false,\"error\":\"not ready yet, try again in a moment\"}", sizeof(out));
+    } else {
+        strlcpy(out, "{\"ok\":false,\"error\":\"could not mark this version as kept\"}", sizeof(out));
+    }
+    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+}
+
 /* Installing writes the other slot and leaves the running image alone, so this
  * is safe to trigger and only takes effect on the reboot that follows. */
 static esp_err_t post_ota_install(httpd_req_t *req)
@@ -1385,10 +1447,13 @@ static esp_err_t post_network(httpd_req_t *req)
     cJSON *root = cJSON_Parse(body);
     netmgr_ipcfg_t c;
     char why[80] = "not JSON";
+    bool keep = keep_asked(root);
     bool ok = root && ipcfg_from_json(root, &c, why, sizeof(why)) &&
+              !keep_early(keep, why, sizeof(why)) &&
               netmgr_ipcfg_set(&c, why, sizeof(why)) == ESP_OK;
     cJSON_Delete(root);
     if (!ok) return send_err(req, why);
+    keep_now(keep);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, "{\"ok\":true,\"restarting\":true}", HTTPD_RESP_USE_STRLEN);
 }
@@ -1406,8 +1471,13 @@ static esp_err_t post_ipv6(httpd_req_t *req)
     const cJSON *r = root ? cJSON_GetObjectItemCaseSensitive(root, "routed") : NULL;
     bool bad = (!v && !r) || (v && !cJSON_IsBool(v)) || (r && !cJSON_IsBool(r));
     bool on = cJSON_IsTrue(v), routed = cJSON_IsTrue(r);
+    bool keep = keep_asked(root);
     cJSON_Delete(root);
     if (bad) return send_err(req, "ip6 and routed must be true or false");
+    char early[80];
+    if (v && on != netmgr_ip6_enabled() && keep_early(keep, early, sizeof(early))) {
+        return send_err(req, early);
+    }
     /* "Answer IPv6 from other networks" (GitHub #20): only with a login and
      * IPv6 on; takes effect at once. */
     if (r) {
@@ -1420,6 +1490,7 @@ static esp_err_t post_ipv6(httpd_req_t *req)
         return httpd_resp_send(req, "{\"ok\":true,\"restarting\":false}", HTTPD_RESP_USE_STRLEN);
     }
     if (netmgr_ip6_set(on) != ESP_OK) return send_err(req, "could not save the setting");
+    keep_now(keep);
     return httpd_resp_send(req, "{\"ok\":true,\"restarting\":true}", HTTPD_RESP_USE_STRLEN);
 }
 
@@ -1449,12 +1520,15 @@ static esp_err_t post_names(httpd_req_t *req)
     if (got < 0) return ESP_FAIL;               /* the error has been sent */
     cJSON *root = cJSON_Parse(body);
     char why[96] = "not JSON";
-    bool ok = false;
+    bool ok = false, keep = false;
     if (root) {
         const cJSON *h = cJSON_GetObjectItemCaseSensitive(root, "host");
         const cJSON *u = cJSON_GetObjectItemCaseSensitive(root, "ups");
+        keep = keep_asked(root);
         if ((h && !cJSON_IsString(h)) || (u && !cJSON_IsString(u))) {
             strlcpy(why, "names must be text", sizeof(why));
+        } else if (keep_early(keep, why, sizeof(why))) {
+            /* why is set */
         } else {
             char cur_h[NETMGR_NAME_MAX + 1], cur_u[NETMGR_NAME_MAX + 1];
             netmgr_names_get(cur_h, sizeof(cur_h), cur_u, sizeof(cur_u));
@@ -1465,6 +1539,7 @@ static esp_err_t post_names(httpd_req_t *req)
     }
     cJSON_Delete(root);
     if (!ok) return send_err(req, why);
+    keep_now(keep);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, "{\"ok\":true,\"restarting\":true}", HTTPD_RESP_USE_STRLEN);
 }
@@ -2195,7 +2270,7 @@ static esp_err_t route(httpd_req_t *req)
 #else
 #define ROUTES_TLS 0
 #endif
-#define ROUTE_COUNT (36 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
+#define ROUTE_COUNT (37 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
 
 /* Order matters: the server tries these in turn and the wildcard route
  * matches everything, so it has to be last or it swallows the API. */
@@ -2212,6 +2287,7 @@ static const struct { const char *uri; httpd_method_t method; handler_fn fn; } R
     { "/api/ota/notes",        HTTP_GET,  get_ota_notes },
     { "/api/ota/check",        HTTP_POST, post_ota_check },
     { "/api/ota/install",      HTTP_POST, post_ota_install },
+    { "/api/ota/keep",         HTTP_POST, post_ota_keep },
     { "/api/ota/auto",         HTTP_POST, post_ota_auto },
     { "/api/ota/upload",       HTTP_POST, post_ota_upload },
     { "/api/battery",          HTTP_POST, post_battery },

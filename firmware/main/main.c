@@ -28,6 +28,7 @@
 #include "auth.h"
 #include "webui.h"
 #include "ota.h"
+#include "battdate.h"
 #include "display.h"
 #include "tailnet.h"
 #include "outagelog.h"
@@ -76,6 +77,7 @@ static void status_supervisor(void)
         }
         ups_data_t d;
         ups_hid_get(&d);
+        battdate_prime(&d);         /* for readers that may not read flash */
 
         board_status_t st;
         if (board_vbus_fault()) {

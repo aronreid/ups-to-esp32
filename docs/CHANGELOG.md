@@ -5,6 +5,14 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- Fixed: a Rev B board could restart, repeatedly, when a NUT client listed a UPS's variables before the board had loaded that UPS's battery dates, for example straight after the board started or a UPS was plugged in.
+
+- Self-test: after Run self-test, the Controls card no longer shows the UPS's stored result from an earlier test as this test's. It says "starting…" until the UPS is seen running the test or reports a new result, and after a minute with no sign of one it says it could not confirm the test ran. A command the UPS refuses is no longer followed by "starting…". The board also no longer power-cycles its USB link to the UPS the moment a test starts, which may have stopped some UPSes (reported on a Tripp Lite SMART1500LCDT) from running the test at all. It now waits at least 15 seconds, and until the UPS is back on mains with its status settled.
+
+- Updates: while new firmware is on trial, the Board page now says how long is left and offers **Keep this version**, available two minutes after it starts, to make it permanent at once. A restart during the trial goes back to the previous version, so a setting that restarts the board (a new address, IPv6, the board's names, another Wi-Fi network) first asks to keep the new version, and keeps it only if the setting is accepted. Once kept, the firmware no longer goes back by itself.
+
+## v0.20.5 -- 2026-11-21
+
 - IPv6: a new switch, Answer IPv6 from other networks, lets devices on other subnets reach the board over IPv6, for networks split into VLANs. It is off by default, needs a login, and says plainly what it exposes if the router lets IPv6 in from the internet. The first login can now only be created from the board's own network, and wrong-password lockouts count a client from another network by its whole /64, so it cannot dodge them by changing address.
 - Debug card: a new "UPS stuck requests" row lists the USB requests a UPS never answered, which report each one asked for, how many requests it had answered before, how close it came to the previous request and to the UPS's own reports, and whether it ever came back. It is kept apart from the UPS link log, so the recovery attempts that follow cannot push it out. This is for UPSes that stop answering a few minutes after they start.
 - UPS link: a UPS that stops answering one USB request for good, while still sending its own status reports, no longer stays stale until it is unplugged. After 20 seconds the board gives up on that request and sends the next one, so readings resume, and the port power cycle and the reconnect that need the request out of the way can run again. The board's USB host stack carries a small patch to make this possible (`firmware/patches/`). If the USB stack cannot give the request back, the board restarts. The Debug card's link log and stuck-request list show each request the board gave up on.

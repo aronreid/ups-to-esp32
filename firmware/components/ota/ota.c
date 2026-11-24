@@ -1093,6 +1093,7 @@ void ota_note_request_served(void) { s_requests++; }
 
 bool ota_confirm(void)
 {
+    if (!s_lock) return false;      /* ota_start() has not run, or failed */
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool pending = s_st.pending_verify;
     xSemaphoreGive(s_lock);
@@ -1120,4 +1121,46 @@ bool ota_confirm(void)
         return true;
     }
     return false;      /* esp_ota_mark_app_valid failed; try again next tick */
+}
+
+static bool trial_pending(void)
+{
+    if (!s_lock) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool pending = s_st.pending_verify;
+    xSemaphoreGive(s_lock);
+    return pending;
+}
+
+static uint32_t uptime_s(void) { return (uint32_t)(esp_timer_get_time() / 1000000); }
+
+uint32_t ota_trial_left_s(void)
+{
+    uint32_t up = uptime_s();
+    return trial_pending() && up < CONFIRM_MIN_UPTIME_S ? CONFIRM_MIN_UPTIME_S - up : 0;
+}
+
+uint32_t ota_keep_in_s(void)
+{
+    uint32_t up = uptime_s();
+    return trial_pending() && up < OTA_KEEP_MIN_UPTIME_S ? OTA_KEEP_MIN_UPTIME_S - up : 0;
+}
+
+/* Runs on the web server's task while status_supervisor may be in
+ * ota_confirm(): marking the image valid twice is harmless, and whichever
+ * comes second finds nothing pending. */
+esp_err_t ota_keep(void)
+{
+    /* Not "nothing on trial": nothing is known yet, so do not say it is kept. */
+    if (!s_lock) return ESP_ERR_INVALID_STATE;
+    if (!trial_pending()) return ESP_OK;
+    uint32_t up = uptime_s();
+    if (up < OTA_KEEP_MIN_UPTIME_S) return ESP_ERR_INVALID_STATE;
+    if (esp_ota_mark_app_valid_cancel_rollback() != ESP_OK) return ESP_FAIL;
+    ESP_LOGW(TAG, "image kept by the owner after %lus and %lu requests; "
+                  "rollback cancelled", (unsigned long)up, (unsigned long)s_requests);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_st.pending_verify = false;
+    xSemaphoreGive(s_lock);
+    return ESP_OK;
 }

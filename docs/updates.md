@@ -33,6 +33,13 @@ is not its own.
    either way: the Wi-Fi details, login and settings live outside the
    application slots.
 
+During the trial, any restart or power cut takes the board back to the previous
+firmware. The Firmware group shows how long is left. If you need to restart
+sooner, **Keep this version** makes the new firmware permanent once it has run
+for two minutes; after that it no longer goes back by itself. A setting that
+restarts the board (a new address, IPv6, the board's names, another Wi-Fi
+network) asks to keep it as part of the save.
+
 A board that is updated from a release that had no login must have one set
 right after the update; see [`getting-started.md`](getting-started.md#3-set-the-login).
 

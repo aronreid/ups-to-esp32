@@ -833,6 +833,40 @@ function watchDeep(u){
 const TEST_WORDS={0:'no test recorded',1:'passed',2:'passed, with a warning',3:'failed',
                   4:'aborted',5:'running now…',6:'never run'};
 const num=(v,u,d=0)=>v===null||v===undefined?null:v.toFixed(d)+u;
+/* GitHub #26. "Last result" is whatever the UPS has stored, which can be a
+   test from months ago: a Tripp Lite that never started its test still read
+   "passed". After a press the UPS accepted, only a test seen running, or a
+   new result, counts. Seen running: on battery or "in progress" here, or the
+   board saying it saw that (test_seen, for a test shorter than the gap between
+   two polls; test_n tells an answer from before the press from one after).
+   0 is what the board shows while it re-reads the UPS and 6 is "none", which
+   an APC reports while its test runs: neither is a result. The watch ends
+   with the test, and after TEST_WATCH_MS whatever happened. */
+const TEST_WATCH_MS=10*60*1000;
+let testWatch=null;
+const testPress=()=>({saw:false,was:curU?curU.test_result:null,n:curU?curU.test_n:null});
+async function runTest(name){
+  const w=testPress();
+  if(!await cmd(name)) return;
+  w.at=Date.now(); testWatch=w;
+  if(curU&&$('t-res')) $('t-res').textContent=testWords(curU);
+}
+function testWords(u){
+  const word=TEST_WORDS[u.test_result]??'—', w=testWatch;
+  if(!w) return word;
+  const age=Date.now()-w.at, none=!u.test_result||u.test_result===6;
+  const running=!!(u.status&(OB|DISCHRG))||u.test_result===5;
+  if(running) w.saw=true;
+  else if(age>TEST_WATCH_MS){ testWatch=null; return word; }
+  if((!none&&u.test_result!==w.was)||(u.test_seen&&u.test_n!==w.n)) w.saw=true;
+  if(w.saw){
+    if(running) return TEST_WORDS[5];
+    if(none) return 'finishing…';
+    testWatch=null; return word;
+  }
+  if(age<60000) return 'starting…';
+  return `could not confirm the test ran: the UPS still reports “${word}” from before`;
+}
 
 // Many UPSes recompute runtime only on battery: on mains the figure can sit
 // unchanged for days. After 20 minutes on mains without it moving, say it is
@@ -1272,7 +1306,7 @@ function pickUps(n){
   UPSI=n;
   for(const k in hist) hist[k].length=0;
   $('chart').innerHTML=''; $('legend').textContent='Collecting readings, one every 3 seconds…';
-  builtCaps=-1; deepWatch=null; varsAt=0; palsBuilt='';
+  builtCaps=-1; deepWatch=null; testWatch=null; varsAt=0; palsBuilt='';
   $('vars-card').open=false; $('vars-card').hidden=true;
   setHash(); poll();
 }
@@ -1303,6 +1337,7 @@ async function cmd(name,arg){
   const r=await api('/api/cmd',arg===undefined?{cmd:name}:{cmd:name,arg});
   toast(r.ok ? 'Done' : (r.error || 'The UPS refused it'));
   poll();
+  return !!r.ok;
 }
 
 // A number box's value as a whole number, or NaN when it is empty, not a whole
@@ -1330,7 +1365,8 @@ function ota(s){
   const o=s.ota; if(!o) return;
   const running=s.version;
   const testBoard=!!(s.fleet&&(s.fleet.channel==='dev'||s.fleet.channel==='debug'));
-  const key=[o.state,o.latest,o.progress,o.pending,o.auto,o.error,o.refused,o.dev,o.rc,testBoard].join('|');
+  const key=[o.state,o.latest,o.progress,o.pending,o.auto,o.error,o.refused,o.dev,o.rc,testBoard,
+             o.pending?Math.ceil((o.trial_left||0)/60)+'/'+(o.keep_in>0):''].join('|');
   if(key===otaBuilt) return;
   otaBuilt=key;
 
@@ -1409,9 +1445,16 @@ function ota(s){
       `<button class="ghost2" id="fw-check">Check again</button>`);
   } else if(o.pending){
     fwNudge='New firmware is on trial';
+    // GitHub #25: say how long is left, and let the owner end it. Until it
+    // ends, any restart goes back to the previous version.
+    const left=o.trial_left>0?`in about ${Math.ceil(o.trial_left/60)} min`:'shortly';
     html=loud('#8a5a00',ICO.warn,'New firmware on trial',
-      `<p class="note" style="margin:2px 0 0">Running <b>${esc(running)}</b>. It reverts to the
-       previous version unless it stays up long enough to prove itself, no action needed.</p>`);
+      `<p class="note" style="margin:2px 0 0">Running <b>${esc(running)}</b>. It becomes
+       permanent by itself ${left}. Until then, a restart goes back to the previous
+       version. ${o.keep_in>0
+         ? 'You can keep it yourself once it has run for two minutes.'
+         : 'If it is working for you, you can keep it now; it then no longer goes back by itself.'}</p>`,
+      `<button class="act" id="fw-keep"${o.keep_in>0?' disabled':''}>Keep this version</button>`);
   } else {
     const st = o.state===OTA.CHECKING ? 'checking…'
              : o.state===OTA.FAILED   ? esc(o.error||'last check failed')
@@ -1440,6 +1483,7 @@ function ota(s){
               `Install ${o.latest}?\n\nIt downloads to the spare flash slot and runs after a restart. If it fails to come back, the board reverts to ${running} by itself.`)
       && post('/api/ota/install','Downloading…');
   if($('fw-reboot')) $('fw-reboot').onclick=()=>post('/api/reboot','Restarting…');
+  if($('fw-keep'))   $('fw-keep').onclick=()=>post('/api/ota/keep','Kept: this version stays');
   if($('fw-upload')) $('fw-upload').onclick=()=>{ fwRunning=running; $('fw-file').click(); };
   if($('fw-auto'))   $('fw-auto').onchange=async e=>{
     const r=await api('/api/ota/auto',{enabled:e.target.checked});
@@ -1636,7 +1680,7 @@ function controls(u){
        <button class="btn" id="t-abort">Stop</button>
        <p class="note">Last result: <b id="t-res">—</b></p>
        <p class="note" id="t-deepnote" hidden></p>`);
-    $('t-quick').onclick=()=>cmd('test.battery.start.quick');
+    $('t-quick').onclick=()=>runTest('test.battery.start.quick');
     const dk=deepKnown(u);
     if(dk && dk.deep==='quick'){
       $('t-deep').disabled=true; $('t-deep').title=dk.note;
@@ -1649,9 +1693,11 @@ function controls(u){
       if(!confirm(msg)) return;
       $('t-deepnote').hidden=true;
       deepWatch=dk?null:{at:Date.now(),saw:false};
-      cmd('test.battery.start.deep');
+      // A deep test that hides its progress has its own note; no verdict here.
+      if(dk&&dk.deep==='hides'){ testWatch=null; cmd('test.battery.start.deep'); }
+      else runTest('test.battery.start.deep');
     };
-    $('t-abort').onclick=()=>cmd('test.battery.stop');
+    $('t-abort').onclick=async()=>{ if(await cmd('test.battery.stop')) testWatch=null; };
   }
   if(u.caps & CAP_BEEPER){
     c.insertAdjacentHTML('beforeend',
@@ -1819,6 +1865,10 @@ async function poll(){
         '<span class="flag lbl">NUT status</span>' : '';
     if(u.guard) $('guard-retry').onclick=async()=>{
       // A clean restart clears the guard (usb_guard.h) and tries the UPS again.
+      // On trial it goes back to the previous version, and no keeping it
+      // first: firmware that just crashed on this UPS is not one to keep.
+      const o=lastS&&lastS.ota;
+      if(o&&o.pending&&!confirm(`${lastS.version} is new and still on trial, so this restart goes back to the previous version and tries the UPS with that.\n\nRestart?`)) return;
       const r=await api('/api/reboot',{});
       toast(r.ok?'Restarting, trying the UPS again':(r.error||'failed'));
     };
@@ -1861,7 +1911,7 @@ async function poll(){
 
     if(u.attached){ push(u); draw(); controls(u); }
     else { $('controls-card').hidden=$('danger-card').hidden=true; builtCaps=-1; }
-    if($('t-res')) $('t-res').textContent=TEST_WORDS[u.test_result]??'—';
+    if($('t-res')) $('t-res').textContent=testWords(u);
     if(u.attached) watchDeep(u);
     document.querySelectorAll('#bseg button').forEach(b=>
       b.setAttribute('aria-pressed',String(+b.dataset.b===u.beeper)));
@@ -2054,11 +2104,27 @@ async function loadNet(){
   $('a6-routed').checked=!!n.ip6_routed;
 }
 $('a-dhcp').onchange=$('a-static').onchange=()=>{ $('a-fields').hidden=!$('a-static').checked; };
+// GitHub #25. A restart while new firmware is on trial goes back to the
+// previous version, so a setting that restarts the board would quietly undo
+// an update. Offer to keep the new version as part of the save: the board
+// keeps it only once the setting itself has been accepted. Returns what to
+// add to the save's request, or null for "do not save".
+function keepForRestart(){
+  const o=lastS&&lastS.ota, v=lastS&&lastS.version;
+  if(!o||!o.pending) return {};
+  if(o.keep_in>0){
+    alert(`${v} is new and still on trial: a restart now would go back to the previous version.\n\nNothing was changed. Try again in ${o.keep_in} seconds, when it can be kept.`);
+    return null;
+  }
+  if(!confirm(`${v} is new and still on trial: a restart now would go back to the previous version.\n\nKeep ${v} and restart? Once kept, it no longer goes back by itself if something turns out to be wrong with it.`)) return null;
+  return {keep:true};
+}
 $('a-save').onclick=async()=>{
   const cfg=ipOf('a',$('a-static').checked);
   const to=cfg.static?cfg.ip:'an address from your router';
+  const keep=keepForRestart(); if(!keep) return;
   if(!confirm(`Restart this board onto ${to}?\n\nThis page is on its current address, so you will need to open the new one${cfg.static?` (http://${cfg.ip}/)`:''}.`)) return;
-  let r; try{ r=await api('/api/network',cfg); }catch(e){ r={ok:false,error:NOREACH()}; }
+  let r; try{ r=await api('/api/network',{...cfg,...keep}); }catch(e){ r={ok:false,error:NOREACH()}; }
   if(!r.ok){ toast(r.error||'failed'); return; }
   $('sub').textContent=cfg.static?`saved, restarting on http://${cfg.ip}/`:'saved, restarting with an address from your router';
   toast('Restarting');
@@ -2067,8 +2133,9 @@ $('a-save').onclick=async()=>{
 $('a6-save').onclick=async()=>{
   const on=$('a6-on').checked;
   if(on===!!$('a6-save').dataset.was){ toast(on?'IPv6 is already on':'IPv6 is already off'); return; }
+  const keep=keepForRestart(); if(!keep) return;
   if(!confirm(`Restart this board with ${on?'IPv4 + IPv6':'IPv4 only'}?\n\nIts IPv4 address does not change.`)) return;
-  let r; try{ r=await api('/api/ipv6',{ip6:on}); }catch(e){ r={ok:false,error:NOREACH()}; }
+  let r; try{ r=await api('/api/ipv6',{ip6:on,...keep}); }catch(e){ r={ok:false,error:NOREACH()}; }
   if(!r.ok){ toast(r.error||'failed'); return; }
   $('sub').textContent=on?'saved, restarting with IPv6 on':'saved, restarting with IPv4 only';
   toast('Restarting');
@@ -2107,9 +2174,10 @@ $('names-card').addEventListener('toggle',()=>{ if($('names-card').open) loadNam
 $('nm-save').onclick=async()=>{
   const host=$('nm-host').value.trim().toLowerCase(), ups=$('nm-ups').value.trim();
   const h=host||$('nm-save').dataset.dh, u=ups||'ups';
+  const keep=keepForRestart(); if(!keep) return;
   if(!confirm(`Restart this board as ${u}@${h}.local?\n\nNUT clients and Home Assistant set up `+
     `with the old UPS name need the new one. ${h}.local can take a minute to appear.`)) return;
-  const r=await api('/api/names',{host,ups});
+  const r=await api('/api/names',{host,ups,...keep});
   if(!r.ok){ toast(r.error||'failed'); return; }
   nmDirty=false;
   $('sub').textContent=`saved, restarting as http://${h}.local/`;
@@ -2331,10 +2399,12 @@ $('dbg-copy').onclick=async()=>{
 $('save').onclick=async()=>{
   const ssid=$('ssid').value.trim()||$('nets').value;
   if(!ssid){ toast('Pick a network, or type its name'); return; }
+  // A connected board restarts to move networks (GitHub #25, as above).
+  const keep=document.body.classList.contains('setup')?{}:keepForRestart(); if(!keep) return;
   $('save').disabled=true;
   let r;
   try{
-    const body={ssid,pass:$('pass').value,ip:ipOf('w',$('w-static').checked)};
+    const body={ssid,pass:$('pass').value,ip:ipOf('w',$('w-static').checked),...keep};
     const au=$('su-user').value.trim();
     if(!$('setup-login').hidden){
       const bad=!au?'Choose a username':pwProblem('su');

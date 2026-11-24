@@ -328,6 +328,23 @@ static SemaphoreHandle_t s_call_lock, s_quiet_lock;
 /* No USB traffic to the UPS: no interrupt pipe, no polls, no enumeration, no
  * commands. Set and cleared only in ups_task, by ups_hid_quiet(). */
 static bool s_quiet;
+/* The re-read of the UPS after a test command (see the command loop in
+ * ups_task): not before s_test_recover_at_us, 0 if none is owed, and dropped
+ * if it could not be done by s_test_recover_until_us. */
+static int64_t s_test_recover_at_us, s_test_recover_until_us;
+#define TEST_RECOVER_DELAY_US   (15LL * 1000 * 1000)
+/* After any other command, so the power cycle neither follows it at once nor
+ * swallows the next one. */
+#define TEST_RECOVER_CMD_GAP_US (10LL * 1000 * 1000)
+/* Longer than any deep test seen (40 minutes, APC RS 1000G). */
+#define TEST_RECOVER_GIVE_UP_US (90LL * 60 * 1000 * 1000)
+/* For the page (GitHub #26): how many test commands the UPS has accepted
+ * this boot, and whether the UPS has been seen to act on the last one (on
+ * battery, discharging or "in progress"). The board reads the UPS more often
+ * than the page reads the board, and a short test fits between two page
+ * polls. Written by ups_task only. */
+static volatile uint16_t s_test_n;
+static volatile bool     s_test_seen;
 static esp_err_t execute_cmd(const cmd_req_t *r);
 static esp_err_t do_recover_ex(bool port_cycle);
 static inline esp_err_t do_recover(void) { return do_recover_ex(false); }
@@ -2996,6 +3013,41 @@ static volatile uint32_t s_task_beat_ms;
 /* Set by ups_task as it starts; false when ups_hid_start() failed part way. */
 static volatile bool s_task_started;
 
+/* Is the re-read a test command owes due now?
+ *
+ * WHEN, and why not simply fifteen seconds after the command, which is what
+ * the first fix for GitHub #26 did. A recovery drops the UPS's readings for
+ * several seconds and forgets its last status. Fifteen seconds in, a UPS is
+ * often still on battery for the test: NUT clients then see "on battery" go
+ * stale, which upsmon reads as a UPS dying on battery. And a CyberPower
+ * EC850LCD reads all-zero status for about two minutes after a test, which
+ * status_hold.h rides out by holding the last good status: a recovery inside
+ * that window throws the held status away and the zeros are reported as real.
+ *
+ * So it waits until the UPS says it is on mains with no status being held.
+ * That costs nothing for the case the recovery exists for: the APC whose
+ * readings froze reported "on mains, 100%" throughout, so it is re-read at
+ * fifteen seconds as before. A UPS that reports its test honestly is re-read
+ * once the test is over.
+ *
+ * Not during a quiet spell (it would start USB traffic), and it is postponed,
+ * not dropped, so the outage log's flash write at the moment a test goes on
+ * battery cannot cancel it. Not for a UPS that is leaving or not answering:
+ * the teardown and the automatic recovery own those. */
+static bool test_recover_due(int64_t now)
+{
+    if (!s_test_recover_at_us) return false;
+    if (now >= s_test_recover_until_us) {
+        s_test_recover_at_us = 0;
+        return false;
+    }
+    if (now < s_test_recover_at_us || s_quiet) return false;
+    if (!s_dev || s_dev_gone || !s_data.attached) return false;
+    if (s_data.status & (UPS_STATUS_ONBATT | UPS_STATUS_DISCHARGE)) return false;
+    if (s_data.status_hold_since_us) return false;
+    return true;
+}
+
 static void task_beat(void)
 {
     s_task_beat_ms = task_beat_stamp((uint32_t)(esp_timer_get_time() / 1000));
@@ -3037,17 +3089,40 @@ static void ups_task(void *arg)
              * the test, only the USB link, forcing a fresh read after the
              * one command already known to correlate with a stale one. The
              * caller still gets the test-start result in res; do_recover()'s
-             * own outcome is a bonus, not something it asked about. */
+             * own outcome is a bonus, not something it asked about.
+             *
+             * NOT AT ONCE (GitHub #26). This used to cycle VBUS the moment
+             * the SET_REPORT was acknowledged. A Tripp Lite SMART1500LCDT then
+             * never ran its test, and the page said "passed": its USB chip,
+             * powered from VBUS, has to pass the command on to the UPS's own
+             * controller, and losing power milliseconds after acknowledging
+             * it plausibly loses it. So it is owed, not done: see
+             * test_recover_due() for when. */
             /* Only a real command: a quiet or recover request leaves .cmd
              * at 0, which is UPS_CMD_TEST_QUICK, and every quiet spell used
              * to power-cycle the UPS link here, twice per update. */
             if (res == ESP_OK && !req.recover && !req.quiet &&
                 (req.cmd == UPS_CMD_TEST_QUICK || req.cmd == UPS_CMD_TEST_DEEP)) {
-                do_recover();
+                int64_t t = esp_timer_get_time();
+                s_test_recover_at_us = t + TEST_RECOVER_DELAY_US;
+                s_test_recover_until_us = t + TEST_RECOVER_GIVE_UP_US;
+                s_test_n++;
+                s_test_seen = false;
+            } else if (s_test_recover_at_us && !req.recover && !req.quiet) {
+                /* Any other command, accepted or not: keep the power cycle
+                 * clear of it, for the reason above. */
+                int64_t t = esp_timer_get_time() + TEST_RECOVER_CMD_GAP_US;
+                if (t > s_test_recover_at_us) s_test_recover_at_us = t;
             }
             cmd_answer_t ans = { .seq = req.seq, .res = res };
             xQueueSend(s_cmd_done, &ans, 0);
         }
+        if (!s_test_seen && s_test_n && s_data.attached &&
+            ((s_data.status & (UPS_STATUS_ONBATT | UPS_STATUS_DISCHARGE)) ||
+             s_data.test_result == 5)) {
+            s_test_seen = true;
+        }
+        if (test_recover_due(esp_timer_get_time())) do_recover();
 
         /* Teardown for a device that vanished, done here rather than in the
          * event callback so nothing is freed underneath an in-flight transfer.
@@ -3083,6 +3158,7 @@ static void ups_task(void *arg)
             }
             s_close_failing_since_us = 0;
             s_dev_gone = false;
+            s_test_recover_at_us = 0;       /* whatever comes next is read fresh */
             if (s_dev) {
                 s_dev = NULL;
                 s_hid_iface = 0xFF;
@@ -3427,6 +3503,12 @@ esp_err_t ups_hid_start(void)
     return ESP_OK;
 }
 
+void ups_hid_test_seen(uint16_t *n, bool *seen)
+{
+    *n = s_test_n;
+    *seen = s_test_seen;
+}
+
 void ups_hid_get(ups_data_t *out)
 {
     /* Callers start before this component does -- the web UI and the display
@@ -3752,6 +3834,7 @@ static esp_err_t do_recover_ex(bool port_cycle)
 
 static esp_err_t do_recover_body(bool port_cycle)
 {
+    s_test_recover_at_us = 0;       /* any recovery is the re-read a test owes */
     esp_err_t err = board_vbus_cycle();
 
     /* Pump events briefly so a disconnect caused by the cycle lands now, and

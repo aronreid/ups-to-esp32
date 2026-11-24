@@ -46,6 +46,12 @@ typedef enum {
  * are expected to have confirmed with a human first. */
 esp_err_t ups_hid_command(ups_cmd_t cmd, int32_t arg);
 
+/* How many self-test commands the UPS has accepted this boot, and whether it
+ * has since been seen on battery, discharging or reporting a test in
+ * progress. A page compares the count with the one it saw before its own
+ * press, so an answer from before the command is not taken for this test. */
+void ups_hid_test_seen(uint16_t *n, bool *seen);
+
 /* The attached UPS's raw HID report descriptor, as the device returned it.
  *
  * This parser is meant to work across UPS makes, and the only way anyone finds

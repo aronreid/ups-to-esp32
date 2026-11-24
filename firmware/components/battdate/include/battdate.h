@@ -37,6 +37,12 @@ typedef struct {
 /* Everything above for the UPS described by d. Cheap: served from a cache. */
 void battdate_get(const ups_data_t *d, battdate_t *out);
 
+/* Load this UPS's record from flash into the cache, if it is not there. For
+ * main.c's supervisor: battdate_get() is also called by tasks that may not
+ * read flash (NUT's workers on Rev B, whose stacks are in PSRAM), and for
+ * those an uncached record reads as "no dates" until this has run. */
+void battdate_prime(const ups_data_t *d);
+
 /* Change this UPS's record. NULL leaves a field as it is; "" clears a date;
  * years < 0 leaves the interval. A fitted date is refused for a UPS that
  * stores its own (the page writes that one to the UPS). */

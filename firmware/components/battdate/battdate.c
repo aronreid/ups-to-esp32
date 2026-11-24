@@ -4,6 +4,8 @@
 #include "freertos/FreeRTOS.h"
 #include "nvs.h"
 #include "esp_log.h"
+#include "esp_cpu.h"
+#include "esp_memory_utils.h"
 #include <string.h>
 #include <stdio.h>
 #include <time.h>
@@ -73,7 +75,21 @@ static void cache_put(uint32_t key, const rec_t *r)
     taskEXIT_CRITICAL(&s_mux);
 }
 
-/* The record for this UPS: from the cache, else read from NVS and cached. */
+/* May this task read flash? Reading it turns the cache off, and a task whose
+ * stack is in PSRAM cannot run with the cache off: ESP-IDF asserts
+ * (cache_utils.c, esp_task_stack_is_sane_cache_disabled). On Rev B the NUT
+ * workers have such stacks, and a NUT client listing variables for a UPS
+ * whose record was not cached yet restarted the board, over and over while
+ * the client kept asking (Pi Rig, 2026-11-23). */
+static bool may_read_flash(void)
+{
+    return esp_ptr_in_dram(esp_cpu_get_sp());
+}
+
+/* The record for this UPS: from the cache, else read from NVS and cached.
+ * From a task that may not read flash, a record that is not cached comes back
+ * as the defaults (no dates) and is not cached: battdate_prime(), called by
+ * main.c's supervisor twice a second, loads it. */
 static void rec_for(uint32_t key, rec_t *out)
 {
     bool hit = false;
@@ -83,6 +99,7 @@ static void rec_for(uint32_t key, rec_t *out)
     }
     taskEXIT_CRITICAL(&s_mux);
     if (hit) return;
+    if (!may_read_flash()) { rec_default(out); return; }
     nvs_load(key, out);
     cache_put(key, out);
 }
@@ -95,6 +112,13 @@ static int32_t ups_fitted(const ups_data_t *d)
     int32_t v;
     if ((d->caps & UPS_CAP_BATTDATE) && bd_parse(d->battery_mfr_date, &v)) return v;
     return BD_NONE;
+}
+
+void battdate_prime(const ups_data_t *d)
+{
+    if (!d->attached) return;
+    rec_t r;
+    rec_for(key_of(d), &r);
 }
 
 void battdate_get(const ups_data_t *d, battdate_t *out)
@@ -173,6 +197,10 @@ esp_err_t battdate_set(const ups_data_t *d, const char *fitted, int years,
         return ESP_ERR_INVALID_ARG;
     }
 
+    if (!may_read_flash()) {            /* it reads and writes the record */
+        strlcpy(why, "cannot save from here", why_cap);
+        return ESP_ERR_INVALID_STATE;
+    }
     uint32_t key = key_of(d);
     rec_t r;
     rec_for(key, &r);
