@@ -8,6 +8,7 @@
 #include "apc_modbus.h"
 #include "status_hold.h"
 #include "link_recovery.h"
+#include "ups_identity.h"
 #include "test_guard.h"
 #include "report_io.h"
 #include "usb_guard.h"
@@ -1529,9 +1530,15 @@ static void read_string(uint8_t index, char *out, size_t cap)
     out[0] = '\0';
     if (!index) return;
     uint8_t buf[128];
-    /* 0x0409 = US English. */
-    int n = ctrl_in(0x80, REQ_GET_DESCRIPTOR, (uint16_t)(0x0300 | index), 0x0409,
+    /* 0x0409 = US English. A second try when the first gets nothing: a UPS
+     * just back from a port cycle can miss one, and an empty serial or model
+     * changes what NUT clients key the UPS on (GitHub #5, identity_keep()). */
+    int n = -1;
+    for (int t = 0; t < 2 && n < 2; t++) {
+        if (t) vTaskDelay(pdMS_TO_TICKS(50));
+        n = ctrl_in(0x80, REQ_GET_DESCRIPTOR, (uint16_t)(0x0300 | index), 0x0409,
                     sizeof(buf), buf);
+    }
     if (n < 2) return;
 
     /* bLength is authoritative, NOT the transfer length. We asked for 128
@@ -1553,6 +1560,48 @@ static void read_string(uint8_t index, char *out, size_t cap)
     }
     out[o] = '\0';
     while (o && out[o - 1] == ' ') out[--o] = '\0';   /* APC pads with spaces */
+}
+
+/* The UPS's identity, kept across re-attachments: ups_identity.h (GitHub
+ * #5). The table's string variables (device.serial and the like) are kept the
+ * same way, in s_str_cache, until the static pass reads them again. */
+static ups_identity_t s_last_id;
+static bool s_id_same;          /* this attachment is the last one's UPS */
+
+#define STR_CACHE_N 8
+typedef struct { const ups_vartab_row_t *row; char value[32]; } str_cache_t;
+static EXT_RAM_BSS_ATTR str_cache_t s_str_cache[STR_CACHE_N];
+static size_t s_str_cache_n;
+
+static void identity_keep(ups_data_t *d)
+{
+    ups_identity_t now = { .vid = d->vid, .pid = d->pid };
+    strlcpy(now.mfr, d->mfr, sizeof(now.mfr));
+    strlcpy(now.model, d->model, sizeof(now.model));
+    strlcpy(now.serial, d->serial, sizeof(now.serial));
+    bool filled = false;
+    s_id_same = ups_identity_keep(&s_last_id, &now, &filled);
+    if (!s_id_same) s_str_cache_n = 0;      /* another UPS: its strings are not these */
+    if (!filled) return;
+    strlcpy(d->mfr, now.mfr, sizeof(d->mfr));
+    strlcpy(d->model, now.model, sizeof(d->model));
+    strlcpy(d->serial, now.serial, sizeof(d->serial));
+    ESP_LOGW(TAG, "a USB string read failed: kept \"%s %s\" serial %s from the last attachment",
+             d->mfr, d->model, d->serial);
+}
+
+/* The table's string variables: remembered as they are read, and given back
+ * to the same UPS's slots when it attaches again. ups_task only. */
+static void str_cache_put(const ups_vartab_row_t *row, const char *v)
+{
+    size_t i;
+    for (i = 0; i < s_str_cache_n && s_str_cache[i].row != row; i++) { }
+    if (i == s_str_cache_n) {
+        if (s_str_cache_n >= STR_CACHE_N) return;
+        s_str_cache_n++;
+        s_str_cache[i].row = row;
+    }
+    strlcpy(s_str_cache[i].value, v, sizeof(s_str_cache[i].value));
 }
 
 /* Open the attached device, claim its HID interface, fetch and parse the
@@ -1603,6 +1652,7 @@ static bool enumerate(void)
     read_string(dd->iManufacturer, local.mfr, sizeof(local.mfr));
     read_string(dd->iProduct, local.model, sizeof(local.model));
     read_string(dd->iSerialNumber, local.serial, sizeof(local.serial));
+    identity_keep(&local);
 
     ESP_LOGI(TAG, "%04x:%04x  %s %s  serial %s",
              local.vid, local.pid, local.mfr, local.model, local.serial);
@@ -2064,6 +2114,12 @@ static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *m
         }
         s_vars[count].valid = false;
         s_vars[count].value[0] = '\0';
+        /* The same UPS again: its strings as last read (identity_keep). */
+        for (size_t k = 0; s_id_same && r->conv == VCONV_STRINGID && k < s_str_cache_n; k++) {
+            if (s_str_cache[k].row != r) continue;
+            strlcpy(s_vars[count].value, s_str_cache[k].value, sizeof(s_vars[count].value));
+            s_vars[count].valid = true;
+        }
         count++;
     }
     /* NUT's status rows: the first path this UPS has, per row, in order. */
@@ -2300,6 +2356,12 @@ static void update_slots(uint8_t rid, const uint8_t *pl, int got, bool *all_stat
         } else if (fits) {
             ok = ups_vars_format(&s_var_state, sl->row, sl->f, pl, got, buf, sizeof(buf));
         }
+        bool str = sl->row->conv == VCONV_STRINGID;
+        if (ok && str) str_cache_put(sl->row, buf);
+        /* A string the UPS has does not change: a failed read of it (a
+         * report or string request it missed) keeps the last value, as
+         * identity_keep() does for the USB strings (GitHub #5). */
+        if (!ok && str && sl->valid) continue;
         xSemaphoreTake(s_lock, portMAX_DELAY);
         sl->valid = ok;
         if (ok) strlcpy(sl->value, buf, sizeof(sl->value));

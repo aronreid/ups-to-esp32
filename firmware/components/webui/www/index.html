@@ -336,6 +336,7 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
       <div class="codes" id="codes"></div>
       <p class="note" id="battdue" hidden></p>
       <p class="note" id="wrongfw" hidden></p>
+      <p class="note" id="weakwifi" hidden></p>
     </div>
     <div class="herobox">
       <svg id="bigpal" viewBox="0 0 222 110" role="img" aria-label="Battery"></svg>
@@ -631,6 +632,13 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
         <button class="btn" id="au-logout">Log out</button>
       </span>
     </details>
+    <div class="card" id="sup-card">
+      <div class="k">Support file</div>
+      <p class="note">If you report a problem, attach this file. It holds the board's firmware,
+        memory, restarts and crashes, and how the link to the UPS has been doing. It has no
+        passwords, and your Wi-Fi network's name is left out.</p>
+      <button class="btn" id="sup-dl" type="button">Download support file</button>
+    </div>
     <details class="card" id="dbg-card" hidden>
       <summary><span class="k">Debug</span><span id="dbg-sum"> </span></summary>
       <p class="note">Shown on the project's test boards, or on any board with <code>?debug</code>
@@ -872,6 +880,7 @@ function testWords(u){
 // unchanged for days. After 20 minutes on mains without it moving, say it is
 // the UPS's last report rather than let it pass for a live estimate.
 let curU=null;
+let weakN=0;   // status reads in a row with a weak Wi-Fi signal
 const since=s=>s<7200?`${Math.round(s/60)} min`:s<172800?`${(s/3600).toFixed(1)} h`:`${Math.round(s/86400)} days`;
 function runtimeStale(u){
   if(!u||u.runtime_age_s==null||u.runtime_age_s<1200) return false;
@@ -1894,6 +1903,15 @@ async function poll(){
     $('wrongfw').hidden=!s.wrong_firmware;
     if(s.wrong_firmware) $('wrongfw').innerHTML=`<b style="color:var(--bad)">Wrong firmware for this board.</b> ${esc(s.wrong_firmware)}`;
 
+    // A weak Wi-Fi signal: readings reach NUT and Home Assistant in fits and
+    // starts, which looks like a UPS problem (GitHub #5). Three status reads
+    // in a row at -80 dBm or below, so one bad sample does not flash it up.
+    const rs=s.wifi&&s.wifi.state===3&&!s.wifi.wired?s.wifi.rssi:0;
+    weakN=rs&&rs<=-80?weakN+1:0;
+    $('weakwifi').hidden=weakN<3;
+    if(weakN>=3) $('weakwifi').innerHTML=`<b style="color:var(--warn)">Weak Wi-Fi signal (${rs} dBm).</b> `+
+      'Readings can drop out in Home Assistant or NUT. Moving the board or the access point closer usually fixes it.';
+
     // Battery dates (GitHub #7): the UPS's own fitted date, else the board's.
     const bdt=u.battdate||{};
     u.bd_fitted=bdt.fitted||u.battery_mfr_date||null;
@@ -2383,6 +2401,22 @@ async function loadDebug(s){
   $('dbg-sum').textContent=` ${d.mac} · ${kb(d.heap_free)} free`;
 }
 let lastS=null;
+// Support file: /api/debug and the status, for a customer to attach to a
+// report. The Debug card stays for test boards; this is for everyone
+// (GitHub #24, #26: "how do I get the log?"). The Wi-Fi name is left out.
+$('sup-dl').onclick=async()=>{
+  let d;
+  try{ d=await (await get('/api/debug')).json(); }catch(e){ toast(NOREACH()); return; }
+  const st=lastS?JSON.parse(JSON.stringify(lastS)):null;
+  delete d.ssid; if(st&&st.wifi) delete st.wifi.ssid;
+  const t=JSON.stringify({kind:'my-ups-pal-support',saved:new Date().toISOString(),debug:d,status:st},null,1);
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([t],{type:'application/json'}));
+  a.download=`my-ups-pal-${(d.host||'board').replace(/[^\w-]/g,'')}-${new Date().toISOString().slice(0,10)}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  toast('Support file saved');
+};
 $('dbg-card').ontoggle=()=>{ if($('dbg-card').open&&lastS) loadDebug(lastS); };
 $('dbg-copy').onclick=async()=>{
   if(!dbgLast) return;

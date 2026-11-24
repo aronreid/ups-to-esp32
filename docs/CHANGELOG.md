@@ -11,6 +11,12 @@ release are listed under Unreleased.
 
 - Updates: while new firmware is on trial, the Board page now says how long is left and offers **Keep this version**, available two minutes after it starts, to make it permanent at once. A restart during the trial goes back to the previous version, so a setting that restarts the board (a new address, IPv6, the board's names, another Wi-Fi network) first asks to keep the new version, and keeps it only if the setting is accepted. Once kept, the firmware no longer goes back by itself.
 
+- Board page: a new **Download support file** button, on every board, saves the board's firmware, memory, restart and crash details and how its link to the UPS has been doing, as one file to attach to a problem report. It has no passwords and leaves out the Wi-Fi network's name. Before, these details were only on a Debug card that most owners could not see.
+
+- Overview: a weak Wi-Fi signal (-80 dBm or weaker, held for a few seconds) is now said on the overview, with the signal strength. A weak signal makes readings drop out in Home Assistant or NUT, which can look like a problem with the UPS.
+
+- UPS link: after the board reconnects to a UPS (when it went quiet and the board reset the link), a USB name or serial number the UPS failed to send this time is kept from the last connection, as long as it is the same UPS. Before, a missing serial or model changed what NUT clients saw, and Home Assistant could add the UPS again as a new device with the default name. A missing model could also change which readings the board asked the UPS for.
+
 ## v0.20.5 -- 2026-11-21
 
 - IPv6: a new switch, Answer IPv6 from other networks, lets devices on other subnets reach the board over IPv6, for networks split into VLANs. It is off by default, needs a login, and says plainly what it exposes if the router lets IPv6 in from the internet. The first login can now only be created from the board's own network, and wrong-password lockouts count a client from another network by its whole /64, so it cannot dodge them by changing address.
