@@ -33,7 +33,7 @@ An N8R8 or N8R2 takes the `dev-s3` build.
 
 ## Build
 
-Install ESP-IDF 5.5.5 as described in [`../firmware/README.md`](../firmware/README.md), then:
+Install ESP-IDF 5.5.6 as described in [`../firmware/README.md`](../firmware/README.md), then:
 
 ```sh
 cd firmware

@@ -93,6 +93,7 @@ typedef struct {
     int      light;             /* LIGHT_POLL_*: 0 no, 1 model, 2 learned */
     uint32_t went_quiet;        /* times it stopped answering after answering */
     uint32_t last_answered_s;   /* how long it answered before it last went quiet */
+    uint32_t last_quiet_s;      /* uptime (s) when it last went quiet, 0 if it has not */
     uint32_t recoveries;        /* automatic recovery attempts */
     uint32_t port_cycles;       /* of them, host port power cycles */
     uint32_t port_cycles_held;  /* port cycles not done: a transfer was still out */
@@ -135,7 +136,10 @@ enum {
                              * a: 0 the USB stack was asked to cancel it,
                              *    b: seconds it had been parked;
                              *    1 it came back cancelled, b: seconds the
-                             *    cancel took */
+                             *    cancel took;
+                             *    2 a feature report cancelled twice in a
+                             *    row is no longer read, b: its ID
+                             *    (link_recovery.h) */
 };
 typedef struct {
     uint32_t t_s;           /* seconds since boot */
@@ -166,7 +170,8 @@ typedef struct {
     int32_t  ir_before_ms;      /* last interrupt report before it was sent, -1 none */
     int32_t  ir_after_ms;       /* first interrupt report after it was sent, -1 none yet */
     int32_t  back_s;            /* it came back this long after it was sent, -1 not yet */
-    uint8_t  cancelled;         /* it came back because the board gave up on it */
+    uint8_t  cancelled;         /* it came back because the board gave up on it;
+                                 * 2: and that report is no longer read */
 } ups_stuck_req_t;
 #define UPS_STUCK_N 4
 /* Copies up to `cap` entries, oldest first; returns how many. */

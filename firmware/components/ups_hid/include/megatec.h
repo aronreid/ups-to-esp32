@@ -14,7 +14,8 @@
  *     temperature C, then eight status bits, b7 first.
  * F asks for the rating:  #MMM.M QQQ SS.SS RR.R\r
  *     nominal V, nominal current, nominal battery V, nominal Hz.
- * I asks for the identity: #<company 15><model 10><version 10>\r
+ * I asks for the identity: #<company 15> <model 10> <version 10>\r
+ *     (a space between the fields; NUT's blazer reads at 1, 17 and 28)
  * '@' in a field means the UPS does not report it.
  */
 #ifndef UPSA_MEGATEC_H

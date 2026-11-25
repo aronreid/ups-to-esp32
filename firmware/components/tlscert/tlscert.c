@@ -46,6 +46,7 @@ static char *s_ca_name;                 /* the CA's subject, the leaf's issuer *
 static uint8_t *s_key_der;
 static size_t s_key_len;
 static char *s_ca_pem;
+static bool s_loaded;                   /* tlscert_load() finished: CA, key and a leaf */
 static char s_ca_sha[96];
 static leaf_t *_Atomic s_leaf;
 /* The leaf before the current one. The HTTPS server reads the certificate
@@ -227,7 +228,11 @@ static void publish_ca(const uint8_t *der, size_t len)
     if (pem && mbedtls_pem_write_buffer("-----BEGIN CERTIFICATE-----\n",
                                         "-----END CERTIFICATE-----\n",
                                         der, len, (unsigned char *)pem, cap, &olen) == 0) {
-        s_ca_pem = pem;
+        /* A load retried after a failure publishes the same CA again: keep
+         * the copy the page may be sending. A different one replaces it,
+         * and the old copy is left allocated for the same reason. */
+        if (s_ca_pem && strcmp(s_ca_pem, pem) == 0) free(pem);
+        else s_ca_pem = pem;
     } else {
         free(pem);
     }
@@ -281,7 +286,9 @@ static esp_err_t load_or_make_ca(nvs_handle_t h, bool *made)
     /* A server certificate from any earlier CA is no use with this one. */
     nvs_erase_key(h, "crt");
     if (err == ESP_OK) err = nvs_commit(h);
-    publish_ca(der, len);
+    /* Only a CA that is stored is offered: one whose commit failed would be
+     * gone after the next restart, and a person may already trust it. */
+    if (err == ESP_OK) publish_ca(der, len);
     free(der);
     *made = true;
     return err;
@@ -410,7 +417,9 @@ bool tlscert_refresh(void)
 
 esp_err_t tlscert_load(void)
 {
-    if (s_ca_pem) return ESP_OK;
+    /* Not s_ca_pem: that is set as soon as the CA is read, before the server
+     * key, so a load that failed at the key would never be tried again. */
+    if (s_loaded) return ESP_OK;
     if (!s_lock) s_lock = xSemaphoreCreateMutex();
     if (!s_lock) return ESP_ERR_NO_MEM;
     /* A load that failed part-way is retried (webui's tls_check): drop what it
@@ -443,6 +452,7 @@ esp_err_t tlscert_load(void)
     }
     tlscert_refresh();
     if (!atomic_load(&s_leaf)) return ESP_FAIL;
+    s_loaded = true;
     ESP_LOGI(TAG, "CA SHA-256 %s", s_ca_sha);
     return ESP_OK;
 }

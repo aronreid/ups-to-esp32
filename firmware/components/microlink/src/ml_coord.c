@@ -22,6 +22,8 @@
  */
 
 #include <ctype.h>
+#include "ml_wire_checks.h"   /* local patch */
+#include "ml_filter.h"        /* local patch: tailnet ACLs */
 #include "microlink_internal.h"
 #include "ml_x25519.h"
 #include "ml_time.h"
@@ -617,35 +619,68 @@ static int coord_send(microlink_t *ml, const uint8_t *data, size_t len) {
     return 0;
 }
 
-static int coord_recv(microlink_t *ml, uint8_t *buf, size_t len) {
+/* local patch: distinct results, so no caller has to read a
+ * stale errno. COORD_RX_IDLE: timed out before any byte (try again later).
+ * COORD_RX_FAIL: closed, an error, or a timeout part way (the stream is out
+ * of step). recv() returning 0 is an orderly close and does not set errno;
+ * it used to be classified by whatever errno an earlier timeout left. */
+#define COORD_RX_IDLE  (-1)
+#define COORD_RX_FAIL  (-2)
+
+/* local patch (upstream debc839): a read that has started must
+ * finish within ML_COORD_RECV_STALL_MS of the last progress and
+ * ML_COORD_RECV_TOTAL_MS of its first byte (ml_wire_checks.h), and stops on
+ * shutdown. The old bound was 300 retries, each of which can block for a
+ * whole SO_RCVTIMEO: hours with the 60 s timeout, with the coord task stuck.
+ * must_complete: the caller already consumed the header this read belongs
+ * to, so "nothing yet" must finish too (it used to restart the whole read up
+ * to 300 times). */
+static int coord_recv_ex(microlink_t *ml, uint8_t *buf, size_t len, bool must_complete) {
     size_t recvd = 0;
-    int retries = 0;
+    uint64_t start_ms = ml_get_time_ms();
+    uint64_t progress_ms = start_ms;
     while (recvd < len) {
         int n = ml_conn_read(ml, buf + recvd, len - recvd);
-        if (n <= 0) {
+        if (n == 0) {
+            ESP_LOGW(TAG, "coord_recv: connection closed by the server (recvd %d/%d)",
+                     (int)recvd, (int)len);
+            return COORD_RX_FAIL;
+        }
+        if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                if (recvd == 0) {
+                if (recvd == 0 && !must_complete) {
                     /* No data consumed yet — timeout is fine, caller can retry */
-                    return -1;
+                    return COORD_RX_IDLE;
                 }
                 /* Partial data consumed — we MUST finish this read or the
-                 * Noise frame stream will be misaligned. Retry with backoff. */
-                if (++retries > 300) {  /* ~3 seconds */
-                    ESP_LOGE(TAG, "coord_recv partial timeout: %d/%d bytes",
-                             (int)recvd, (int)len);
-                    return -1;
+                 * Noise frame stream will be misaligned. */
+                if (xEventGroupGetBits(ml->events) & ML_EVT_SHUTDOWN_REQUEST) {
+                    ESP_LOGW(TAG, "coord_recv: shutdown at %d/%d bytes", (int)recvd, (int)len);
+                    return COORD_RX_FAIL;
+                }
+                uint64_t now = ml_get_time_ms();
+                if (ml_coord_read_overdue(start_ms, progress_ms, now)) {
+                    ESP_LOGE(TAG, "coord_recv partial timeout: %d/%d bytes after %lu ms",
+                             (int)recvd, (int)len, (unsigned long)(now - start_ms));
+                    return COORD_RX_FAIL;
                 }
                 vTaskDelay(pdMS_TO_TICKS(10));
                 continue;
             }
             ESP_LOGE(TAG, "coord_recv failed: %d (errno %d, recvd %d/%d)",
                      n, errno, (int)recvd, (int)len);
-            return -1;
+            return COORD_RX_FAIL;
         }
+        uint64_t now = ml_get_time_ms();
+        if (recvd == 0 && !must_complete) start_ms = now;   /* the clock starts with the first byte */
         recvd += n;
-        retries = 0;  /* Reset on successful read */
+        progress_ms = now;
     }
     return 0;
+}
+
+static int coord_recv(microlink_t *ml, uint8_t *buf, size_t len) {
+    return coord_recv_ex(ml, buf, len, false);
 }
 
 /* ============================================================================
@@ -677,42 +712,44 @@ static int noise_send(microlink_t *ml, ml_noise_state_t *noise,
     return ret;
 }
 
-/* Receive and decrypt a Noise transport frame, returns plaintext length */
+/* Receive and decrypt a Noise transport frame, returns plaintext length.
+ * local patch: COORD_RX_IDLE (-1) only when nothing at all was
+ * read; anything after the header was consumed (decrypt or allocation
+ * failure, an oversize frame, a close) is COORD_RX_FAIL (-2), because the
+ * stream is then out of step and only a reconnect recovers it. */
 static int noise_recv(microlink_t *ml, ml_noise_state_t *noise,
                         uint8_t *plaintext, size_t max_len) {
     /* Read 3-byte frame header */
     uint8_t hdr[3];
-    if (coord_recv(ml, hdr, 3) < 0) return -1;
+    int hr = coord_recv(ml, hdr, 3);
+    if (hr < 0) return hr;
 
     if (hdr[0] != 0x04) {
         ESP_LOGE(TAG, "Unexpected Noise frame type: 0x%02x", hdr[0]);
-        return -1;
+        return COORD_RX_FAIL;
     }
 
     uint16_t ct_len = (hdr[1] << 8) | hdr[2];
-    if (ct_len < 16) return -1;
+    /* local patch (upstream d6493c0): bounded before allocating */
+    if (!ml_noise_ct_len_ok(ct_len)) {
+        ESP_LOGE(TAG, "Noise frame length %d outside 16..%d", (int)ct_len, (int)ML_NOISE_MAX_CT_LEN);
+        return COORD_RX_FAIL;
+    }
     size_t pt_len = ct_len - 16;
     if (pt_len > max_len) {
         ESP_LOGE(TAG, "Noise frame too large: %d > %d", (int)pt_len, (int)max_len);
-        return -1;
+        return COORD_RX_FAIL;
     }
 
     uint8_t *ciphertext = ml_psram_malloc(ct_len);
-    if (!ciphertext) return -1;
+    if (!ciphertext) return COORD_RX_FAIL;
 
-    /* Header already consumed — payload read MUST complete or stream
-     * alignment is permanently lost. Retry EAGAIN (coord_recv returns -1
-     * with errno==EAGAIN if recvd==0 on first byte). */
-    int payload_retries = 0;
-    while (coord_recv(ml, ciphertext, ct_len) < 0) {
-        if ((errno == EAGAIN || errno == EWOULDBLOCK) && ++payload_retries <= 300) {
-            vTaskDelay(pdMS_TO_TICKS(10));
-            continue;
-        }
-        ESP_LOGE(TAG, "noise_recv payload failed: ct_len=%d retries=%d errno=%d",
-                 ct_len, payload_retries, errno);
+    /* Header already consumed — the payload read must complete, as one
+     * bounded read (local patch, upstream debc839). */
+    if (coord_recv_ex(ml, ciphertext, ct_len, true) < 0) {
+        ESP_LOGE(TAG, "noise_recv payload failed: ct_len=%d", ct_len);
         free(ciphertext);
-        return -1;
+        return COORD_RX_FAIL;
     }
 
     if (ml_noise_decrypt(noise->rx_key, noise->rx_nonce,
@@ -721,7 +758,7 @@ static int noise_recv(microlink_t *ml, ml_noise_state_t *noise,
                           plaintext) != ESP_OK) {
         ESP_LOGE(TAG, "Noise decrypt failed (nonce=%llu)", (unsigned long long)noise->rx_nonce);
         free(ciphertext);
-        return -1;
+        return COORD_RX_FAIL;
     }
     noise->rx_nonce++;
 
@@ -846,7 +883,8 @@ static int do_tcp_connect(microlink_t *ml) {
 
     ESP_LOGI(TAG, "Connecting to %s:%s...", ml->ctrl_host_parsed, ml->ctrl_port_str);
 
-    if (ml_connect(sock, res->ai_addr, res->ai_addrlen) < 0) {
+    /* local patch: gives up on a stop request, see helper. */
+    if (ml_connect_abortable(ml, sock, res->ai_addr, res->ai_addrlen, 20000) < 0) {
         ESP_LOGE(TAG, "TCP connect failed: %d", errno);
         ml_close_sock(sock);
         ml_freeaddrinfo(res);
@@ -872,6 +910,13 @@ static int s_server_extra_data_len = 0;
 
 static int do_noise_handshake(microlink_t *ml, ml_noise_state_t *noise) {
     int64_t t_noise_start = esp_timer_get_time();
+
+    /* local patch: a challenge belongs to one connection.
+     * process_proactive_frames() cleared it only when the server sent
+     * proactive frames, so a session with none would have answered the
+     * previous session's challenge. */
+    s_has_node_key_challenge = false;
+    memset(s_node_key_challenge, 0, sizeof(s_node_key_challenge));
 
     /* For custom control planes (Headscale / Ionscale / dev coordinators),
      * each instance generates its own Noise keypair, so the hardcoded
@@ -950,8 +995,9 @@ static int do_noise_handshake(microlink_t *ml, ml_noise_state_t *noise) {
 
     ESP_LOGI(TAG, "HTTP response received: %d bytes", total);
 
-    /* Verify 101 Switching Protocols */
-    if (strstr((char *)resp, "101") == NULL) {
+    /* Verify 101 Switching Protocols. local patch (upstream
+     * af3a58e): the status line, not "101" anywhere in the response. */
+    if (!ml_http_status_is_101((const char *)resp, (size_t)total)) {
         ESP_LOGE(TAG, "Noise upgrade rejected: %.200s", resp);
         free(resp);
         return -1;
@@ -975,7 +1021,10 @@ static int do_noise_handshake(microlink_t *ml, ml_noise_state_t *noise) {
     int body_buf_len = 0;
 
     if (body_len > 0) {
-        body_buf = ml_psram_malloc(body_len);
+        /* local patch: at least 512 bytes. With 1 or 2 body
+         * bytes the buffer was body_len long and the rest of the 3-byte
+         * Noise header below was read past its end. */
+        body_buf = ml_psram_malloc(body_len < 512 ? 512 : body_len);
         if (body_buf) {
             memcpy(body_buf, body_start, body_len);
             body_buf_len = body_len;
@@ -1007,6 +1056,14 @@ static int do_noise_handshake(microlink_t *ml, ml_noise_state_t *noise) {
 
     if (msg_type != 0x02) {
         ESP_LOGE(TAG, "Unexpected Noise msg type: 0x%02x (expected 0x02)", msg_type);
+        free(body_buf);
+        return -1;
+    }
+
+    /* local patch (upstream af3a58e): IK msg2 is exactly 48
+     * bytes. Refuse anything else before reading or allocating for it. */
+    if (payload_len != ML_NOISE_MSG2_LEN) {
+        ESP_LOGE(TAG, "Unexpected Noise msg2 length: %d (expected 48)", payload_len);
         free(body_buf);
         return -1;
     }
@@ -1313,6 +1370,17 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
     snprintf(key_str, sizeof(key_str), "nodekey:%s", key_hex);
     cJSON_AddStringToObject(root, "NodeKey", key_str);
 
+    /* local patch: after a rotation, the key this one replaced,
+     * as tailscaled sends its persisted OldPrivateNodeKey. Control then moves
+     * the machine to the new key instead of refusing the expired one. */
+    if (ml->has_old_node_key) {
+        char old_hex[65];
+        char old_str[80];
+        bytes_to_hex(ml->old_node_pub, 32, old_hex);
+        snprintf(old_str, sizeof(old_str), "nodekey:%s", old_hex);
+        cJSON_AddStringToObject(root, "OldNodeKey", old_str);
+    }
+
     /* Auth - only include if auth_key is valid (matching v1 behavior) */
     if (ml->config.auth_key && strlen(ml->config.auth_key) > 0) {
         cJSON *auth = cJSON_CreateObject();
@@ -1599,6 +1667,9 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
             ESP_LOGE(TAG, "RegisterResponse.Error: %s", err_j->valuestring);
             ESP_LOGE(TAG, "  Registration was refused by the control plane. "
                           "Check the auth_key is valid and not expired.");
+            /* local patch: tell the supervisor, and back off
+             * to minutes; this retried every 16 s or less for ever. */
+            ml->register_refused = true;
             cJSON_Delete(resp_json);
             return -1;
         }
@@ -1621,7 +1692,20 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
         if (url_j && cJSON_IsString(url_j) && url_j->valuestring && *url_j->valuestring) {
             ESP_LOGW(TAG, "RegisterResponse.AuthURL set - authorization is pending. "
                           "Approve this node at: %s", url_j->valuestring);
+            /* local patch: with no auth key in the request this
+             * is what a node deleted from the tailnet (or otherwise logged
+             * out) gets back: the node key alone no longer authorises it.
+             * It was treated as registered, so the page never asked for a
+             * key. Nothing here can do an interactive login: ask for a new
+             * auth key. */
+            if (!ml->config.auth_key || !ml->config.auth_key[0]) {
+                ESP_LOGE(TAG, "The node key alone is no longer accepted; a new auth key is needed");
+                ml->node_key_rejected = true;
+                cJSON_Delete(resp_json);
+                return -1;
+            }
         }
+        ml->register_refused = false;      /* local patch */
 
         /* Identity, for logging only. ID from User, name from Login (with the
          * User.DisplayName override applied if present) - as the reference does. */
@@ -1663,7 +1747,8 @@ static int do_register(microlink_t *ml, ml_noise_state_t *noise) {
             const char *addr = cJSON_GetArrayItem(addresses, 0)->valuestring;
             if (addr) {
                 unsigned a, b, c, d;
-                if (sscanf(addr, "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
+                if (sscanf(addr, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 &&
+                    a <= 255 && b <= 255 && c <= 255 && d <= 255) {   /* local patch (F-B12) */
                     ml->vpn_ip = (a << 24) | (b << 16) | (c << 8) | d;
                     char ip_str[16];
                     microlink_ip_to_str(ml->vpn_ip, ip_str);
@@ -1842,7 +1927,9 @@ static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
 
         /* NodeKey: "nodekey:HEX..." */
         cJSON *key = cJSON_GetObjectItem(peer, "Key");
-        if (key && key->valuestring && !parse_key32(key->valuestring, "nodekey:", update->public_key)) {
+        /* local patch: a peer with no Key at all was queued
+         * with an all-zero public key. Required, not only well-formed. */
+        if (!key || !key->valuestring || !parse_key32(key->valuestring, "nodekey:", update->public_key)) {
             warn_bad_key("Key");
             free(update);
             continue;
@@ -1863,7 +1950,8 @@ static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
             if (addr) {
                 unsigned a, b, c, d;
                 /* Handle CIDR notation (e.g., "100.64.1.2/32") */
-                if (sscanf(addr, "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
+                if (sscanf(addr, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 &&
+                    a <= 255 && b <= 255 && c <= 255 && d <= 255) {   /* local patch (F-B12) */
                     update->vpn_ip = (a << 24) | (b << 16) | (c << 8) | d;
                 }
             }
@@ -1894,7 +1982,8 @@ static void parse_peers_from_map_response(microlink_t *ml, cJSON *root) {
                 if (ep->valuestring) {
                     unsigned ea, eb, ec, ed, eport;
                     if (sscanf(ep->valuestring, "%u.%u.%u.%u:%u",
-                               &ea, &eb, &ec, &ed, &eport) == 5) {
+                               &ea, &eb, &ec, &ed, &eport) == 5 &&
+                        ea <= 255 && eb <= 255 && ec <= 255 && ed <= 255 && eport <= 65535)   /* local patch (F-B12) */ {
                         update->endpoints[ep_count].ip =
                             (ea << 24) | (eb << 16) | (ec << 8) | ed;
                         update->endpoints[ep_count].port = (uint16_t)eport;
@@ -2049,7 +2138,8 @@ check_removed:
                     if (ep->valuestring) {
                         unsigned ea, eb, ec, ed, eport;
                         if (sscanf(ep->valuestring, "%u.%u.%u.%u:%u",
-                                   &ea, &eb, &ec, &ed, &eport) == 5) {
+                                   &ea, &eb, &ec, &ed, &eport) == 5 &&
+                        ea <= 255 && eb <= 255 && ec <= 255 && ed <= 255 && eport <= 65535)   /* local patch (F-B12) */ {
                             update->endpoints[ep_count].ip =
                                 (ea << 24) | (eb << 16) | (ec << 8) | ed;
                             update->endpoints[ep_count].port = (uint16_t)eport;
@@ -2468,6 +2558,7 @@ static int do_map_exchange(microlink_t *ml, ml_noise_state_t *noise, bool send_r
             window_consumed += frame_len;
         } else {
             ESP_LOGW(TAG, "H2 buffer full at %dKB, truncating", (int)(h2_total / 1024));
+            ml->netmap_too_large = true;   /* local patch */
             free(frame_buf);
             break;
         }
@@ -2595,6 +2686,8 @@ static int do_map_exchange(microlink_t *ml, ml_noise_state_t *noise, bool send_r
             if (json_total + f_len < ML_JSON_BUFFER_SIZE) {
                 memcpy(resp_buf + json_total, h2_recv + fpos, f_len);
                 json_total += f_len;
+            } else {
+                ml->netmap_too_large = true;   /* local patch */
             }
         }
 
@@ -2738,7 +2831,8 @@ static int do_map_exchange(microlink_t *ml, ml_noise_state_t *noise, bool send_r
                     const char *addr = cJSON_GetArrayItem(addresses, 0)->valuestring;
                     if (addr) {
                         unsigned a, b, c, d;
-                        if (sscanf(addr, "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
+                        if (sscanf(addr, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 &&
+                    a <= 255 && b <= 255 && c <= 255 && d <= 255) {   /* local patch (F-B12) */
                             ml->vpn_ip = (a << 24) | (b << 16) | (c << 8) | d;
                             char ip_str[16];
                             microlink_ip_to_str(ml->vpn_ip, ip_str);
@@ -2806,6 +2900,7 @@ static int do_map_exchange(microlink_t *ml, ml_noise_state_t *noise, bool send_r
 
     /* Parse peers */
     parse_peers_from_map_response(ml, map_json);
+    ml_filter_update_from_map(map_json);   /* local patch: tailnet ACLs */
 
     /* Parse the DERPMap (regions + nodes) and refresh the netcheck /
      * home-region policy — logic shared with the streaming long-poll path
@@ -3081,7 +3176,8 @@ static void apply_long_poll_map(microlink_t *ml, cJSON *update_json) {
             const char *addr = cJSON_GetArrayItem(addresses, 0)->valuestring;
             if (addr) {
                 unsigned a, b, c, d;
-                if (sscanf(addr, "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
+                if (sscanf(addr, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 &&
+                    a <= 255 && b <= 255 && c <= 255 && d <= 255) {   /* local patch (F-B12) */
                     uint32_t new_ip = (a << 24) | (b << 16) | (c << 8) | d;
                     if (new_ip != ml->vpn_ip) {
                         ml->vpn_ip = new_ip;
@@ -3094,6 +3190,7 @@ static void apply_long_poll_map(microlink_t *ml, cJSON *update_json) {
 
     /* Parse peer updates */
     parse_peers_from_map_response(ml, update_json);
+    ml_filter_update_from_map(update_json);   /* local patch: tailnet ACLs */
 
     /* The DERPMap can arrive on the stream too - Headscale >= 0.26 delivers the ENTIRE initial
      * netmap here (the non-streaming fetch returns an empty body, see do_map_exchange). Parse it
@@ -3127,6 +3224,7 @@ static void lp_acc_append(microlink_t *ml, const uint8_t *data, size_t len) {
     if (ml->lp_acc_len + len > ML_JSON_BUFFER_SIZE) {
         ESP_LOGW(TAG, "long-poll accumulator would overflow (%u + %u) - resetting",
                  (unsigned)ml->lp_acc_len, (unsigned)len);
+        ml->netmap_too_large = true;   /* local patch */
         ml->lp_acc_len = 0;
     }
     if (ml->lp_acc_len + len <= ML_JSON_BUFFER_SIZE) {
@@ -3201,10 +3299,12 @@ static int poll_map_update(microlink_t *ml, ml_noise_state_t *noise) {
 
     if (frame_len <= 0) {
         free(frame_buf);
-        int saved_errno = errno;
-        /* EAGAIN/EWOULDBLOCK = no data yet = not an error */
-        if (saved_errno == EAGAIN || saved_errno == EWOULDBLOCK) return 0;
-        return frame_len;  /* Real error or connection closed */
+        /* local patch: noise_recv says which it was; errno
+         * was stale after a close, a decrypt or an allocation failure, and
+         * each of those then read as "no data yet". An empty frame (0) is
+         * no data. */
+        if (rcvd == COORD_RX_IDLE || rcvd == 0) return 0;
+        return -1;         /* closed, or the stream is out of step */
     }
 
     /* Extract DATA frame payload from H2 frames, track flow control */
@@ -3287,6 +3387,23 @@ static int poll_map_update(microlink_t *ml, ml_noise_state_t *noise) {
             /* HTTP/2 SETTINGS from server — respond with SETTINGS ACK */
             uint8_t settings_ack[9] = {0x00, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00};
             noise_send(ml, noise, settings_ack, sizeof(settings_ack));
+        } else if (f_type == 0x07 || (f_type == 0x03 && f_stream == 5)) {
+            /* local patch: GOAWAY (the server is closing this
+             * connection) or RST_STREAM on the map stream (the long poll is
+             * gone). Both were skipped, and coord kept pinging a connection
+             * with no map stream until the 300 s stream watchdog. Reconnect
+             * now. */
+            uint32_t code = f_len >= 4 ? ((uint32_t)frame_buf[pos + f_len - 4] << 24) |
+                                         ((uint32_t)frame_buf[pos + f_len - 3] << 16) |
+                                         ((uint32_t)frame_buf[pos + f_len - 2] << 8) |
+                                          (uint32_t)frame_buf[pos + f_len - 1] : 0;
+            ESP_LOGW(TAG, "H2 %s (error code %lu): reconnecting",
+                     f_type == 0x07 ? "GOAWAY from the server" : "RST_STREAM on the map stream",
+                     (unsigned long)code);
+            ml->h2_acc_len = 0;
+            ml->lp_acc_len = 0;
+            proto_err = true;
+            break;
         }
         pos += f_len;
     }
@@ -3575,8 +3692,13 @@ void ml_coord_task(void *arg) {
                     xEventGroupSetBits(ml->events, ML_EVT_DERP_CONNECT_REQ);
                     /* Wait for DERP to connect (up to 15s) before continuing */
                     ESP_LOGI(TAG, "Waiting for DERP I/O task to connect...");
-                    xEventGroupWaitBits(ml->events, ML_EVT_DERP_CONNECTED,
-                                        pdFALSE, pdTRUE, pdMS_TO_TICKS(15000));
+                    /* local patch: a stop request ends the wait
+                     * too. It was 15 s, the whole of microlink_stop()'s
+                     * budget at the time, spent not seeing the stop. */
+                    EventBits_t db = xEventGroupWaitBits(ml->events,
+                                        ML_EVT_DERP_CONNECTED | ML_EVT_SHUTDOWN_REQUEST,
+                                        pdFALSE, pdFALSE, pdMS_TO_TICKS(15000));
+                    if (db & ML_EVT_SHUTDOWN_REQUEST) break;   /* loop top exits */
                 }
 
                 /* Start streaming long-poll for incremental updates */
@@ -3606,6 +3728,7 @@ void ml_coord_task(void *arg) {
 
             state = COORD_LONG_POLL;
             ml->state = ML_STATE_CONNECTED;
+            ml->netmap_too_large = false;   /* local patch: it fitted */
             ml->connected_at_ms = ml_get_time_ms();
             reconnect_attempts = 0;
             last_activity_ms = ml->connected_at_ms;
@@ -3869,6 +3992,15 @@ void ml_coord_task(void *arg) {
             {
                 uint32_t backoff_ms = 1000 << (reconnect_attempts > 4 ? 4 : reconnect_attempts);
                 if (backoff_ms > ML_CTRL_BACKOFF_MAX_MS) backoff_ms = ML_CTRL_BACKOFF_MAX_MS;
+                /* local patch (F-B7): an answer that a retry
+                 * cannot change (refused key, netmap over the buffers) waits
+                 * minutes, not seconds. A rebind or stop still wakes it. */
+                if (ml->register_refused || ml->netmap_too_large) {
+                    backoff_ms = ML_CTRL_HOLD_OFF_MS;
+                    ESP_LOGW(TAG, "%s: holding off before the next attempt",
+                             ml->register_refused ? "registration refused"
+                                                  : "netmap larger than the buffers");
+                }
 
                 ESP_LOGI(TAG, "Reconnecting in %lu ms (attempt %d)",
                          (unsigned long)backoff_ms, reconnect_attempts + 1);

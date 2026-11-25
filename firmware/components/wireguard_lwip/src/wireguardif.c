@@ -77,6 +77,32 @@ static bool wg_log_limited_ok(void)
 }
 #define WG_LOGW_LIMITED(...) do { if (wg_log_limited_ok()) ESP_LOGW(TAG, __VA_ARGS__); } while (0)
 
+/* ups-driver local patch: [WG_OUT_FAIL] fires for every failed
+ * send, and while the relay is down that was every 400 ms per peer, a WARN
+ * line each on the lwIP thread. The first failure is logged, then at most one
+ * line a minute carrying how many were not. Its own limiter, so a burst here
+ * does not hide the handshake path's lines (WG_LOGW_LIMITED). lwIP thread
+ * only, so no lock. Returns how many were suppressed since the last line, or
+ * -1 to stay quiet now. */
+#define WG_OUT_FAIL_LOG_US (60LL * 1000 * 1000)
+static int32_t wg_out_fail_log_ok(void)
+{
+	static int64_t last_us;
+	static int32_t suppressed;
+	int64_t now = esp_timer_get_time();
+	if (last_us && now - last_us < WG_OUT_FAIL_LOG_US) {
+		if (suppressed < INT32_MAX) suppressed++;
+		return -1;
+	}
+	int32_t n = suppressed;
+	suppressed = 0;
+	last_us = now;
+	return n;
+}
+
+#include "wg_timers.h"   /* ups-driver local patch: host-tested timer rules */
+#include "wg_endpoint.h" /* ups-driver local patch: underlay endpoint filter */
+
 #if WG_DEBUG_LOGGING
 #define WG_DEBUG(...) do { printf(__VA_ARGS__); fflush(stdout); } while(0)
 #else
@@ -145,12 +171,30 @@ bool wireguardif_is_wireguard_packet(const uint8_t *data, size_t len) {
 }
 
 
+/* ups-driver local patch (upstream MicroLink 2e567c6/43b6074):
+ * an endpoint must be an IPv4 underlay address (wg_endpoint.h). An address
+ * inside the tunnel (a tailnet 100.x) made every later packet to the peer
+ * loop back into this netif and recurse on the TCPIP thread until it
+ * overflowed; any tailnet peer could set one. The output paths read every
+ * destination as IPv4, so IPv6 is refused too. */
+static bool wg_endpoint_usable(const ip_addr_t *addr) {
+#if LWIP_IPV4
+	if (IP_IS_V4(addr)) {
+		return wg_endpoint_ip4_is_valid_underlay(lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(addr))));
+	}
+#endif
+	return false;
+}
+
 static void update_peer_addr(struct wireguard_peer *peer, const ip_addr_t *addr, u16_t port) {
 	// Don't overwrite a valid endpoint with 0.0.0.0 (DERP-injected packets have no real source)
 	// This bug was causing DERP routing to break after receiving the first packet
 	if (ip_addr_isany(addr)) {
 		WG_DEBUG("[WG] update_peer_addr: skipping DERP (0.0.0.0)\n");
 		return;  // Skip updating endpoint for DERP packets
+	}
+	if (!wg_endpoint_usable(addr) || port == 0) {
+		return;  // local patch: never a tunnel-internal or other non-underlay endpoint
 	}
 	WG_DEBUG("[WG] update_peer_addr: %s:%u\n", ipaddr_ntoa(addr), port);
 	peer->ip = *addr;
@@ -203,6 +247,25 @@ static struct wireguard_peer *peer_lookup_by_allowed_ip(struct wireguard_device 
 		}
 	}
 	return best;
+}
+
+// ups-driver local patch: true if the longest allowed-IP prefix
+// that matches src, over every peer, is one of `peer`'s (ties count for it).
+static bool peer_owns_source(struct wireguard_device *device, const struct wireguard_peer *peer, const ip_addr_t *src) {
+	int best_other = -1, best_mine = -1;
+	for (int x = 0; x < WIREGUARD_MAX_PEERS; x++) {
+		const struct wireguard_peer *tmp = &device->peers[x];
+		if (!tmp->valid) continue;
+		for (int y = 0; y < WIREGUARD_MAX_SRC_IPS; y++) {
+			const struct wireguard_allowed_ip *aip = &tmp->allowed_source_ips[y];
+			if (!aip->valid || !IP_IS_V4(&aip->ip)) continue;
+			if (!IP_ADDR_NETCMP_COMPAT(src, &aip->ip, &aip->mask)) continue;
+			int plen = mask_prefix_len(lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(&aip->mask))));
+			if (tmp == peer) { if (plen > best_mine) best_mine = plen; }
+			else if (plen > best_other) best_other = plen;
+		}
+	}
+	return best_mine >= 0 && best_mine >= best_other;
 }
 
 static bool wireguardif_can_send_initiation(struct wireguard_peer *peer) {
@@ -303,14 +366,18 @@ done:
 	 * (handshake/cookie) always log their routing decision so the SD recorder
 	 * shows which branch a DERP-only peer takes + whether the DERP cb exists. */
 	if (result != ERR_OK) {
-		ESP_LOGW(TAG, "[WG_OUT_FAIL] peer=%02x%02x%02x%02x mt=%u path=%s ep=%s:%u "
-		       "len=%u derp_fn=%d force_derp=%d err=%d",
-		       peer->public_key[0], peer->public_key[1],
-		       peer->public_key[2], peer->public_key[3],
-		       wg_mt, path,
-		       ip_addr_isany(&peer->ip) ? "0.0.0.0" : ipaddr_ntoa(&peer->ip),
-		       peer->port, (unsigned)(q ? q->tot_len : 0),
-		       device->derp_output_fn ? 1 : 0, device->force_derp_output, (int)result);
+		int32_t quiet = wg_out_fail_log_ok();     /* local patch */
+		if (quiet >= 0) {
+			ESP_LOGW(TAG, "[WG_OUT_FAIL] peer=%02x%02x%02x%02x mt=%u path=%s ep=%s:%u "
+			       "len=%u derp_fn=%d force_derp=%d err=%d (%ld more not logged)",
+			       peer->public_key[0], peer->public_key[1],
+			       peer->public_key[2], peer->public_key[3],
+			       wg_mt, path,
+			       ip_addr_isany(&peer->ip) ? "0.0.0.0" : ipaddr_ntoa(&peer->ip),
+			       peer->port, (unsigned)(q ? q->tot_len : 0),
+			       device->derp_output_fn ? 1 : 0, device->force_derp_output, (int)result,
+			       (long)quiet);
+		}
 	} else if (wg_ctrl) {
 		WG_HSLOG("[WG_OUT_OK] peer=%02x%02x%02x%02x mt=%u path=%s ep=%s:%u "
 		       "len=%u derp_fn=%d force_derp=%d",
@@ -475,7 +542,11 @@ static err_t wireguardif_output_to_peer(struct netif *netif, struct pbuf *q, con
 		// If we previously gave up after MAX_HANDSHAKE_ATTEMPTS, re-arm so
 		// new traffic gets another 18 attempts. Does NOT touch peer->ip —
 		// the configured endpoint / DERP path stays intact for active sessions.
-		if (!peer->active || peer->handshake_attempts >= MAX_HANDSHAKE_ATTEMPTS) {
+		// ups-driver local patch: real data only. A keepalive
+		// (q == NULL) used to re-arm here, so a peer that had left was sent
+		// an initiation every 5 s for ever.
+		if (wg_tmr_rearm_handshake(q != NULL, peer->active, peer->handshake_attempts,
+		                           MAX_HANDSHAKE_ATTEMPTS)) {
 			peer->active = true;
 			peer->handshake_attempts = 0;
 			peer->last_initiation_tx = 0;  // bypass 5s gate for first attempt
@@ -490,6 +561,13 @@ static err_t wireguardif_output_to_peer(struct netif *netif, struct pbuf *q, con
 static err_t wireguardif_output(struct netif *netif, struct pbuf *q, const ip4_addr_t *ipaddr) {
 	WG_ON_TCPIP();
 	struct wireguard_device *device = (struct wireguard_device *)netif->state;
+	// ups-driver local patch: the packet filter records UDP
+	// flows the board starts, so their replies are let in.
+	if (device->tx_note_fn && q) {
+		uint8_t hdr[28];
+		u16_t n = pbuf_copy_partial(q, hdr, sizeof(hdr), 0);
+		device->tx_note_fn(device->filter_ctx, hdr, n);
+	}
 	// Send to peer that matches dest IP
 	// Convert ip4_addr_t to ip_addr_t for lookup
 	ip_addr_t addr;
@@ -598,7 +676,6 @@ static void wireguardif_process_data_message(struct wireguard_device *device, st
 	struct ip_hdr *iphdr;
 	ip_addr_t dest;
 	bool dest_ok = false;
-	int x;
 	uint32_t now;
 	uint16_t header_len = 0xFFFF;
 	uint32_t idx = data_hdr->receiver;
@@ -606,19 +683,24 @@ static void wireguardif_process_data_message(struct wireguard_device *device, st
 	keypair = get_peer_keypair_for_idx(peer, idx);
 
 	if (keypair) {
+		// ups-driver local patch (smartalock aefa97a): the receive
+		// side checked the SENDING counter against Reject-After-Messages. It is
+		// the received counter that counts; it is not authenticated yet, so a
+		// packet past the limit is only dropped, the keypair is kept.
 		if (
 				(keypair->receiving_valid) &&
-				!wireguard_expired(keypair->keypair_millis, REJECT_AFTER_TIME) &&
-				(keypair->sending_counter < REJECT_AFTER_MESSAGES)
-
+				!wireguard_expired(keypair->keypair_millis, REJECT_AFTER_TIME)
 		) {
 
 			nonce = U8TO64_LITTLE(data_hdr->counter);
 			src = &data_hdr->enc_packet[0];
 			src_len = data_len;
 
-			// We don't know the unpadded size until we have decrypted the packet and validated/inspected the IP header
-			pbuf = pbuf_alloc(PBUF_TRANSPORT, src_len - WIREGUARD_AUTHTAG_LEN, PBUF_RAM);
+			pbuf = NULL;
+			if (nonce < REJECT_AFTER_MESSAGES) {
+				// We don't know the unpadded size until we have decrypted the packet and validated/inspected the IP header
+				pbuf = pbuf_alloc(PBUF_TRANSPORT, src_len - WIREGUARD_AUTHTAG_LEN, PBUF_RAM);
+			}
 			if (pbuf) {
 				// Decrypt the packet
 				memset(pbuf->payload, 0, pbuf->tot_len);
@@ -638,8 +720,9 @@ static void wireguardif_process_data_message(struct wireguard_device *device, st
 					keypair->last_rx = now;
 					peer->last_rx = now;
 
-					// Might need to shuffle next key --> current keypair
-					keypair_update(peer, keypair);
+					// Might need to shuffle next key --> current keypair.
+					// local patch: keep using the slot it lives in now.
+					keypair = keypair_update(peer, keypair);
 
 					// Check to see if we should rekey
 					if (keypair->initiator && wireguard_expired(keypair->keypair_millis, REJECT_AFTER_TIME - peer->keepalive_interval - REKEY_TIMEOUT)) {
@@ -678,16 +761,14 @@ static void wireguardif_process_data_message(struct wireguard_device *device, st
 								       ip4_addr3_16(ip_2_ip4(&dest)),
 								       ip4_addr4_16(ip_2_ip4(&dest)),
 								       (unsigned)pbuf->tot_len);
-								// Check if SOURCE IP matches this peer's allowed IPs
-								for (x=0; x < WIREGUARD_MAX_SRC_IPS; x++) {
-									if (peer->allowed_source_ips[x].valid) {
-										if (IP_ADDR_NETCMP_COMPAT(&src_ip, &peer->allowed_source_ips[x].ip, &peer->allowed_source_ips[x].mask)) {
-											dest_ok = true;
-											header_len = PP_NTOHS(IPH_LEN(iphdr));
-											WG_DEBUG("[WG_RX_IP] Allowed by rule %d (src matches), header_len=%u\n", x, (unsigned)header_len);
-											break;
-										}
-									}
+								// ups-driver local patch (fugo101 GHSA-335q-jvfv-r737):
+								// cryptokey routing. The source must route back to THIS peer: its
+								// most specific allowed-IP match among all peers is one of this
+								// peer's. Matching any of the peer's own ranges let an exit node
+								// (0.0.0.0/0) send as another peer's tailnet address.
+								if (peer_owns_source(device, peer, &src_ip)) {
+									dest_ok = true;
+									header_len = PP_NTOHS(IPH_LEN(iphdr));
 								}
 								if (!dest_ok) {
 									WG_DEBUG("[WG_RX_IP] DROPPED: src IP not in peer's allowed_source_ips\n");
@@ -696,14 +777,25 @@ static void wireguardif_process_data_message(struct wireguard_device *device, st
 #endif /* LWIP_IPV4 */
 #if LWIP_IPV6
 							if (ip_hdr_ok && IPH_V(iphdr) == 6) {
-								// TODO: IPV6 support for route filtering
-								header_len = PP_NTOHS(IPH_LEN(iphdr));
-								dest_ok = true;
+								// ups-driver local patch: dropped. There
+								// was no allowed-source check for IPv6 (a TODO) and the
+								// length came from IPv4 header offsets, so any tailnet
+								// peer could hand the board's IPv6 stack packets from
+								// an arbitrary (LAN) source address. The tunnel has no
+								// IPv6 address; accept IPv6 only once it has one and an
+								// allowed-IP rule to check it against.
+								dest_ok = false;
 							}
 #endif /* LWIP_IPV6 */
 							if (header_len <= pbuf->tot_len) {
 
 								// 5. If the plaintext packet has not been dropped, it is inserted into the receive queue of the wg0 interface.
+								if (dest_ok && device->rx_filter_fn &&
+								    !device->rx_filter_fn(device->filter_ctx, (const uint8_t *)pbuf->payload, pbuf->tot_len)) {
+									// ups-driver local patch: not allowed by
+									// the tailnet packet filter (ACLs); see ml_filter.h.
+									dest_ok = false;
+								}
 								if (dest_ok) {
 									// Throughput-regression fix (2026-05-24): tcpip_input()
 									// queues to the TCPIP thread (queue alloc + context
@@ -743,9 +835,9 @@ static void wireguardif_process_data_message(struct wireguard_device *device, st
 
 
 		} else {
-			//After Reject-After-Messages transport data messages or after the current secure session is Reject- After-Time seconds old,
-			// whichever comes first, WireGuard will refuse to send or receive any more transport data messages using the current secure session,
-			// until a new secure session is created through the 1-RTT handshake
+			// After the current secure session is Reject-After-Time seconds old WireGuard refuses to send or receive any more
+			// transport data messages using it, until a new secure session is created through the 1-RTT handshake.
+			// (Reject-After-Messages is checked above against the received counter and only drops the packet.)
 			keypair_destroy(keypair);
 		}
 
@@ -936,6 +1028,14 @@ void wireguardif_network_rx(void *arg, struct udp_pcb *pcb, struct pbuf *p, cons
 
 	uint8_t type = wireguard_get_message_type(data, len);
 
+	// ups-driver local patch: a datagram from a non-underlay
+	// source (one that came out of the tunnel itself, loopback, multicast...)
+	// is not WireGuard from a peer's real address. Its handshake reply would
+	// be routed back into this netif; drop it. 0.0.0.0 means the relay.
+	if (!ip_addr_isany(addr) && !wg_endpoint_usable(addr)) {
+		type = MESSAGE_INVALID;
+	}
+
 	// Always log incoming WG packets (critical for debugging handshake issues)
 	WG_DEBUG("[WG_RX] type=%d (%s) len=%u from %s:%u\n",
 		type,
@@ -956,31 +1056,30 @@ void wireguardif_network_rx(void *arg, struct udp_pcb *pcb, struct pbuf *p, cons
 				peer = wireguard_process_initiation_message(device, msg_initiation);
 				if (peer) {
 					WG_LOGW_LIMITED("[WG_RX] Initiation processed OK, sending response");
-					// Update the peer location
-					update_peer_addr(peer, addr, port);
-
-					// If initiation arrived via DERP (addr=0.0.0.0), send response
-					// via DERP too by temporarily clearing the peer endpoint.
-					// The ESP32 on cellular may not reach the peer's direct endpoint.
-					ip_addr_t saved_ip;
-					u16_t saved_port;
-					bool via_derp = ip_addr_isany(addr);
-					if (via_derp) {
-						saved_ip = peer->ip;
-						saved_port = peer->port;
+					// ups-driver local patch: the response goes back
+					// where the initiation came from (DERP if it was relayed), but
+					// that address does not become the peer's endpoint. A captured
+					// initiation replayed after a restart (greatest_timestamp is not
+					// kept across one) used to move the endpoint to the sender. The
+					// initiator's first transport packet, which only the real peer
+					// can make, updates the endpoint in process_data_message.
+					ip_addr_t saved_ip = peer->ip;
+					u16_t saved_port = peer->port;
+					if (ip_addr_isany(addr)) {
 						ip_addr_set_any(false, &peer->ip);
 						peer->port = 0;
 						WG_LOGW_LIMITED("[WG_RX] Sending response via DERP (initiation was relayed)");
+					} else {
+						peer->ip = *addr;
+						peer->port = port;
 					}
 
 					// Send back a handshake response
 					wireguardif_send_handshake_response(device, peer);
 
-					// Restore peer endpoint after sending
-					if (via_derp) {
-						peer->ip = saved_ip;
-						peer->port = saved_port;
-					}
+					// Restore the peer endpoint after sending
+					peer->ip = saved_ip;
+					peer->port = saved_port;
 				} else {
 					WG_LOGW_LIMITED("[WG_RX] Initiation process FAILED (bad keys/timestamp?)");
 				}
@@ -1015,12 +1114,12 @@ void wireguardif_network_rx(void *arg, struct udp_pcb *pcb, struct pbuf *p, cons
 			msg_cookie = (struct message_cookie_reply *)data;
 			peer = peer_lookup_by_handshake(device, msg_cookie->receiver);
 			if (peer) {
-				if (wireguard_process_cookie_message(device, peer, msg_cookie)) {
-					// Update the peer location
-					update_peer_addr(peer, addr, port);
-
-					// Don't send anything out - we stay quiet until the next initiation message
-				}
+				// ups-driver local patch (whitepaper 5.4.7, smartalock
+				// f2d67f8): a valid cookie reply only stores the cookie. It is
+				// sealed with a key anyone who knows our peer's public key and saw
+				// one initiation can derive, so it must not move the endpoint.
+				(void)wireguard_process_cookie_message(device, peer, msg_cookie);
+				// Don't send anything out - we stay quiet until the next initiation message
 			}
 			break;
 
@@ -1201,6 +1300,10 @@ err_t wireguardif_update_endpoint(struct netif *netif, u8_t peer_index, const ip
 	WG_ON_TCPIP();
 	struct wireguard_peer *peer;
 	err_t result = wireguardif_lookup_peer(netif, peer_index, &peer);
+	// local patch: 0.0.0.0 (relay only) or a usable underlay address
+	if (result == ERR_OK && !ip_addr_isany(ip) && !wg_endpoint_usable(ip)) {
+		result = ERR_ARG;
+	}
 	if (result == ERR_OK) {
 		peer->connect_ip = *ip;
 		peer->connect_port = port;
@@ -1258,6 +1361,11 @@ err_t wireguardif_add_peer(struct netif *netif, struct wireguardif_peer *p, u8_t
 
 					peer->connect_ip = p->endpoint_ip;
 					peer->connect_port = p->endport_port;
+					// local patch: a non-underlay endpoint is relay-only
+					if (!ip_addr_isany(&peer->connect_ip) && !wg_endpoint_usable(&peer->connect_ip)) {
+						ip_addr_set_any(false, &peer->connect_ip);
+						peer->connect_port = 0;
+					}
 					peer->ip = peer->connect_ip;
 					peer->port = peer->connect_port;
 					if (p->keep_alive == WIREGUARDIF_KEEPALIVE_DEFAULT) {
@@ -1310,16 +1418,12 @@ static bool should_send_initiation(struct wireguard_peer *peer) {
 	return result;
 }
 
+// ups-driver local patch: the current keypair only (an old prev
+// keypair is not a session), see wg_timers.h. The caller stamps last_tx after
+// every attempt, so a failed keepalive waits a full interval.
 static bool should_send_keepalive(struct wireguard_peer *peer) {
-	bool result = false;
-	if (peer->keepalive_interval > 0) {
-		if ((peer->curr_keypair.valid) || (peer->prev_keypair.valid)) {
-			if (wireguard_expired(peer->last_tx, peer->keepalive_interval)) {
-				result = true;
-			}
-		}
-	}
-	return result;
+	return wg_tmr_keepalive_due(peer->keepalive_interval, peer->curr_keypair.valid,
+	                            peer->last_tx, wireguard_sys_now());
 }
 
 static bool should_destroy_current_keypair(struct wireguard_peer *peer) {
@@ -1347,7 +1451,11 @@ static bool should_destroy_current_keypair(struct wireguard_peer *peer) {
 
 static bool should_reset_peer(struct wireguard_peer *peer) {
 	bool result = false;
-	if (peer->curr_keypair.valid && (wireguard_expired(peer->curr_keypair.keypair_millis, REJECT_AFTER_TIME * 3))) {
+	// ups-driver local patch (smartalock 8db46df): whitepaper 6.3,
+	// no new session for 3 x Reject-After-Time. This tested curr_keypair,
+	// which is destroyed at 1 x Reject-After-Time, so it never fired: an
+	// endpoint the peer (or anyone) moved stayed for good.
+	if (peer->last_session_millis != 0 && wireguard_expired(peer->last_session_millis, REJECT_AFTER_TIME * 3)) {
 		result = true;
 		/* Throughput-collapse diag: peer reset wipes endpoint back to connect_ip
 		 * (often 0.0.0.0 for DERP-only peers). Catch this BEFORE the wipe. */
@@ -1355,7 +1463,7 @@ static bool should_reset_peer(struct wireguard_peer *peer) {
 		       "-> reverting to connect_ip=%s:%u",
 		       peer->public_key[0], peer->public_key[1],
 		       peer->public_key[2], peer->public_key[3],
-		       (unsigned long)(wireguard_sys_now() - peer->curr_keypair.keypair_millis),
+		       (unsigned long)(wireguard_sys_now() - peer->last_session_millis),
 		       ip_addr_isany(&peer->ip) ? "DERP" : ipaddr_ntoa(&peer->ip),
 		       peer->port,
 		       ip_addr_isany(&peer->connect_ip) ? "DERP" : ipaddr_ntoa(&peer->connect_ip),
@@ -1364,55 +1472,19 @@ static bool should_reset_peer(struct wireguard_peer *peer) {
 	return result;
 }
 
+// ups-driver local patch: this was a second copy of
+// wireguardif_periodic()'s rules, armed only by the socket-bind init path that
+// magicsock mode never takes. It now runs the one copy, so a timer fix cannot
+// miss it.
 static void wireguardif_tmr(void *arg) {
 	struct wireguard_device *device = (struct wireguard_device *)arg;
 	if (!device || !device->netif) {
 		// Device was freed or netif is invalid - don't reschedule
 		return;
 	}
-	struct wireguard_peer *peer;
-	int x;
 	// Reschedule this timer
 	sys_timeout(WIREGUARDIF_TIMER_MSECS, wireguardif_tmr, device);
-
-	// Check periodic things
-	bool link_up = false;
-	for (x=0; x < WIREGUARD_MAX_PEERS; x++) {
-		peer = &device->peers[x];
-		if (peer->valid) {
-			// Do we need to rekey / send a handshake?
-			if (should_reset_peer(peer)) {
-				// Nothing back for too long - we should wipe out all crypto state
-				keypair_destroy(&peer->next_keypair);
-				keypair_destroy(&peer->curr_keypair);
-				keypair_destroy(&peer->prev_keypair);
-				// TODO: Also destroy handshake?
-
-				// Revert back to default IP/port if these were altered
-				peer->ip = peer->connect_ip;
-				peer->port = peer->connect_port;
-			}
-			if (should_destroy_current_keypair(peer)) {
-				// Destroy current keypair
-				keypair_destroy(&peer->curr_keypair);
-			}
-			if (should_send_keepalive(peer)) {
-				wireguardif_send_keepalive(device, peer);
-			}
-			if (should_send_initiation(peer)) {
-				wireguard_start_handshake(device->netif, peer);
-			}
-
-			if ((peer->curr_keypair.valid) || (peer->prev_keypair.valid)) {
-				link_up = true;
-			}
-		}
-	}
-
-	if (!link_up) {
-		// Clear the IF-UP flag on netif
-		netif_set_link_down(device->netif);
-	}
+	wireguardif_periodic(device->netif);
 }
 
 void wireguardif_periodic(struct netif *netif) {
@@ -1452,14 +1524,35 @@ void wireguardif_periodic(struct netif *netif) {
 				keypair_destroy(&peer->next_keypair);
 				keypair_destroy(&peer->curr_keypair);
 				keypair_destroy(&peer->prev_keypair);
+				// local patch: and any half-done handshake
+				crypto_zero(&peer->handshake, sizeof(struct wireguard_handshake));
+				peer->handshake.valid = false;
+				peer->last_session_millis = 0;
 				peer->ip = peer->connect_ip;
 				peer->port = peer->connect_port;
 			}
 			if (should_destroy_current_keypair(peer)) {
 				keypair_destroy(&peer->curr_keypair);
 			}
+			// ups-driver local patch: prev and next age out too.
+			// Only curr ever did, so a prev keypair outlived its peer for ever
+			// and kept the keepalive (and through it the handshake) going.
+			{
+				uint32_t now_ms = wireguard_sys_now();
+				if (wg_tmr_keypair_stale(peer->prev_keypair.valid, peer->prev_keypair.keypair_millis,
+				                         now_ms, REJECT_AFTER_TIME)) {
+					keypair_destroy(&peer->prev_keypair);
+				}
+				if (wg_tmr_keypair_stale(peer->next_keypair.valid, peer->next_keypair.keypair_millis,
+				                         now_ms, REJECT_AFTER_TIME)) {
+					keypair_destroy(&peer->next_keypair);
+				}
+			}
 			if (should_send_keepalive(peer)) {
 				wireguardif_send_keepalive(device, peer);
+				// local patch: sent or not, the next one is an
+				// interval away. A failed one used to be retried every tick.
+				peer->last_tx = wireguard_sys_now();
 			}
 			if (should_send_initiation(peer)) {
 				if (handshakes_this_tick < MAX_HANDSHAKES_PER_TICK) {
@@ -1643,6 +1736,18 @@ void wireguardif_peer_init(struct wireguardif_peer *peer) {
 	ip_addr_set_any(0, &peer->allowed_mask);
 	memset(peer->greatest_timestamp, 0, sizeof(peer->greatest_timestamp));
 	peer->preshared_key = NULL;
+}
+
+void wireguardif_set_ip_filter(struct netif *netif, wireguard_ip_filter_fn rx_allow,
+                               wireguard_ip_note_fn tx_note, void *ctx) {
+	LWIP_ASSERT("netif != NULL", (netif != NULL));
+	LWIP_ASSERT("state != NULL", (netif->state != NULL));
+	struct wireguard_device *device = (struct wireguard_device *)netif->state;
+	if (device->valid) {
+		device->filter_ctx = ctx;
+		device->tx_note_fn = tx_note;
+		device->rx_filter_fn = rx_allow;
+	}
 }
 
 void wireguardif_set_derp_output(struct netif *netif, wireguard_derp_output_fn fn, void *ctx) {

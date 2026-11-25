@@ -118,11 +118,11 @@ static void set_input(tl_config_t *c, int v)
 
 void tl_decode_v(tl_config_t *c, const uint8_t v[TL_PKT])
 {
-    if (tl_is_binary(c->model)) {
-        c->battery_nominal = (v[2] << 8) | v[3];        /* 0x00 0x0c -> 12 V */
-    } else {
-        c->battery_nominal = (int)hex2d(v + 2, 2) * 6;
-    }
+    int bn = tl_is_binary(c->model) ? (v[2] << 8) | v[3]        /* 0x00 0x0c -> 12 V */
+                                    : (int)hex2d(v + 2, 2) * 6;
+    /* A V reply whose field is padding decodes to 0: keep the 12 V default,
+     * or battery.voltage (scaled by it in tl_decode_d) reads 0.0. */
+    if (bn > 0) c->battery_nominal = bn;
 
     uint8_t ivn = v[1];
     if (tl_is_smart(c->model) && c->model != TL_SMART_3017) {

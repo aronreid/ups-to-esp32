@@ -115,7 +115,7 @@ extern "C" {
 /* Tailscale control plane */
 #define ML_CTRL_HOST            "controlplane.tailscale.com"
 #define ML_CTRL_PORT            443
-#define ML_CTRL_PROTOCOL_VER    131
+#define ML_CTRL_PROTOCOL_VER    MICROLINK_CAPABILITY_VERSION   /* local patch: defined in microlink.h */
 
 /* Hostinfo.IPNVersion is supplied per-device via microlink_config_t.ipn_version
  * (the ESPHome `ipn_version:` option). Empty/NULL => the field is omitted, so the
@@ -123,6 +123,12 @@ extern "C" {
  * ("x.y.z-t<hash>-g<hash>", version/version.go:73-82); a string missing the hash
  * suffix is silently not displayed. Left unset it can trip "Device is too old" and
  * block device operations - see README (Troubleshooting). */
+
+/* local patch (F-B7): reconnect backoff after the control plane
+ * refused the auth key or sent a netmap too large for the buffers. Retrying
+ * those every 16 s cannot succeed and cost about 5,400 full handshakes, or
+ * about 2 GB of netmap, a day. A rebind (Wi-Fi back) still wakes it. */
+#define ML_CTRL_HOLD_OFF_MS     (5 * 60 * 1000)
 
 /* DISCO timing (from tailscaled - MUST match for correct behavior) */
 #define ML_DISCO_PING_INTERVAL_MS       5000
@@ -489,6 +495,7 @@ struct microlink_s {
      * common case is a never-registered board or one that just went
      * through microlink_factory_reset. */
     bool identity_persistent;
+    bool keys_saved;          /* local patch: all keys in NVS */
 
     /* Identity from the last RegisterResponse — for display only. A failed
      * registration is detected from RegisterResponse.Error / NodeKeyExpired /
@@ -666,7 +673,21 @@ struct microlink_s {
     /* Key expiry (parsed from MapResponse self-node) */
     int64_t key_expiry_epoch;       /* Unix epoch seconds, 0 = no expiry */
     bool key_expired;               /* true if Node.Expired == true */
-    bool node_key_rejected;         /* RegisterResponse.NodeKeyExpired (local patch) */
+    bool node_key_rejected;         /* RegisterResponse.NodeKeyExpired, or AuthURL with no
+                                     * auth key (local patch) */
+    /* local patch: the node key this one replaced
+     * (microlink_rotate_node_key), sent as RegisterRequest.OldNodeKey, as
+     * tailscaled sends its persisted OldPrivateNodeKey. */
+    uint8_t old_node_pub[32];
+    bool has_old_node_key;
+    /* local patch (F-B5): the control plane refused the
+     * registration (RegisterResponse.Error, or AuthURL with an auth key
+     * sent), or the netmap does not fit the buffers. Both put coord's
+     * reconnect backoff at ML_CTRL_HOLD_OFF_MS instead of at most 16 s;
+     * both stay set until a registration (refused) or a connect (too large)
+     * succeeds, so the supervisor can show why. */
+    bool register_refused;
+    bool netmap_too_large;
 
     /* Resolved timing (set during init from config, 0 = default) */
     uint32_t t_disco_heartbeat_ms;
@@ -718,6 +739,11 @@ struct microlink_s {
     /* Debug flags (bitmask from NVS, checked at runtime for verbose logging) */
     uint8_t debug_flags;  /* bit 0: DISCO, bit 1: WG, bit 2: DERP, bit 3: coord */
 
+    /* local patch (upstream a379946): the VPN IP last pushed to
+     * ml_filter_set_local() (0 = not yet). Per instance: ml_filter is reset
+     * by microlink_init, so a new instance always pushes it again. */
+    uint32_t filter_local_ip;
+
 #ifdef CONFIG_ML_ZERO_COPY_WG
     /* Zero-copy WG: raw PCB replaces disco_sock4 BSD socket */
     ml_zerocopy_t zc;
@@ -742,6 +768,7 @@ void ml_derp_disconnect(microlink_t *ml);
  * task must not touch ml again, because microlink_stop() may already be
  * tearing the instance down, and may delete the task at any instant. */
 void ml_task_exiting(microlink_t *ml);
+
 esp_err_t ml_derp_queue_send(microlink_t *ml, const uint8_t *dest_key,
                               const uint8_t *data, size_t len);
 
@@ -958,6 +985,27 @@ static inline ssize_t ml_read_sock(int fd, void *buf, size_t len) {
 #define ml_write_sock   write
 #define ml_read_sock    read
 #endif /* CONFIG_ML_ENABLE_CELLULAR */
+/* local patch: connect() that gives up when the instance is
+ * stopping (checked every 250 ms) or after timeout_ms. A blocking connect to
+ * a blackholed address sat about 18 s (12 SYN retries, no backoff) where
+ * microlink_stop() could not reach it. -1 with errno set on failure. */
+int ml_connect_abortable(microlink_t *ml, int sock, const struct sockaddr *addr,
+                         socklen_t len, int timeout_ms);
+
+/* local patch: drop warnings at most once per period, whatever
+ * the packet rate. They were one per 32 drops, which a LAN host flooding UDP
+ * 51820 (no authentication needed to fill wg_rx_queue) still turns into a
+ * steady stream of WARN lines. `last` is the call site's own static; a race
+ * between tasks costs at most an extra line. */
+#include "esp_timer.h"
+#define ML_DROP_LOG_PERIOD_US (10LL * 1000 * 1000)
+static inline bool ml_drop_log_due(int64_t *last)
+{
+    int64_t now = esp_timer_get_time();
+    if (*last && now - *last < ML_DROP_LOG_PERIOD_US) return false;
+    *last = now;
+    return true;
+}
 
 /* PSRAM allocation helper */
 static inline void *ml_psram_malloc(size_t size) {

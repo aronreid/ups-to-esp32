@@ -3,9 +3,11 @@
  * Pure release-tag ordering, kept out of ota.c so it can be compiled and
  * tested on the host (tools/test/test_ota_version.py).
  *
- * Used for one decision only: may a board install a fleet-named release by
- * itself? Only if the tag is provably newer than what is running. A person
- * pressing Install is never checked, so rolling back by hand still works.
+ * Used for two decisions: may a board install a fleet-named release by
+ * itself? Only if the tag is provably newer than what is running. And, with
+ * "offer release candidates" on, is the newest release worth offering
+ * (ota_rc_offer_newest)? A person pressing Install is never checked, so
+ * rolling back by hand still works.
  *
  * Understands what release.yml publishes: v0.16, v0.15.1, v0.16-rc5. A
  * release candidate is older than the release it leads to. Everything else
@@ -72,6 +74,19 @@ static inline bool ota_tag_newer(const char *cand, const char *running)
     if (c.rc == 0) return true;     /* a release beats its candidates */
     if (r.rc == 0) return false;
     return c.rc > r.rc;
+}
+
+/* Production with "offer release candidates" on (GitHub #23): look at the
+ * newest release of any kind (by publish date) only if it is provably newer
+ * than what is running, or is what is running (so a board on the newest rc
+ * reads "up to date"). Anything else -- an old rc published again after its
+ * full release, a tag that does not parse -- falls back to the latest full
+ * release, as with the switch off. */
+static inline bool ota_rc_offer_newest(const char *newest, const char *running)
+{
+    if (!newest || !newest[0] || !running) return false;
+    if (strcmp(newest, running) == 0) return true;
+    return ota_tag_newer(newest, running);
 }
 
 /* A tag as release.yml makes them: v, a digit, then letters, digits, dots and

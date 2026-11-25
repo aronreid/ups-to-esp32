@@ -78,6 +78,9 @@ static bool fmt_num(const char *name, double v, int dec, char *out, size_t cap)
     double lo = -1e9, hi = 1e9;
     if (strstr(name, ".voltage"))                  { lo = 0;   hi = 1000; }
     else if (strstr(name, ".frequency"))           { lo = 0;   hi = 100; }
+    /* Signed on units that report it: negative while discharging, which is
+     * exactly when it matters. Input/output current stay >= 0. */
+    else if (!strcmp(name, "battery.current"))     { lo = -1000; hi = 1000; }
     else if (strstr(name, ".current"))             { lo = 0;   hi = 1000; }
     else if (strstr(name, "temperature"))          { lo = -40; hi = 150; }
     else if (!strncmp(name, "battery.charge", 14)) { lo = 0;   hi = 100; }
@@ -208,7 +211,18 @@ static bool format_inner(ups_vars_state_t *st, const ups_vartab_row_t *r, const 
              * until the nominal is known; a value that may be 1.5x wrong is
              * held back here instead. */
             double nom = lookup(st, "battery.voltage.nominal");
-            if (nom == 0) return false;
+            if (nom == 0) {
+                /* Not for the whole attachment, though: a unit with no
+                 * nominal, or whose read of it keeps failing, never had a
+                 * battery.voltage at all. After
+                 * CPS_BATT_NOMINAL_WAITS tries, the unscaled value, as NUT
+                 * publishes it; a nominal that turns up later still decides. */
+                if (st->batt_waits < CPS_BATT_NOMINAL_WAITS) {
+                    st->batt_waits++;
+                    return false;
+                }
+                return fmt_num(r->name, v, 1, out, cap);
+            }
             if (v / nom > 1.4) st->batt_scale = 2.0 / 3;
             st->batt_checked = true;
         }

@@ -95,4 +95,61 @@ static inline bool port_cycle_lost(int64_t since_us, int64_t now_us, bool have_d
     return since_us != 0 && !have_dev && now_us - since_us > PORT_CYCLE_BACK_US;
 }
 
+/* A report the UPS never answers. Some UPSes stop answering one
+ * control request while still answering others and sending their interrupt
+ * reports. ups_hid.c gives up on such a request (cancels it) after
+ * CTRL_ABORT_AFTER_US, before the polls missed meanwhile add up to the
+ * "stopped answering" count that starts the recovery ladder, so a UPS that
+ * answers the next request carries on with no VBUS or port cycle. If the same
+ * report then sticks again, every few polls would be a cancel, readings would
+ * flap and the ladder would still run in the end; so a feature report
+ * cancelled CTRL_CANCELS_BEFORE_DROP times in a row (no good read of it in
+ * between) is no longer asked for until the UPS enumerates again. In a row,
+ * not in one attachment: a UPS attached for months would otherwise lose a
+ * reading to two unrelated stalls weeks apart. Only a report that carries no
+ * status and no control is ever dropped (ups_hid.c decides): those are what
+ * a power cut and a shutdown depend on, and a UPS deaf to them stays on the
+ * recovery ladder as before. */
+#define CTRL_CANCELS_BEFORE_DROP 2
+
+/* The report ID a control request asks for, if it is GET_REPORT(Feature)
+ * on an interface (bmRequestType 0xA1, bRequest 0x01, report type 3 in
+ * wValue's high byte); -1 for anything else. */
+static inline int ctrl_feature_rid(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue)
+{
+    if (bmRequestType != 0xA1 || bRequest != 0x01 || (wValue >> 8) != 3) return -1;
+    return wValue & 0xFF;
+}
+
+/* Per report ID, for one attachment: cancelled on its last attempt, and
+ * dropped. Zeroed at every enumeration. */
+typedef struct {
+    uint32_t cancelled[8];
+    uint32_t dropped[8];
+} report_drop_t;
+
+static inline bool report_is_dropped(const report_drop_t *d, uint8_t rid)
+{
+    return (d->dropped[rid >> 5] >> (rid & 31)) & 1u;
+}
+
+/* Report `rid` answered: its run of cancels is over. */
+static inline void report_drop_note_answer(report_drop_t *d, uint8_t rid)
+{
+    d->cancelled[rid >> 5] &= ~(1u << (rid & 31));
+}
+
+/* A request for report `rid` was cancelled. True if that drops it now. */
+static inline bool report_drop_note_cancel(report_drop_t *d, uint8_t rid)
+{
+    uint32_t bit = 1u << (rid & 31);
+    if (d->dropped[rid >> 5] & bit) return false;
+    if (CTRL_CANCELS_BEFORE_DROP <= 1 || (d->cancelled[rid >> 5] & bit)) {
+        d->dropped[rid >> 5] |= bit;
+        return true;
+    }
+    d->cancelled[rid >> 5] |= bit;
+    return false;
+}
+
 #endif /* UPSA_LINK_RECOVERY_H */

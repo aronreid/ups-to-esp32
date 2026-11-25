@@ -65,7 +65,7 @@ The production board, Rev B. Rev A differs in memory and fuse rating; see
 | Recovery | reconnects after a Wi-Fi drop or a UPS replug |
 | History | long readings history and an outage log |
 | Login | needed for setup, web changes and NUT commands |
-| Build | ESP-IDF 5.5.5 |
+| Build | ESP-IDF 5.5.6 |
 
 | Enclosure | |
 |---|---|

@@ -341,7 +341,7 @@ network with no internet route.
 | `/api/ota/install` | POST | download and write it |
 | `/api/battery` | POST | `{fitted, years, due}`, each optional: the battery's fitted date (kept by the board only for a UPS that has none of its own), replace every N years, or a fixed replace-by date; `""` clears a date |
 | `/api/ota/upload` | POST | body: an application image (the release `.bin`, not `-full`), sent as raw bytes; same checks as a download; needs the login |
-| `/api/ota/auto` | POST | `{enabled}`: permit the twelve-hourly check |
+| `/api/ota/auto` | POST | `{enabled}`: permit the twelve-hourly check; or `{rc}`: offer release candidates too |
 | `/api/reboot` | POST | restart the board |
 | `/api/auth/login` | POST | `{user, pass}` → `{token}` |
 | `/api/auth/logout` | POST | forget this browser's token |
@@ -354,7 +354,7 @@ network with no internet route.
 | `/api/mqtt` | GET | MQTT settings and connection state; never the password |
 | `/api/mqtt` | POST | `{enabled, discovery, host, port, user, pass, clear_pass}`, every field optional; an empty password keeps the saved one, unless the user name is empty too |
 | `/api/names` | GET, POST | the board's name and the UPS's name (see Discovery) |
-| `/api/network` | GET, POST | the fixed IPv4 address; GET also gives `ip6` (the setting) and `ip6_addrs` (`{addr, scope}` each) |
+| `/api/network` | GET, POST | the fixed IPv4 address; GET also gives `ip6` (the setting), `ip6_routed` (Answer IPv6 from other networks, as saved), `ip6_routed_active` (whether it is in effect now: it also needs IPv6 on and a login) and `ip6_addrs` (`{addr, scope}` each) |
 | `/api/ipv6` | POST | `{ip6: true}` for IPv4 + IPv6, `false` for IPv4 only; the board restarts onto it. `{routed: true}` answers IPv6 clients from other networks (needs a login and IPv6 on; no restart) |
 | `/api/vars` | GET | every NUT variable, as JSON |
 | `/api/descriptor` | GET | the UPS's report descriptor, byte for byte |
@@ -753,7 +753,8 @@ is held at its level (`gpio_hold_en`), which lasts through a software restart
 (an update, a crash, the watchdog), and the board sets the same level again
 before it lets go. A planned restart (an update, Restart on the page) first
 releases a Button that is mid-press, and a Button is always off after any
-restart. A Switch comes back off unless "comes back on after a restart" is
+restart. A crash cannot do that: a Button pressed at that moment stays
+pressed until the board is back up, a few seconds later. A Switch comes back off unless "comes back on after a restart" is
 ticked. At power-up the pins float for a few hundred milliseconds until the
 firmware takes them, so use a relay module that stays off while its input is
 not connected.
@@ -806,10 +807,13 @@ Discovery messages go under `homeassistant/`, retained, after every connection,
 whenever Home Assistant restarts (its `homeassistant/status` birth
 message), and when an output's settings change. Each output is a `switch`, a `button`, or a read-only
 `binary_sensor`; changing its kind removes the old entity. Untick Home
-Assistant discovery to publish only the topics above.
+Assistant discovery to publish only the topics above: the board then takes its
+entities off the broker, as it does when MQTT is turned off while connected.
 
 The client and its buffers (about 20 KB of RAM) exist only once MQTT has been
-turned on.
+turned on. Turning it off stops the client at once; the small task that
+publishes, and its buffer, stay until the next restart. A client that cannot
+be started (no memory at that moment) is tried again every 30 seconds.
 
 ```sh
 mosquitto_sub -h <broker> -v -t 'myupspal/#'

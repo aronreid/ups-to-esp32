@@ -7,6 +7,7 @@
  */
 
 #include "microlink_internal.h"
+#include "ml_filter.h"   /* local patch: tailnet ACLs */
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -19,6 +20,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <time.h>
 #include "lwip/sockets.h"
 #include "wireguard-platform.h"
@@ -37,6 +39,7 @@ static const char *TAG = "microlink";
 #define NVS_KEY_WG_PUB      "wg_public"
 #define NVS_KEY_DISCO_PRI   "disco_pri"
 #define NVS_KEY_DISCO_PUB   "disco_pub"
+#define NVS_KEY_WG_OLD_PUB  "wg_old_pub"   /* local patch */
 
 /* X25519 from ml_x25519.h */
 #include "ml_x25519.h"
@@ -62,6 +65,7 @@ static esp_err_t load_or_generate_keys(microlink_t *ml) {
         generate_keypair(ml->wg_private_key, ml->wg_public_key);
         generate_keypair(ml->disco_private_key, ml->disco_public_key);
         ml->identity_persistent = false;
+        ml->keys_saved = false;            /* local patch */
         return ESP_OK;
     }
 
@@ -100,22 +104,32 @@ static esp_err_t load_or_generate_keys(microlink_t *ml) {
         nvs_get_blob(nvs, NVS_KEY_DISCO_PUB, ml->disco_public_key, &key_len);
     }
 
+    /* local patch: the node key this one replaced, if it was
+     * rotated (microlink_rotate_node_key). */
+    key_len = 32;
+    ml->has_old_node_key =
+        nvs_get_blob(nvs, NVS_KEY_WG_OLD_PUB, ml->old_node_pub, &key_len) == ESP_OK && key_len == 32;
+
+    /* local patch: every write is checked, and keys_saved says
+     * whether these keys will be the same after a restart. The supervisor
+     * keeps the auth key until it is true; before, keys that failed to save
+     * were used anyway and the auth key was still erased. */
+    bool saved = true;
     if (need_save) {
-        nvs_set_blob(nvs, NVS_KEY_MACHINE_PRI, ml->machine_private_key, 32);
-        nvs_set_blob(nvs, NVS_KEY_MACHINE_PUB, ml->machine_public_key, 32);
-        nvs_set_blob(nvs, NVS_KEY_WG_PRI, ml->wg_private_key, 32);
-        nvs_set_blob(nvs, NVS_KEY_WG_PUB, ml->wg_public_key, 32);
-        nvs_set_blob(nvs, NVS_KEY_DISCO_PRI, ml->disco_private_key, 32);
-        nvs_set_blob(nvs, NVS_KEY_DISCO_PUB, ml->disco_public_key, 32);
-        nvs_commit(nvs);
-        ESP_LOGI(TAG, "Keys saved to NVS");
+        saved = nvs_set_blob(nvs, NVS_KEY_MACHINE_PRI, ml->machine_private_key, 32) == ESP_OK
+             && nvs_set_blob(nvs, NVS_KEY_MACHINE_PUB, ml->machine_public_key, 32) == ESP_OK
+             && nvs_set_blob(nvs, NVS_KEY_WG_PRI, ml->wg_private_key, 32) == ESP_OK
+             && nvs_set_blob(nvs, NVS_KEY_WG_PUB, ml->wg_public_key, 32) == ESP_OK
+             && nvs_set_blob(nvs, NVS_KEY_DISCO_PRI, ml->disco_private_key, 32) == ESP_OK
+             && nvs_set_blob(nvs, NVS_KEY_DISCO_PUB, ml->disco_public_key, 32) == ESP_OK
+             && nvs_commit(nvs) == ESP_OK;
+        if (saved) ESP_LOGI(TAG, "Keys saved to NVS");
+        else ESP_LOGE(TAG, "Keys could NOT be saved to NVS: this identity lasts until restart");
     } else {
         ESP_LOGI(TAG, "Keys loaded from NVS");
     }
-    /* All three keypairs survived = persistent identity. Surfaced to
-     * applications via microlink_diag_t so the UI can tell the operator
-     * whether the device is registered-but-stale vs genuinely fresh. */
     ml->identity_persistent = !need_save;
+    ml->keys_saved = saved;
 
     nvs_close(nvs);
     return ESP_OK;
@@ -169,6 +183,30 @@ static uint64_t ml_tai_base_pick(uint64_t wallclock, uint64_t uptime_s,
  * Factory Reset
  * ========================================================================== */
 
+/* local patch: a new node key, the old public key kept for
+ * RegisterRequest.OldNodeKey. tailscaled does this itself when control
+ * answers NodeKeyExpired (direct.go: regen, OldPrivateNodeKey); upstream
+ * MicroLink never did, so after expiry a new auth key was sent with the same
+ * expired node key. Called by the supervisor between instances. */
+esp_err_t microlink_rotate_node_key(void) {
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err != ESP_OK) return err;
+    uint8_t cur_pub[32], new_pri[32], new_pub[32];
+    size_t len = sizeof(cur_pub);
+    bool have_cur = nvs_get_blob(nvs, NVS_KEY_WG_PUB, cur_pub, &len) == ESP_OK && len == 32;
+    generate_keypair(new_pri, new_pub);
+    if (have_cur) err = nvs_set_blob(nvs, NVS_KEY_WG_OLD_PUB, cur_pub, 32);
+    if (err == ESP_OK) err = nvs_set_blob(nvs, NVS_KEY_WG_PRI, new_pri, 32);
+    if (err == ESP_OK) err = nvs_set_blob(nvs, NVS_KEY_WG_PUB, new_pub, 32);
+    if (err == ESP_OK) err = nvs_commit(nvs);
+    nvs_close(nvs);
+    memset(new_pri, 0, sizeof(new_pri));
+    if (err == ESP_OK) ESP_LOGW(TAG, "Node key rotated (the old one is sent as OldNodeKey)");
+    else ESP_LOGE(TAG, "Node key rotation failed: %s", esp_err_to_name(err));
+    return err;
+}
+
 esp_err_t microlink_factory_reset(void) {
     esp_err_t err;
 
@@ -200,6 +238,20 @@ microlink_t *microlink_init(const microlink_config_t *config) {
         ESP_LOGE(TAG, "Invalid config: auth_key required");
         return NULL;
     }
+
+    /* local patch (upstream 82f05fd): tailnet packet filter
+     * (ACLs), see ml_filter.h. Reset here rather than in destroy: an
+     * instance freed later by microlink_reap() must not wipe the policy of
+     * the instance that replaced it. A new instance starts allowing nothing
+     * new until its first netmap, as tailscaled does. */
+    ml_filter_reset();
+#if defined(CONFIG_ML_PACKET_FILTER_ENFORCE)
+    ml_filter_init(ML_FILTER_MODE_ENFORCE);
+#elif defined(CONFIG_ML_PACKET_FILTER_LOG)
+    ml_filter_init(ML_FILTER_MODE_LOG);
+#else
+    ml_filter_init(ML_FILTER_MODE_OFF);
+#endif
 
     /* Route cJSON to PSRAM */
     cJSON_Hooks hooks = {
@@ -583,10 +635,59 @@ static void ml_delete_parked(microlink_t *ml, TaskHandle_t *h, uint32_t bit)
     if (*h == NULL) return;
     if (__atomic_load_n(&ml->tasks_parked, __ATOMIC_SEQ_CST) & bit) {
         vTaskDeleteWithCaps(*h);
+        *h = NULL;
     } else {
-        ESP_LOGE(TAG, "task %s never signed off; leaving it (leaked)", pcTaskGetName(*h));
+        /* local patch: keep the handle. microlink_reap()
+         * deletes the task once it has parked, and frees the instance. */
+        ESP_LOGE(TAG, "task %s has not signed off yet; the instance is kept until it does",
+                 pcTaskGetName(*h));
     }
-    *h = NULL;
+}
+
+/* local patch: connect, but leave when the instance is stopping.
+ * See microlink_internal.h. */
+int ml_connect_abortable(microlink_t *ml, int sock, const struct sockaddr *addr,
+                         socklen_t len, int timeout_ms)
+{
+    int flags = fcntl(sock, F_GETFL, 0);
+    if (flags < 0 || fcntl(sock, F_SETFL, flags | O_NONBLOCK) < 0) {
+        return ml_connect(sock, addr, len);          /* cannot: block as before */
+    }
+    int rc = ml_connect(sock, addr, len);
+    if (rc < 0 && errno == EINPROGRESS) {
+        int waited = 0;
+        for (;;) {
+            if (xEventGroupGetBits(ml->events) & ML_EVT_SHUTDOWN_REQUEST) {
+                errno = ECANCELED;
+                break;
+            }
+            if (waited >= timeout_ms) {
+                errno = ETIMEDOUT;
+                break;
+            }
+            fd_set wfds;
+            FD_ZERO(&wfds);
+            FD_SET(sock, &wfds);
+            struct timeval tv = { .tv_sec = 0, .tv_usec = 250000 };
+            int sel = select(sock + 1, NULL, &wfds, NULL, &tv);
+            if (sel < 0) break;                       /* errno from select */
+            if (sel > 0) {
+                int soerr = 0;
+                socklen_t el = sizeof(soerr);
+                if (getsockopt(sock, SOL_SOCKET, SO_ERROR, &soerr, &el) == 0 && soerr == 0) {
+                    rc = 0;
+                } else {
+                    errno = soerr ? soerr : EIO;
+                }
+                break;
+            }
+            waited += 250;
+        }
+    }
+    int saved = errno;
+    fcntl(sock, F_SETFL, flags);                      /* back to what the caller set */
+    errno = saved;
+    return rc;
 }
 
 esp_err_t microlink_stop(microlink_t *ml) {
@@ -633,11 +734,14 @@ esp_err_t microlink_stop(microlink_t *ml) {
      * them to sign off (ml_task_exiting) -- bounded, but NOT a fixed delay: a
      * coord task still inside poll_map_update() after the old 3 s sleep
      * met microlink_destroy()'s free() and died in the freed instance
-     * (PANIC, reference router, three connect requests in a row). The
-     * longest legitimate holdout is a blocking DNS lookup or a TLS
-     * handshake that shutdown() cannot interrupt, well inside 15 s. */
+     * (PANIC, reference router, three connect requests in a row).
+     * local patch: 25 s, was 15. TCP connects now leave on the
+     * shutdown bit (ml_connect_abortable) and so does coord's DERP wait, but
+     * a DNS lookup cannot be interrupted: about 7 s per server, up to three
+     * servers. If even this runs out the instance is not lost: destroy
+     * returns false and the caller frees it later with microlink_reap(). */
     {
-        const int max_wait_ms = 15000;
+        const int max_wait_ms = 25000;
         int waited = 0;
         while (__atomic_load_n(&ml->tasks_alive, __ATOMIC_SEQ_CST) > 0 && waited < max_wait_ms) {
             vTaskDelay(pdMS_TO_TICKS(50));
@@ -660,7 +764,7 @@ esp_err_t microlink_stop(microlink_t *ml) {
     ml_delete_parked(ml, &ml->derp_tx_task, ML_PARKED_DERP_TX);
     ml_delete_parked(ml, &ml->derp_rx_task, ML_PARKED_DERP_RX);
     ml_delete_parked(ml, &ml->coord_task,   ML_PARKED_COORD);
-    ml->wg_mgr_task = NULL;
+    if (!ml->stop_incomplete) ml->wg_mgr_task = NULL;
 
     /* Stop HTTP config server */
     if (ml->config_httpd) {
@@ -682,17 +786,41 @@ esp_err_t microlink_stop(microlink_t *ml) {
     return ESP_OK;
 }
 
-void microlink_destroy(microlink_t *ml) {
-    if (!ml) return;
+static void ml_free_instance(microlink_t *ml, bool owns_peer_nvs);
+
+bool microlink_destroy(microlink_t *ml) {
+    if (!ml) return true;
 
     microlink_stop(ml);
     if (ml->stop_incomplete) {
         /* A task is still executing on this instance. Freeing it now is the
-         * use-after-free we are here to avoid; a leaked instance is the
-         * lesser evil and is loud in the log. */
-        ESP_LOGE(TAG, "Destroy skipped: a task still runs on this instance (leaked on purpose)");
-        return;
+         * use-after-free we are here to avoid. local patch: it
+         * is not abandoned either: the caller keeps the handle and
+         * microlink_reap() frees it once the task has exited. */
+        ESP_LOGE(TAG, "Destroy deferred: a task still runs on this instance");
+        return false;
     }
+    ml_free_instance(ml, true);
+    return true;
+}
+
+bool microlink_reap(microlink_t *ml) {
+    if (!ml) return true;
+    if (__atomic_load_n(&ml->tasks_alive, __ATOMIC_SEQ_CST) > 0) return false;
+    ml_delete_parked(ml, &ml->net_io_task,  ML_PARKED_NET_IO);
+    ml_delete_parked(ml, &ml->derp_tx_task, ML_PARKED_DERP_TX);
+    ml_delete_parked(ml, &ml->derp_rx_task, ML_PARKED_DERP_RX);
+    ml_delete_parked(ml, &ml->coord_task,   ML_PARKED_COORD);
+    ml->wg_mgr_task = NULL;
+    ml->stop_incomplete = false;
+    ESP_LOGW(TAG, "A stopped instance's last task has exited; freeing it now");
+    /* The peer cache is process-wide (ml_peer_nvs.c) and a newer instance
+     * may have it open by now: leave it to that one. */
+    ml_free_instance(ml, false);
+    return true;
+}
+
+static void ml_free_instance(microlink_t *ml, bool owns_peer_nvs) {
     /* Only now is everything the tasks owned quiescent. The DERP TLS state
      * and the long-poll accumulators (two PSRAM buffers of
      * ML_JSON_BUFFER_SIZE) were never released here before: every
@@ -702,7 +830,7 @@ void microlink_destroy(microlink_t *ml) {
     if (ml->lp_acc) { free(ml->lp_acc); ml->lp_acc = NULL; ml->lp_acc_len = 0; }
 
     /* Deinitialize peer NVS */
-    ml_peer_nvs_deinit();
+    if (owns_peer_nvs) ml_peer_nvs_deinit();
 
     /* Deinitialize HTTP config server */
     if (ml->config_httpd) {
@@ -778,6 +906,18 @@ bool microlink_is_connected(const microlink_t *ml) {
 
 bool microlink_needs_new_key(const microlink_t *ml) {
     return ml && (ml->node_key_rejected || ml->key_expired);
+}
+
+bool microlink_register_refused(const microlink_t *ml) {
+    return ml && ml->register_refused;
+}
+
+bool microlink_netmap_too_large(const microlink_t *ml) {
+    return ml && ml->netmap_too_large;
+}
+
+bool microlink_keys_saved(const microlink_t *ml) {
+    return ml && ml->keys_saved;
 }
 
 uint32_t microlink_get_vpn_ip(const microlink_t *ml) {

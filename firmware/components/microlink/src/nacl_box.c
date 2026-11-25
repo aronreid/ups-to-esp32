@@ -532,6 +532,17 @@ int nacl_box_beforenm(uint8_t *shared_key,
     ml_x25519(scalarmult_result, sender_sk, recipient_pk, 1);
     NACL_LOG_HEX("X25519 shared secret", scalarmult_result, 32);
 
+    /* local patch: refuse an all-zero shared secret. A zero
+     * or low-order public key (a netmap peer with no DiscoKey left it zero)
+     * gives one, and the key derived from it is a public constant that anyone
+     * could encrypt DISCO packets with. Constant-time OR over the bytes. */
+    uint8_t acc = 0;
+    for (int i = 0; i < 32; i++) acc |= scalarmult_result[i];
+    if (acc == 0) {
+        memset(shared_key, 0, 32);
+        return -1;
+    }
+
     /* HSalsa20 to derive symmetric key */
     hsalsa20(shared_key, zero_nonce, scalarmult_result);
     NACL_LOG_HEX("HSalsa20 derived key", shared_key, 32);
@@ -554,7 +565,7 @@ int nacl_box(uint8_t *ciphertext,
              const uint8_t *sender_sk) {
     uint8_t shared_key[32];
 
-    nacl_box_beforenm(shared_key, recipient_pk, sender_sk);
+    if (nacl_box_beforenm(shared_key, recipient_pk, sender_sk) != 0) return -1;   /* G-B10 */
     int ret = nacl_box_afternm(ciphertext, plaintext, plaintext_len, nonce, shared_key);
 
     memset(shared_key, 0, sizeof(shared_key));
@@ -695,7 +706,7 @@ int nacl_box_open(uint8_t *plaintext,
                   const uint8_t *recipient_sk) {
     uint8_t shared_key[32];
 
-    nacl_box_beforenm(shared_key, sender_pk, recipient_sk);
+    if (nacl_box_beforenm(shared_key, sender_pk, recipient_sk) != 0) return -1;   /* G-B10 */
     int ret = nacl_box_open_afternm(plaintext, ciphertext, ciphertext_len, nonce, shared_key);
 
     memset(shared_key, 0, sizeof(shared_key));

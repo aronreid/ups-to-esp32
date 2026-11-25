@@ -290,13 +290,16 @@ void app_main(void)
     if ((err = outputs_init()) != ESP_OK) ESP_LOGE(TAG, "outputs did not start: %s", esp_err_to_name(err));
     board_status_set(BOARD_STATUS_BOOTING);
 
-    /* No-ops unless CONFIG_UPSA_HAVE_OLED, and tolerant of an absent module. */
-    ESP_ERROR_CHECK(display_init());
+    /* No-ops unless CONFIG_UPSA_HAVE_OLED, and tolerant of an absent module.
+     * Never fatal: an optional display must not take the NUT server down
+     * (an I2C driver error, or no memory for its task). */
+    if ((err = display_init()) != ESP_OK) ESP_LOGE(TAG, "display did not start: %s", esp_err_to_name(err));
     display_line(0, "BOOTING");
 
     ESP_ERROR_CHECK(netmgr_start());
-    ESP_ERROR_CHECK(webui_start());
-    ESP_ERROR_CHECK(display_start());
+    /* Without the page, NUT and updates are still worth having. */
+    if ((err = webui_start()) != ESP_OK) start_failed("web page", err);
+    if ((err = display_start()) != ESP_OK) ESP_LOGE(TAG, "display did not start: %s", esp_err_to_name(err));
     /* The rest of the board is still worth having without any one of these:
      * no UPS reading still leaves the page and updates, and no NUT server
      * still leaves the page. ota_start() most of all, as the way out. */

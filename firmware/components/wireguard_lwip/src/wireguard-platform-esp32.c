@@ -41,13 +41,9 @@ void wireguard_tai64n_now(uint8_t *output) {
     uint64_t now_us = esp_timer_get_time();
     uint64_t seconds = s_tai_base_seconds + (now_us / 1000000ULL);
     uint32_t nanoseconds = (now_us % 1000000ULL) * 1000;
-    static uint64_t last_log = 0;
-    if (seconds - last_log > 10) {
-        printf("[TAI64N] base=%llu now=%llu\n",
-               (unsigned long long)s_tai_base_seconds,
-               (unsigned long long)seconds);
-        last_log = seconds;
-    }
+    /* ups-driver local patch: no printf here. A
+     * leftover "[TAI64N]" debug line ran on the lwIP thread on practically
+     * every handshake initiation, past the log level and the log hook. */
 
     /* TAI64 base: 2^62 + Unix time (TAI is +10s from UTC at epoch). */
     seconds += 0x400000000000000AULL;

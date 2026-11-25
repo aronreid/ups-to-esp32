@@ -104,4 +104,34 @@ static inline const char *nut_find_line(const char *text, const char *want)
     return NULL;
 }
 
+/* Split a command line into at most `max` words, in place, honouring
+ * "quoted strings" (SET VAR carries values with spaces, and clients quote a
+ * USERNAME or PASSWORD). Inside quotes a backslash escapes the next
+ * character, as NUT writes them (nut_quote above): \" is a quote and \\ a
+ * backslash. Unescaping in place is safe, the result is never longer. */
+static inline int nut_split(char *line, char *argv[], int max)
+{
+    int argc = 0;
+    char *p = line;
+    while (*p && argc < max) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        if (*p == '"') {
+            char *w = ++p;
+            argv[argc++] = w;
+            while (*p && *p != '"') {
+                if (*p == '\\' && p[1]) p++;
+                *w++ = *p++;
+            }
+            if (*p) p++;            /* past the closing quote */
+            *w = '\0';
+            continue;
+        }
+        argv[argc++] = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        if (*p) *p++ = '\0';
+    }
+    return argc;
+}
+
 #endif

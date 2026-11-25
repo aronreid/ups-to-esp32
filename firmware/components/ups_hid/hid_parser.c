@@ -96,7 +96,13 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
      * it is declared; a 4-byte one carries its own page. As NUT. */
     uint32_t usages[32];
     size_t   usage_count = 0;
+    /* More usages declared than the list holds: instances past the list get
+     * none, rather than copies of the 32nd at other offsets. */
+    bool     usage_overflow = false;
     int32_t  usage_min = -1, usage_max = -1;
+    /* A 4-byte Usage Minimum carries its own page, as a 4-byte Usage does;
+     * 0 is "the Usage Page in force". */
+    uint16_t range_page = 0;
 
     /* Collection stack, as path nodes. A Collection takes its identity from
      * the FIRST usage declared before it (NUT's UsageTab[0]); an indexed one
@@ -161,10 +167,18 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                 if (usage_count < 32) {
                     usages[usage_count++] = (size == 4) ? data
                                           : ((uint32_t)usage_page << 16) | (data & 0xFFFF);
+                } else {
+                    usage_overflow = true;
                 }
                 break;
-            case 0x1: usage_min = (int32_t)data; break;
-            case 0x2: usage_max = (int32_t)data; break;
+            /* The usage part only, 16 bits: a 4-byte one's page is kept
+             * apart, not OR-ed with the current page again, and a page of
+             * 0x8000 or above no longer turns the range negative. */
+            case 0x1:
+                usage_min = (int32_t)(data & 0xFFFF);
+                range_page = (size == 4) ? (uint16_t)(data >> 16) : 0;
+                break;
+            case 0x2: usage_max = (int32_t)(data & 0xFFFF); break;
             default: break;
             }
         } else if (type == 0) {                 /* Main */
@@ -182,7 +196,9 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                     }
                 }
                 usage_count = 0;
+                usage_overflow = false;
                 usage_min = usage_max = -1;
+                range_page = 0;
                 continue;
             }
             if (tag == 0x0C) {                  /* End Collection */
@@ -193,7 +209,9 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                     if (coll_depth) coll_depth--;
                 }
                 usage_count = 0;
+                usage_overflow = false;
                 usage_min = usage_max = -1;
+                range_page = 0;
                 continue;
             }
 
@@ -253,8 +271,10 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                              !(phys_min == 0 && phys_max == 0) &&
                              phys_max > phys_min && logical_max > logical_min &&
                              !(phys_min == logical_min && phys_max == logical_max);
-                float pscale = phys ? (float)((double)(phys_max - phys_min) /
-                                              (double)(logical_max - logical_min)) : 1.0f;
+                /* Each end widened before subtracting: with extreme 4-byte
+                 * values the int32_t difference overflowed. */
+                float pscale = phys ? (float)(((double)phys_max - (double)phys_min) /
+                                              ((double)logical_max - (double)logical_min)) : 1.0f;
                 float poff   = phys ? (float)((double)phys_min - (double)logical_min * pscale)
                                     : 0.0f;
 
@@ -278,8 +298,11 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                         u = usages[n];
                     } else if (usage_min >= 0 && usage_max >= usage_min) {
                         int32_t ranged = usage_min + (int32_t)n - (int32_t)usage_count;
-                        if (ranged <= usage_max) u = ((uint32_t)usage_page << 16) | (uint32_t)ranged;
-                    } else if (usage_count) {
+                        if (ranged <= usage_max) {
+                            u = ((uint32_t)(range_page ? range_page : usage_page) << 16) |
+                                (uint32_t)ranged;
+                        }
+                    } else if (usage_count && !usage_overflow) {
                         u = usages[usage_count - 1];
                     }
                     uint16_t upage = (uint16_t)((uint64_t)u >> 16);
@@ -316,7 +339,9 @@ size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
             }
             /* Local items reset after every Main item, global ones persist. */
             usage_count = 0;
+            usage_overflow = false;
             usage_min = usage_max = -1;
+            range_page = 0;
         }
     }
 
@@ -458,7 +483,13 @@ bool hid_to_raw(const hid_field_t *f, double physical, bool round_up, uint32_t *
     /* A tiny epsilon so 60 s / 60 is 1 minute, not 2 from float noise. */
     x = round_up ? ceil(x - 1e-6) : floor(x + 0.5);
     if (x < 0) return false;
-    double hi = (f->bit_size >= 32) ? 4294967295.0 : (double)((1ull << f->bit_size) - 1);
+    /* A signed field (Logical Minimum below 0, as APC and CyberPower declare
+     * DelayBeforeShutdown, -1 = no countdown) holds only half the range as
+     * positive: 40000 s into a 16-bit signed field went out as -25536, which
+     * such a UPS may read as "cancel". */
+    double hi = f->is_signed
+              ? ((f->bit_size >= 32) ? 2147483647.0 : (double)((1ull << (f->bit_size - 1)) - 1))
+              : ((f->bit_size >= 32) ? 4294967295.0 : (double)((1ull << f->bit_size) - 1));
     if (x > hi) return false;
     *raw = (uint32_t)x;
     return true;

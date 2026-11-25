@@ -312,9 +312,59 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
 .ol-row .r{color:var(--dim);font-size:12px;text-align:right}
 .ol-row[aria-expanded=true]{font-weight:600}
 .ol-live{color:var(--warn);font-weight:600}
+
+/* ---- the status bar: pinned to the top of every section ----
+ * One line of icons that answers "is everything fine?" from anywhere on the
+ * page. Always dark, so its dots read the same in both themes; a problem gets
+ * a badge with a shape (x, !) as well as a colour. Tapping it drops down the
+ * same items in words, problems first. */
+#sb{position:sticky;top:0;z-index:15;margin:-14px -16px 12px;font-size:13px}
+#sb[hidden]{display:none}
+body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
+#sb-bar{display:flex;align-items:center;justify-content:space-around;gap:4px;width:100%;min-height:44px;
+  padding:0 10px;border:0;background:#2b2350;color:#fff;font:inherit;font-weight:800;cursor:pointer}
+#sb-bar .si{position:relative;display:inline-flex;align-items:center;gap:4px;padding:3px 6px;border-radius:9px;white-space:nowrap}
+#sb-bar .si.y{background:rgba(240,176,74,.2)} #sb-bar .si.r{background:rgba(255,125,134,.24)}
+#sb-bar .bd{position:absolute;left:13px;top:-1px;width:10px;height:10px;border-radius:50%;border:2px solid #2b2350}
+#sb-bar .y .bd,#sb-bar .r .bd{left:11px;top:-4px;width:15px;height:15px;display:flex;align-items:center;justify-content:center}
+.g>.bd{background:#6fd49b}.y>.bd{background:#f0b04a}.r>.bd{background:#ff7d86}.n>.bd{background:#8d86b5}
+#sb.lost #sb-bar .si{opacity:.45}
+#sb-note{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:8px 16px;text-align:left;
+  border:0;border-bottom:2.5px solid var(--ol);background:var(--sun);color:var(--fg);font:inherit;font-size:13.5px;line-height:1.3;cursor:pointer}
+#sb-note.r{background:var(--coral)}
+#sb-note[hidden]{display:none}
+#sb-note .more{margin-left:auto;flex:none;font-size:12px;font-weight:800;background:var(--card);border:2px solid var(--ol);border-radius:99px;padding:0 8px}
+#sb-panel{background:var(--card);border-bottom:2.5px solid var(--ol);border-radius:0 0 22px 22px;box-shadow:0 5px 0 var(--ol);
+  max-height:75vh;overflow:auto}
+#sb-panel[hidden]{display:none}
+#sb-rows button{display:flex;gap:12px;align-items:flex-start;width:100%;padding:11px 16px;text-align:left;border:0;
+  border-top:1.5px solid var(--line);background:none;color:var(--fg);font:inherit;cursor:pointer}
+#sb-rows button:first-child{border-top:0}
+#sb-rows .ic{flex:none;width:24px;height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;margin-top:1px}
+#sb-rows .g .ic{background:var(--ok)}#sb-rows .y .ic{background:var(--warn)}#sb-rows .r .ic{background:var(--bad)}#sb-rows .n .ic{background:var(--dim)}
+#sb-rows b{display:block;font-size:15px}
+#sb-rows span.s{display:block;font-size:13px;color:var(--dim);line-height:1.35}
+.card,.gh{scroll-margin-top:64px}
+@media(min-width:760px){
+  /* Row 1 is the bar across both columns; the menu and the page sit under it.
+   * The side margins reach the window's edges from the centred grid. */
+  html{overflow-x:clip}
+  #sb{grid-column:1/-1;grid-row:1;margin:-14px calc(50% - 50vw) 14px}
+  #sb-bar{justify-content:center;gap:22px}
+  #sb-note{justify-content:center}
+  #sb-note .more{margin-left:0}
+  #sb-panel{max-width:640px;margin:0 auto;border:2.5px solid var(--ol);border-top:0}
+  #menu,#menu[hidden]{top:62px;grid-row:2/span 3}
+}
+@media(prefers-color-scheme:dark){#sb-bar{background:#0d0b1c}#sb-bar .bd{border-color:#0d0b1c}}
 </style>
 </head>
 <body>
+<div id="sb" hidden>
+  <button type="button" id="sb-bar" aria-expanded="false" aria-controls="sb-panel"></button>
+  <button type="button" id="sb-note" hidden></button>
+  <div id="sb-panel" hidden><div id="sb-rows"></div></div>
+</div>
 <div class="wrap">
   <header class="hdr">
     <button class="ib" id="menu-btn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="menu">
@@ -562,8 +612,10 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
         <label class="chk"><input type="checkbox" id="a6-routed"> Answer IPv6 from other networks</label>
         <p class="note" id="a6r-note"><b style="color:var(--bad)">Off unless you need it.</b> Turn this on
           only if your router blocks incoming IPv6 from the internet (most do). If it does not, anyone on
-          the internet can read your UPS over NUT, which needs no password, and can try to guess your
-          login; anything sent over plain http, your password included, is not encrypted. Needs a login.</p>
+          the internet can read your UPS over NUT and /metrics, which need no password, and over SNMP with
+          its community, and can try to guess your login (enough wrong guesses lock the login for everyone
+          for a minute); anything sent over plain http, your password included, is not encrypted. Needs a
+          login. Turning IPv6 off or removing the login turns this off too.</p>
       </div>
     </details>
     <details class="card" id="names-card" hidden>
@@ -881,6 +933,114 @@ function testWords(u){
 // the UPS's last report rather than let it pass for a live estimate.
 let curU=null;
 let weakN=0;   // status reads in a row with a weak Wi-Fi signal
+
+/* ---- the status bar (#sb) ----
+ * Built from each status read. Every item has a level: g fine, y worth a look,
+ * r a problem, n not known yet. The bar keeps its order; the drop-down and the
+ * strip under the bar put problems first. */
+const SB_ICO={
+  power:'<path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3"/>',
+  batt:'<rect x="2" y="7" width="17" height="10" rx="2"/><path d="M22 11v2M5 10v4M8 10v4M11 10v4M14 10v4"/>',
+  ups:'<path d="M12 3v14M8 7l4-4 4 4M7 13h10M12 17a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/>',
+  wifi:'<path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5h.01"/>',
+  lan:'<rect x="3" y="3" width="18" height="12" rx="2"/><path d="M8 21h8M12 15v6"/>',
+  fw:'<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/>',
+  ts:'<circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M8 6h8M7 8l4 8M17 8l-4 8"/>',
+  nut:'<path d="M4 6h16M4 12h16M4 18h10"/>'};
+const SB_MARK={g:'<path d="M5 12l5 5 9-10"/>',y:'<path d="M12 4v9M12 20h.01"/>',r:'<path d="M6 6l12 12M18 6L6 18"/>',n:'<path d="M12 12h.01"/>'};
+const sbSvg=(g,sz,col,w)=>`<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${g}</svg>`;
+const SB_RANK={r:0,y:1,g:2,n:3};   // n: a fact, not a verdict, so last
+let sbWifi={shown:null,cand:null,n:0}, sbItems=[];
+function sbBuild(s){
+  const u=curU||s.ups||{}, it=[];
+  const add=(k,ico,lvl,short,title,sub,go,card,strip)=>it.push({k,ico,lvl,short,title,sub,go,card,strip});
+  if(u.attached){
+    const st=u.status||0, c=u.battery_charge;
+    if(st&LB) add('power','power','r','Low','Battery low','The UPS is on battery and about to run out.','overview');
+    else if(st&OB) add('power','power','y','Battery','On battery','Mains power is out. The UPS is running on its battery.','overview');
+    else add('power','power','g','Mains','On mains power',u.input_voltage!=null?`${Math.round(u.input_voltage)} V in`+(u.load!=null?`, ${Math.round(u.load)}% load`:''):'','overview');
+    if(c!=null){
+      const bd=u.battdate||{};
+      let lvl=c>=50?'g':c>=20?'y':'r';
+      if(bd.overdue&&lvl==='g') lvl='y';
+      add('batt','batt',lvl,`${Math.round(c)}%`,`Battery ${Math.round(c)}%`,
+        (u.battery_runtime!=null?`About ${dur(Math.round(u.battery_runtime))} at this load.`:'')+(bd.overdue?' Due for replacement.':''),'power');
+    }
+  }
+  const lk=u.link||{}, q=lk.quiet||0;
+  if(!u.attached) add('ups','ups','r','UPS','No UPS','Nothing is answering on the USB port. Check the cable to the UPS.','overview');
+  else if(lk.answering===false) add('ups','ups','r','UPS','UPS not answering','The board is trying to get it back.','overview',0,'The board is trying to get it back.');
+  else if(lk.quiet_ago>=0&&lk.quiet_ago<600)
+    add('ups','ups','y','UPS','UPS link unsteady',`The UPS stopped answering ${q}× since the board started, last ${dur(lk.quiet_ago)} ago. The board got it back each time.`,'overview',0,'It keeps dropping off. The board gets it back each time.');
+  else add('ups','ups','g','UPS','UPS answering',q?`It stopped answering ${q}× since the board started and came back each time.`:'Connected over USB.','overview');
+  const w=s.wifi||{};
+  if(w.wired) add('net','lan','g','LAN','Ethernet','Connected by cable.','board','addr-card');
+  else if(w.state===3){
+    const r=w.rssi, raw=r>=-67?'g':r>=-79?'y':'r';
+    // Hold a change for three reads, so a signal on the line does not flicker.
+    if(sbWifi.cand===raw) sbWifi.n++; else {sbWifi.cand=raw; sbWifi.n=1;}
+    if(sbWifi.n>=3||(sbWifi.shown===null&&raw==='g')) sbWifi.shown=raw;
+    const lvl=sbWifi.shown||'n';
+    add('net','wifi',lvl,`${r}`,
+      {g:'Wi-Fi good',y:'Wi-Fi fair',r:'Wi-Fi weak',n:'Wi-Fi'}[lvl]+` · ${r} dBm`,
+      {g:'',y:'Fine for now. Weaker than this, anything reading the board may lose its connection.',
+       r:'Home Assistant, a NAS, upsmon or anything else reading this board may lose its connection. Moving the board or the access point closer usually fixes it.',n:''}[lvl],'board','wifi-card',
+      {y:'Fine for now.',r:'Anything reading this board may lose its connection.'}[lvl]);
+  }
+  const o=s.ota||{};
+  if(s.wrong_firmware) add('fw','fw','r','','Wrong firmware',s.wrong_firmware,'board','fw-home');
+  else if(o.pending) add('fw','fw','y','','New firmware on trial',`${s.version} goes back to the previous version if the board restarts. Keep it from Firmware.`,'board','fw-home');
+  else if(o.state===OTA.AVAILABLE&&!o.dev) add('fw','fw','y','','Update ready',`${o.latest} is available.`,'board','fw-home');
+  else add('fw','fw','g','','Firmware up to date',s.version||'','board','fw-home');
+  const t=s.tailscale;
+  if(t&&t.enabled) add('ts','ts',t.state==='connected'?(tsExpDays(t)<=14?'y':'g')
+    :t.state==='error'||t.state==='no key'||t.state==='key refused'||t.state==='tailnet too large'?'r':'y','',
+    `Tailscale ${t.state}`,t.state==='connected'?`${t.ip} · ${t.peers} peer${t.peers===1?'':'s'}${tsExpNote(t)}`:'','board','ts-card');
+  const nc=(s.nut||{}).clients;
+  if(nc!=null) add('nut','nut',nc?'g':'n','',`${nc} NUT client${nc===1?'':'s'} connected`,
+    nc?'Home Assistant, a NAS or upsmon is reading this board.':'Nothing is reading this board over NUT right now.','board','nut-card');
+  return it;
+}
+function sbar(s){
+  sbItems=sbBuild(s);
+  $('sb').hidden=false; $('sb').classList.remove('lost');
+  const bar=sbItems.filter(i=>i.k!=='nut');
+  $('sb-bar').innerHTML=bar.map(i=>`<span class="si ${i.lvl}">${sbSvg(SB_ICO[i.ico],18,'#fff',2.4)}`+
+    `<i class="bd">${i.lvl==='y'||i.lvl==='r'?sbSvg(SB_MARK[i.lvl],9,'#2b2350',5):''}</i>${esc(i.short)}</span>`).join('');
+  const bad=bar.filter(i=>i.lvl==='y'||i.lvl==='r').sort((a,b)=>SB_RANK[a.lvl]-SB_RANK[b.lvl]);
+  $('sb-bar').setAttribute('aria-label',(bad.length?`${bad.length} thing${bad.length>1?'s':''} need${bad.length>1?'':'s'} a look: ${bad.map(i=>i.title).join(', ')}.`
+    :'Status: all good.')+' Show details');
+  $('sb-note').hidden=!bad.length;
+  if(bad.length){
+    const b=bad[0];
+    $('sb-note').className=b.lvl;
+    $('sb-note').innerHTML=`<span><b>${esc(b.title)}.</b> ${esc(b.strip||b.sub)}</span>`+(bad.length>1?`<span class="more">+${bad.length-1}</span>`:'');
+  }
+  if(!$('sb-panel').hidden) sbRows();
+}
+function sbRows(){
+  const rows=[...sbItems].sort((a,b)=>SB_RANK[a.lvl]-SB_RANK[b.lvl]);
+  $('sb-rows').innerHTML=rows.map((i,n)=>`<button type="button" class="${i.lvl}" data-i="${sbItems.indexOf(i)}">`+
+    `<span class="ic">${sbSvg(SB_MARK[i.lvl],12,'#fff',4.5)}</span><span><b>${esc(i.title)}</b>`+
+    (i.sub?`<span class="s">${esc(i.sub)}</span>`:'')+'</span></button>').join('');
+}
+function sbOpen(open){
+  $('sb-panel').hidden=!open;
+  $('sb-bar').setAttribute('aria-expanded',String(open));
+  if(open) sbRows();
+}
+function sbLost(){ $('sb').classList.add('lost'); }
+$('sb-bar').onclick=()=>sbOpen($('sb-panel').hidden);
+$('sb-note').onclick=()=>sbOpen(true);
+$('sb-rows').onclick=e=>{
+  const b=e.target.closest('button[data-i]'); if(!b) return;
+  const i=sbItems[+b.dataset.i]; sbOpen(false);
+  if(!i) return;
+  show(i.go);
+  const c=i.card&&$(i.card);
+  if(c){ if(c.tagName==='DETAILS'&&!c.hidden) c.open=true; setTimeout(()=>c.scrollIntoView({block:'start'}),0); }
+};
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&!$('sb-panel').hidden){ sbOpen(false); $('sb-bar').focus(); } });
 const since=s=>s<7200?`${Math.round(s/60)} min`:s<172800?`${(s/3600).toFixed(1)} h`:`${Math.round(s/86400)} days`;
 function runtimeStale(u){
   if(!u||u.runtime_age_s==null||u.runtime_age_s<1200) return false;
@@ -985,9 +1145,14 @@ function histShow(h){
     if(histSpan) histLoad(); else draw();
   };
 }
+// A reply for a range or an outage no longer selected is dropped: the old
+// one used to be drawn under the new choice when it came back last.
+let histReq=0, olReq=0;
 async function histLoad(){
   histT=Date.now();
+  const n=++histReq, span0=histSpan;
   let d; try{ d=await (await get(`/api/history?span=${histSpan}&points=300`)).json(); }catch(e){ return; }
+  if(n!==histReq||span0!==histSpan) return;
   if(!histSpan||!d.ok) return;
   const rows=d.rows||[], span=d.span;
   const label={3600:'Last hour',86400:'Last 24 hours',604800:'Last 7 days',2592000:'Last 30 days'}[span]||'History';
@@ -1097,8 +1262,10 @@ function olDraw(){
   }
 }
 async function olDetail(){
+  const n=++olReq, id=olOpen;
   if(olOpen===null){ $('ol-detail').hidden=true; return; }
   let d; try{ d=await (await get(`/api/outages/samples?id=${olOpen}`)).json(); }catch(e){ return; }
+  if(n!==olReq||id!==olOpen) return;
   if(!d.ok||!d.rows||d.rows.length<2){ $('ol-detail').hidden=true; return; }
   const rows=d.rows, T=Math.max(1,rows[rows.length-1][0]);
   const pts=(col,lo,hi)=>rows.filter(r=>r[col]!==null).map(r=>
@@ -1123,6 +1290,15 @@ $('ol-clear').onclick=async()=>{
 };
 
 // Tailscale. The key goes one way: the board reports only whether it has one.
+// The node key's expiry (from the tailnet) is shown from two weeks ahead: at
+// expiry the board drops off the tailnet until a new auth key is entered.
+function tsExpDays(t){
+  return t&&t.key_expiry>0?Math.floor((t.key_expiry*1000-Date.now())/86400000):Infinity;
+}
+function tsExpNote(t){
+  const d=tsExpDays(t);
+  return d>14?'':d<0?' · node key expired':` · node key expires in ${d} day${d===1?'':'s'}`;
+}
 function tsShow(t){
   if(!t) return;
   $('ts-card').hidden=false;
@@ -1130,7 +1306,7 @@ function tsShow(t){
   $('ts-keynote').textContent=t.key_set?'(one is stored; leave blank to keep it)'
     :t.registered?'(registered: no key is kept; enter one only to register again)':'(none stored)';
   $('ts-sum').textContent=t.state==='connected'
-    ? `${t.ip} · ${t.peers} peer${t.peers===1?'':'s'}` : t.state;
+    ? `${t.ip} · ${t.peers} peer${t.peers===1?'':'s'}${tsExpNote(t)}` : t.state;
 }
 async function tsPost(body){
   // Through api(), so the login token rides along like every other change.
@@ -1198,12 +1374,18 @@ async function readReply(res){
   try{ return await res.json(); }
   catch(e){ return {ok:false,error:`The board answered (HTTP ${res.status}) but not in a form this page understands. Reload the page.`}; }
 }
+// One prompt, one promise, handed to every caller: a button press waiting
+// for the login and a poll's prompt that lands meanwhile both resume when the
+// person logs in (a second prompt used to orphan the first, and its action
+// was dropped with its button left disabled).
+let loginP=null;
 function askLogin(gate){
   $('login').hidden=false; $('lg-user').focus();
-  $('lg-cancel').hidden=!!gate;
-  return new Promise(res=>{ loginWait=res; });
+  if(gate||!loginP) $('lg-cancel').hidden=!!gate;
+  if(!loginP) loginP=new Promise(res=>{ loginWait=res; });
+  return loginP;
 }
-function loginDone(ok){ $('login').hidden=true; $('lg-pass').value=''; const w=loginWait; loginWait=null; if(w) w(ok); }
+function loginDone(ok){ $('login').hidden=true; $('lg-pass').value=''; const w=loginWait; loginWait=null; loginP=null; if(w) w(ok); }
 /* A rough strength guide, not a guarantee: length counts most, mixing kinds of
    character helps, and the passwords every scanner tries first score nothing.
    No library -- zxcvbn alone is several times the size of this whole page. */
@@ -1373,7 +1555,9 @@ let otaBuilt=null, fwNudge='';
 function ota(s){
   const o=s.ota; if(!o) return;
   const running=s.version;
-  const testBoard=!!(s.fleet&&(s.fleet.channel==='dev'||s.fleet.channel==='debug'));
+  // The stored tier (o.channel): the check-in's own copy is empty until its
+  // first answer each boot, and a dev board would show the rc switch till then.
+  const testBoard=o.channel==='dev'||o.channel==='debug';
   const key=[o.state,o.latest,o.progress,o.pending,o.auto,o.error,o.refused,o.dev,o.rc,testBoard,
              o.pending?Math.ceil((o.trial_left||0)/60)+'/'+(o.keep_in>0):''].join('|');
   if(key===otaBuilt) return;
@@ -1795,7 +1979,7 @@ function controls(u){
 let last=0;
 let pageVersion=null;
 /* Logged out: only the login box. The board refuses every read until then. */
-let lockShown=false;
+let lockShown=false, nutBuilt='';
 function locked(on){
   document.body.classList.toggle('locked',on);
   if(on) $('sub').textContent='locked: log in to see this board';
@@ -1803,11 +1987,29 @@ function locked(on){
     lockShown=true;
     askLogin(true).then(()=>{ lockShown=false; poll(); });
   }
+  // The board answered a read: a gate prompt still showing is out of date
+  // (setup's own login landed just after a poll was refused). Close it.
+  if(!on && lockShown) loginDone(true);
 }
+// One poll at a time, each given 8 s: with no limit, a slow board (a Wi-Fi
+// scan, an update downloading, a TLS handshake) stacked requests up, and an
+// older reply landing last drew over a newer one.
+// A poll asked for meanwhile (after a button press, say) runs once more as
+// soon as this one is back, so its result is never one from before the press.
+let polling=false, pollAgain=false;
 async function poll(){
+  if(polling){ pollAgain=true; return; }
+  polling=true;
+  try{ do{ pollAgain=false; await pollOnce(); }while(pollAgain); }finally{ polling=false; }
+}
+async function pollOnce(){
   try{
     const asked=UPSI;
-    const res=await get('/api/status');
+    const ac=typeof AbortController==='function'?new AbortController():null;
+    const tm=ac?setTimeout(()=>ac.abort(),8000):0;
+    let res;
+    try{ res=await fetch(forUps('/api/status'),{headers:tok?{'X-Auth-Token':tok}:{},signal:ac?ac.signal:undefined}); }
+    finally{ clearTimeout(tm); }
     if(res.status===401){ locked(true); return; }
     // The board answered and refused. That is not "can't reach the board":
     // a board with no login yet only answers to its address and its own names,
@@ -1910,7 +2112,7 @@ async function poll(){
     weakN=rs&&rs<=-80?weakN+1:0;
     $('weakwifi').hidden=weakN<3;
     if(weakN>=3) $('weakwifi').innerHTML=`<b style="color:var(--warn)">Weak Wi-Fi signal (${rs} dBm).</b> `+
-      'Readings can drop out in Home Assistant or NUT. Moving the board or the access point closer usually fixes it.';
+      'Home Assistant, a NAS, upsmon or anything else reading this board may lose its connection. Moving the board or the access point closer usually fixes it.';
 
     // Battery dates (GitHub #7): the UPS's own fitted date, else the board's.
     const bdt=u.battdate||{};
@@ -1948,6 +2150,7 @@ async function poll(){
     fleet(s);
     vars(false);
     lastS=s;
+    sbar(s);
     const dbgOn=diagOn(s);
     $('dbg-card').hidden=!dbgOn;
     if(dbgOn&&!$('dbg-sum').textContent.trim()) $('dbg-sum').textContent=" the board's own details";
@@ -1964,14 +2167,21 @@ async function poll(){
     if(u.slots) u.slots.filter(x=>x.attached).forEach(x=>fields.push([`UPS name · ${x.model||'UPS '+x.n}`,x.name]));
     else fields.push(['UPS name',nut.name||'ups']);
     fields.push(['Login','none needed']);
-    $('nut-fields').innerHTML=fields.map(([k,v])=>
-      `<div class="stat copyable" data-copy="${esc(v)}"><span class="sk">${esc(k)}</span><span class="sv">${esc(v)}</span></div>`).join('');
-    $('nut-example').innerHTML=`Test it from any machine with NUT installed: `+
-      `<code>upsc ${esc(nut.name||'ups')}@${esc(host)}</code>`;
-    document.querySelectorAll('#nut-fields .copyable').forEach(el=>el.onclick=async()=>{
-      const t=el.dataset.copy;
-      toast(await copyText(t,el.querySelector('.sv'))?'Copied '+t:'Selected, press copy');
-    });
+    // Rebuilt only when something in it changed: every poll used to replace
+    // it, which also wiped the selection copyText() leaves when copying is
+    // blocked, so the value could not be copied by hand either.
+    const nutKey=JSON.stringify(fields);
+    if(nutKey!==nutBuilt){
+      nutBuilt=nutKey;
+      $('nut-fields').innerHTML=fields.map(([k,v])=>
+        `<div class="stat copyable" data-copy="${esc(v)}"><span class="sk">${esc(k)}</span><span class="sv">${esc(v)}</span></div>`).join('');
+      $('nut-example').innerHTML=`Test it from any machine with NUT installed: `+
+        `<code>upsc ${esc(nut.name||'ups')}@${esc(host)}</code>`;
+      document.querySelectorAll('#nut-fields .copyable').forEach(el=>el.onclick=async()=>{
+        const t=el.dataset.copy;
+        toast(await copyText(t,el.querySelector('.sv'))?'Copied '+t:'Selected, press copy');
+      });
+    }
     const cl=nut.clients||0;
     $('nut-sum').textContent =
       `${host}:${nut.port||3493} · ` + (cl ? `${cl} client${cl===1?'':'s'} connected` : 'no clients yet');
@@ -2021,7 +2231,7 @@ async function poll(){
     histShow(s.history);
     if(histSpan && Date.now()-histT>60000) histLoad();
     crumb();
-  }catch(e){ $('sub').textContent=last?'lost contact with the board':NOREACH(); }
+  }catch(e){ sbLost(); $('sub').textContent=last?'lost contact with the board':NOREACH(); }
 }
 
 // Freshness is its own ticker: if polling stops, this keeps counting and the
@@ -2081,7 +2291,8 @@ function join(w){
     };
   } else if(w.join===JOIN.FAILED){
     el.innerHTML=`<b>Could not join ${esc(w.ssid)}:</b> ${esc(w.join_err)}.
-      <span class="note">Nothing was saved. Check the name and password and try again.</span>`;
+      <span class="note">The Wi-Fi details were not saved; the login you chose is kept.
+      Check the network name and password and try again.</span>`;
     $('save').disabled=false;
   } else {
     el.innerHTML='';
@@ -2163,7 +2374,7 @@ $('a6-routed').onchange=async e=>{
   const on=e.target.checked;
   if(on && !confirm('Answer IPv6 from other networks?\n\n'+
       'Only if your router blocks incoming IPv6 from the internet. If it does not, anyone on the internet '+
-      'can read your UPS over NUT and try to guess your login, and plain-http traffic is not encrypted.')){
+      'can read your UPS over NUT, /metrics and SNMP and try to guess your login, and plain-http traffic is not encrypted.')){
     e.target.checked=false; return;
   }
   let r; try{ r=await api('/api/ipv6',{routed:on}); }catch(err){ r={ok:false,error:NOREACH()}; }
@@ -2357,13 +2568,14 @@ function llText([t,c,a,b,r]){
     8:a===1?'port cycle held: the interrupt request would not cancel':`port cycle held: a request is still out${llWait(b)}`,
     9:'USB port powered off and on',10:'enumeration failed',
     11:`answering again after ${a} recovery attempt(s)`,12:`a waiting request came back after ${secs(b)} (status ${a})`,
-    13:a?`the given-up request came back cancelled after ${secs(b)}; requests can be sent again`
+    13:a===2?`feature report 0x${b.toString(16).padStart(2,'0')} given up on twice in a row: no longer read until the UPS reconnects`
+        :a?`the given-up request came back cancelled after ${secs(b)}; requests can be sent again`
         :`gave up on a request waiting ${secs(b)}: asked the USB stack to cancel it`}[c]||`event ${c} ${a} ${b}`;
   return `${secs(t)}: ${w}${r?` (×${r+1})`:''}`;
 }
 // One stuck control request (ups_hid.h): [t, bmRequestType, bRequest, wValue,
 // wIndex, wLength, answered, gap ms, last report ms, next report ms, back s,
-// cancelled (the board gave up on it)].
+// cancelled (1 the board gave up on it, 2 and stopped reading that report)].
 const hx=(v,n)=>v.toString(16).padStart(n,'0');
 function stText([t,rt,rq,wv,wi,wl,ans,gap,irb,ira,back,cancelled]){
   const rep={1:'GET_REPORT',9:'SET_REPORT',6:'GET_DESCRIPTOR'}[rq];
@@ -2372,7 +2584,7 @@ function stText([t,rt,rq,wv,wi,wl,ans,gap,irb,ira,back,cancelled]){
   const ms=v=>v<0?'—':`${v} ms`;
   return `${secs(t)}: ${what}, after ${ans} answered; previous request ${ms(gap)} before, `+
     `interrupt report ${ms(irb)} before / ${ms(ira)} after; ${back<0?'never came back'
-      :cancelled?`never answered: cancelled after ${secs(back)}`:`came back after ${secs(back)}`}`;
+      :cancelled?`never answered: cancelled after ${secs(back)}${cancelled===2?'; no longer read':''}`:`came back after ${secs(back)}`}`;
 }
 async function loadDebug(s){
   let d; try{ d=await (await get('/api/debug')).json(); }catch(e){ return; }

@@ -202,9 +202,17 @@ typedef struct {
 /* A fresh state: nothing told, coldStart owed if `cold`. */
 void snmp_ev_reset(snmp_ev_t *ev, bool cold);
 
-/* Traps owed now, up to `max`, in the order to send them. Marks them told. */
+/* Traps owed now, up to `max`, in the order to send them. Marks them told.
+ * upsTrapOnBattery repeats each minute while on battery, but not while the
+ * communication-lost alarm is up: "still on battery" would be the last thing
+ * the UPS said, perhaps hours ago, with a growing upsSecondsOnBattery. */
 int  snmp_events(snmp_ev_t *ev, const snmp_view_t *v, int64_t now_us,
                  snmp_event_t *out, int max);
+
+/* A trap from snmp_events() that could not be sent (no buffer, no socket,
+ * no route yet): owed again, so the next call returns it, under the same
+ * five-second spacing. */
+void snmp_event_unsent(snmp_ev_t *ev, const snmp_event_t *e);
 
 /* An SNMPv2-Trap PDU in a v2c message. Returns its length, 0 if it did not
  * fit. */

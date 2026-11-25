@@ -107,8 +107,12 @@ void apcmb_reading_init(apcmb_reading_t *r)
 }
 
 /* NUT's _apc_modbus_to_double: a register over 2^scale, signed or not. */
+/* 0xFFFF in an unsigned register is "not applicable" (an output that is
+ * off, a value the unit does not have): left out, as input voltage already
+ * was, rather than published as 1023.98 V or 2047.97 A. */
 static double u(const uint16_t *regs, int addr, int base, int scale)
 {
+    if (regs[addr - base] == 0xFFFF) return APCMB_ABSENT;
     return (double)regs[addr - base] / (double)(1 << scale);
 }
 
@@ -137,14 +141,17 @@ void apcmb_decode_dynamic(const uint16_t regs[APCMB_DYN_COUNT], apcmb_reading_t 
     r->load                = u(regs, 136, B, 8);
     /* NUT's _apc_modbus_power_to_nut: a percentage of the nameplate. Without
      * the nameplate NUT would publish 0; this publishes nothing. */
-    r->realpower = r->realpower_nominal > 0 ? r->load / 100.0 * r->realpower_nominal : APCMB_ABSENT;
-    r->power     = r->power_nominal > 0 ? u(regs, 138, B, 8) / 100.0 * r->power_nominal : APCMB_ABSENT;
+    double apparent = u(regs, 138, B, 8);
+    r->realpower = r->realpower_nominal > 0 && r->load != APCMB_ABSENT
+                 ? r->load / 100.0 * r->realpower_nominal : APCMB_ABSENT;
+    r->power     = r->power_nominal > 0 && apparent != APCMB_ABSENT
+                 ? apparent / 100.0 * r->power_nominal : APCMB_ABSENT;
     r->output_current      = u(regs, 140, B, 5);
     r->output_voltage      = u(regs, 142, B, 6);
     r->output_frequency    = u(regs, 144, B, 7);
     /* 0xFFFF is "not applicable": NUT publishes the text "NA", which no
      * client reading input.voltage as a number can use. Left out instead. */
-    r->input_voltage = regs[151 - B] == 0xFFFF ? APCMB_ABSENT : u(regs, 151, B, 6);
+    r->input_voltage = u(regs, 151, B, 6);
     int16_t eff = (int16_t)regs[154 - B];
     r->efficiency_word = NULL;
     for (size_t k = 0; k < sizeof(k_efficiency) / sizeof(k_efficiency[0]); k++) {

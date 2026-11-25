@@ -1,12 +1,12 @@
-# My UPS Pal: ESP-IDF 5.5.5's usb component, vendored to add one function,
+# My UPS Pal: ESP-IDF 5.5.6's usb component, vendored to add one function,
 # usb_host_transfer_abort_control() (GitHub #5), and to make the host
 # controller driver ignore stray channel interrupts. A project component of the
 # same name replaces IDF's own. The patches are in firmware/patches (README.md),
-# and tools/test/test_usb_patch.py checks this directory is exactly IDF 5.5.5's
-# component plus those patches. Built only on 5.5.5: on any other IDF, the rest of
+# and tools/test/test_usb_patch.py checks this directory is exactly IDF 5.5.6's
+# component plus those patches. Built only on 5.5.6: on any other IDF, the rest of
 # the stack (hal, soc) may not match this copy. Moving IDF means re-vendoring.
-if(NOT "${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}.${IDF_VERSION_PATCH}" STREQUAL "5.5.5")
-    message(FATAL_ERROR "components/usb is ESP-IDF 5.5.5's usb component, patched; this is IDF "
+if(NOT "${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}.${IDF_VERSION_PATCH}" STREQUAL "5.5.6")
+    message(FATAL_ERROR "components/usb is ESP-IDF 5.5.6's usb component, patched; this is IDF "
                         "${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}.${IDF_VERSION_PATCH}. "
                         "Re-vendor it for this version (firmware/patches/README.md).")
 endif()

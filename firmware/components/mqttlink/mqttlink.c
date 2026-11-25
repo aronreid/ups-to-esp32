@@ -8,7 +8,9 @@
  * second at most: discovery after each connection and each Home Assistant
  * restart, the outputs whenever they change, and the readings every 30
  * seconds or at once when the UPS's status changes. Neither task exists until
- * the owner turns MQTT on, so a board that never uses it keeps the RAM.
+ * the owner turns MQTT on, so a board that never uses it keeps the RAM. Once
+ * made, this task and its buffers stay until the next restart, idle while
+ * MQTT is off; the client and its task go at once.
  */
 #include "mqttlink.h"
 #include "mqtt_core.h"
@@ -49,6 +51,10 @@ static esp_mqtt_client_handle_t s_client;   /* the task's */
 static uint32_t          s_flags;      /* F_*, atomically */
 static volatile bool     s_connected;
 static bool              s_control;    /* MQTT could operate outputs when we subscribed */
+/* The task's own: */
+static bool              s_disc_live;  /* discovery configs sent this boot and not yet withdrawn */
+static int64_t           s_retry_us;   /* the client could not be started: try again then (0: no) */
+#define RETRY_US      (30LL * 1000 * 1000)
 
 static char s_base[MQTT_BASE_MAX];
 static char s_id[32];
@@ -275,11 +281,18 @@ static void client_start(void)
     };
     s_client = esp_mqtt_client_init(&mc);   /* copies every string */
     memset(&c, 0, sizeof(c));
-    if (!s_client) { set_error("out of memory"); return; }
+    /* A client that could not be made or started is tried again in a
+     * while, not left off until the next save or restart. */
+    if (!s_client) {
+        set_error("out of memory");
+        s_retry_us = esp_timer_get_time() + RETRY_US;
+        return;
+    }
     esp_mqtt_client_register_event(s_client, ESP_EVENT_ANY_ID, on_event, NULL);
     if (esp_mqtt_client_start(s_client) != ESP_OK) {
         set_error("could not start");
         client_stop();
+        s_retry_us = esp_timer_get_time() + RETRY_US;
     }
 }
 
@@ -309,6 +322,35 @@ static void dev_info(mqtt_dev_t *d, char *url, size_t ucap)
     d->base = s_base;
 }
 
+/* Take the Home Assistant entities this board announced off the broker: an
+ * empty retained config removes one. Sent once when discovery is unticked or
+ * MQTT is turned off, so the entities do not stay in Home Assistant as
+ * "unavailable" for ever. */
+static void withdraw_discovery(void)
+{
+    mqtt_dev_t d;
+    char url[64];
+    dev_info(&d, url, sizeof(url));
+    for (int k = 0; k < mqtt_ups_entity_count(); k++) {
+        if (mqtt_ups_disc(&d, k, s_ctx->topic, sizeof(s_ctx->topic), s_ctx->body, sizeof(s_ctx->body)) > 0) {
+            pub(s_ctx->topic, "", true);
+        }
+    }
+    if (outputs_available()) {
+        out_pin_cfg_t off = { .mode = OUT_MODE_OFF };
+        for (int i = 0; i < OUT_N; i++) {
+            for (int comp = 0; comp < 3; comp++) {
+                if (mqtt_out_disc(&d, i, &off, false, comp, s_ctx->topic, sizeof(s_ctx->topic),
+                                  s_ctx->body, sizeof(s_ctx->body)) >= 0) {
+                    pub(s_ctx->topic, "", true);
+                }
+            }
+        }
+    }
+    s_disc_live = false;
+    ESP_LOGI(TAG, "Home Assistant discovery withdrawn");
+}
+
 static void publish_discovery(bool discovery_on)
 {
     mqtt_dev_t d;
@@ -316,7 +358,11 @@ static void publish_discovery(bool discovery_on)
     dev_info(&d, url, sizeof(url));
     snprintf(s_ctx->topic, sizeof(s_ctx->topic), "%s/status", s_base);
     pub(s_ctx->topic, "online", true);
-    if (!discovery_on) return;
+    if (!discovery_on) {
+        if (s_disc_live) withdraw_discovery();
+        return;
+    }
+    s_disc_live = true;
     for (int k = 0; k < mqtt_ups_entity_count(); k++) {
         if (mqtt_ups_disc(&d, k, s_ctx->topic, sizeof(s_ctx->topic), s_ctx->body, sizeof(s_ctx->body)) > 0) {
             pub(s_ctx->topic, s_ctx->body, true);
@@ -396,7 +442,20 @@ static void mqtt_task(void *arg)
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
         uint32_t fl = __atomic_exchange_n(&s_flags, 0, __ATOMIC_SEQ_CST);
         if (fl & F_RESTART) {
+            /* MQTT turned off: withdraw the entities while still connected.
+             * (Discovery unticked with MQTT on is done on the reconnect.) */
+            mqtt_cfg_t c;
+            mqttlink_get_cfg(&c);
+            bool on = c.enabled;
+            memset(&c, 0, sizeof(c));
+            if (!on && s_disc_live && s_connected) withdraw_discovery();
+            s_retry_us = 0;
             client_stop();
+            client_start();
+            continue;
+        }
+        if (!s_client && s_retry_us && esp_timer_get_time() >= s_retry_us) {
+            s_retry_us = 0;
             client_start();
             continue;
         }

@@ -558,6 +558,10 @@ bool ml_stun_parse_response_ipv6(const uint8_t *data, size_t len,
         if (offset + attr_len > len) break;
 
         if (attr_type == STUN_ATTR_XOR_MAPPED_ADDRESS) {
+            /* local patch: the family byte is inside the
+             * attribute; with attr_len 0 at the end of the packet it was read
+             * past the end. Same check as the IPv4 parser. */
+            if (attr_len < 4) break;
             uint8_t family = data[offset + 1];
 
             if (family == 0x02 && attr_len >= 20) {

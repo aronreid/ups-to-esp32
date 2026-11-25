@@ -30,6 +30,7 @@
  * Author: Daniel Hope <daniel.hope@smartalock.com>
  */
 
+#include "wg_replay.h"   /* ups-driver local patch */
 #include "wireguard.h"
 
 #include <stdbool.h>
@@ -317,51 +318,11 @@ static void wireguard_kdf3(uint8_t *tau1, uint8_t *tau2, uint8_t *tau3, const ui
 	crypto_zero(output, sizeof(output));
 }
 
+// ups-driver local patch: 64-bit distance and a 64-packet
+// window, in wg_replay.h (host-tested). The old copy kept the distance in a
+// uint32_t, so a counter 2^32 away passed as a near one.
 bool wireguard_check_replay(struct wireguard_keypair *keypair, uint64_t seq) {
-	// Implementation of packet replay window - as per RFC2401
-	// Adapted from code in Appendix C at https://tools.ietf.org/html/rfc2401
-	uint32_t diff;
-	bool result = false;
-	size_t ReplayWindowSize = sizeof(keypair->replay_bitmap) * CHAR_BIT; // 32 bits
-
-	// WireGuard data packet counter starts from 0 but algorithm expects packet numbers to start from 1
-	seq++;
-
-	if (seq != 0) {
-		if (seq > keypair->replay_counter) {
-			// new larger sequence number
-			diff = seq - keypair->replay_counter;
-			if (diff < ReplayWindowSize) {
-				// In window
-				keypair->replay_bitmap <<= diff;
-				// set bit for this packet
-				keypair->replay_bitmap |= 1;
-			} else {
-				// This packet has a "way larger"
-				keypair->replay_bitmap = 1;
-			}
-			keypair->replay_counter = seq;
-			// larger is good
-			result = true;
-		} else {
-			diff = keypair->replay_counter - seq;
-			if (diff < ReplayWindowSize) {
-				if (keypair->replay_bitmap & ((uint32_t)1 << diff)) {
-					// already seen
-				} else {
-					// mark as seen
-					keypair->replay_bitmap |= ((uint32_t)1 << diff);
-					// out of order but good
-					result = true;
-				}
-			} else {
-				// too old or wrapped
-			}
-		}
-	} else {
-		// first == 0 or wrapped
-	}
-	return result;
+	return wg_replay_check(&keypair->replay_bitmap, &keypair->replay_counter, seq);
 }
 
 struct wireguard_keypair *get_peer_keypair_for_idx(struct wireguard_peer *peer, uint32_t idx) {
@@ -395,7 +356,10 @@ static uint32_t wireguard_generate_unique_index(struct wireguard_device *device)
 					(result == peer->prev_keypair.local_index) ||
 					(result == peer->next_keypair.local_index) ||
 					(result == peer->handshake.local_index);
-
+			// ups-driver local patch: stop at the first match.
+			// The loop overwrote `existing` for every peer, so only the
+			// last slot was ever compared.
+			if (existing) break;
 		}
 	} while (existing);
 
@@ -450,26 +414,33 @@ void keypair_destroy(struct wireguard_keypair *keypair) {
 	keypair->valid = false;
 }
 
-void keypair_update(struct wireguard_peer *peer, struct wireguard_keypair *received_keypair) {
+// ups-driver local patch: returns the slot the received keypair
+// lives in afterwards. When next moved to curr, the caller's pointer was to
+// the next slot, just wiped, and the rekey check after it read zeroes.
+struct wireguard_keypair *keypair_update(struct wireguard_peer *peer, struct wireguard_keypair *received_keypair) {
 	bool key_is_next = (received_keypair == &peer->next_keypair);
 	if (key_is_next) {
 		peer->prev_keypair = peer->curr_keypair;
 		peer->curr_keypair = peer->next_keypair;
 		keypair_destroy(&peer->next_keypair);
+		return &peer->curr_keypair;
 	}
+	return received_keypair;
 }
 
-static void add_new_keypair(struct wireguard_peer *peer, struct wireguard_keypair new_keypair) {
-	if (new_keypair.initiator) {
+// local patch: by pointer, so the session keys are not left in
+// one more stack copy (the caller wipes its own).
+static void add_new_keypair(struct wireguard_peer *peer, const struct wireguard_keypair *new_keypair) {
+	if (new_keypair->initiator) {
 		if (peer->next_keypair.valid) {
 			peer->prev_keypair = peer->next_keypair;
 			keypair_destroy(&peer->next_keypair);
 		} else  {
 			peer->prev_keypair = peer->curr_keypair;
 		}
-		peer->curr_keypair = new_keypair;
+		peer->curr_keypair = *new_keypair;
 	} else {
-		peer->next_keypair =  new_keypair;
+		peer->next_keypair = *new_keypair;
 		keypair_destroy(&peer->prev_keypair);
 	}
 }
@@ -483,7 +454,10 @@ void wireguard_start_session(struct wireguard_peer *peer, bool initiator) {
 	new_keypair.local_index = handshake->local_index;
 	new_keypair.remote_index = handshake->remote_index;
 
-	new_keypair.keypair_millis = wireguard_sys_now();
+	// local patch (smartalock 8db46df): when the last session was
+	// made, for the 3 x Reject-After-Time reset (should_reset_peer).
+	peer->last_session_millis = wireguard_sys_now();
+	new_keypair.keypair_millis = peer->last_session_millis;
 	new_keypair.sending_valid = true;
 	new_keypair.receiving_valid = true;
 
@@ -512,7 +486,9 @@ void wireguard_start_session(struct wireguard_peer *peer, bool initiator) {
 	handshake->local_index = 0;
 	handshake->valid = false;
 
-	add_new_keypair(peer, new_keypair);
+	add_new_keypair(peer, &new_keypair);
+	// local patch: wipe the stack copy of the session keys
+	crypto_zero(&new_keypair, sizeof(new_keypair));
 }
 
 uint8_t wireguard_get_message_type(const uint8_t *data, size_t len) {

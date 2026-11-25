@@ -95,6 +95,7 @@ typedef enum { REQ_CHECK, REQ_CHECK_AUTO, REQ_INSTALL } req_t;
 /* Dev and debug boards are kept current: a new build reaches them the same day. */
 #define AUTO_INTERVAL_S     (3 * 60 * 60)
 #define FIRST_CHECK_S       60
+#define OFFLINE_RETRY_S     (5 * 60)
 /* Seconds to ticks. Not pdMS_TO_TICKS(12 h in ms): that multiplies by the tick
  * rate in 32 bits first, and 43,200,000 ms x 100 wraps to a 250 second wait.
  * tools/test/test_ota_intervals.py keeps it that way. */
@@ -228,35 +229,11 @@ static esp_err_t newest_tag(char *best, size_t cap)
     return best[0] ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
-/* Fetch the latest release and pick out the asset for THIS board. */
-static esp_err_t fetch_latest(char *tag, size_t tag_cap, char *url, size_t url_cap)
+/* Fetch one release (api: /latest or /tags/<tag>) and pick out the asset for
+ * THIS board. */
+static esp_err_t fetch_release(const char *api, char *tag, size_t tag_cap,
+                               char *url, size_t url_cap)
 {
-    ota_channel_t ch;
-    char target[32];
-    bool rc_opt;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    ch = s_st.channel;
-    strlcpy(target, s_st.target, sizeof(target));
-    rc_opt = s_st.rc_opt;
-    xSemaphoreGive(s_lock);
-
-    /* production: the latest full release, or with the owner's "offer release
-     * candidates" the newest of any kind (still only offered). debug: the
-     * named release, or the latest full one if none is named yet. dev: the
-     * named release, or the newest of any kind. */
-    char api[160];
-    if (ch != OTA_CH_PRODUCTION && target[0]) {
-        snprintf(api, sizeof(api), GH_TAG "%s", target);
-    } else if (ch == OTA_CH_DEV || (ch == OTA_CH_PRODUCTION && rc_opt)) {
-        char newest[48];
-        esp_err_t e = newest_tag(newest, sizeof(newest));
-        if (e != ESP_OK) return e;
-        if (!ota_tag_ok(newest)) { ESP_LOGW(TAG, "release tag refused"); return ESP_ERR_INVALID_RESPONSE; }
-        snprintf(api, sizeof(api), GH_TAG "%s", newest);
-    } else {
-        strlcpy(api, GH_API, sizeof(api));
-    }
-
     esp_http_client_config_t cfg = {
         .url = api,
         .crt_bundle_attach = esp_crt_bundle_attach,
@@ -357,6 +334,54 @@ static esp_err_t fetch_latest(char *tag, size_t tag_cap, char *url, size_t url_c
     }
     cJSON_Delete(root);
     return err;
+}
+
+/* Fetch the release this board should be offered, and its asset. */
+static esp_err_t fetch_latest(char *tag, size_t tag_cap, char *url, size_t url_cap)
+{
+    ota_channel_t ch;
+    char target[32], running[32];
+    bool rc_opt;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    ch = s_st.channel;
+    strlcpy(target, s_st.target, sizeof(target));
+    strlcpy(running, s_st.running, sizeof(running));
+    rc_opt = s_st.rc_opt;
+    xSemaphoreGive(s_lock);
+
+    /* production: the latest full release, or with the owner's "offer release
+     * candidates" the newest of any kind when it is newer (still only
+     * offered). debug: the named release, or the latest full one if none is
+     * named yet. dev: the named release, or the newest of any kind. */
+    char api[160];
+    if (ch != OTA_CH_PRODUCTION && target[0]) {
+        snprintf(api, sizeof(api), GH_TAG "%s", target);
+        return fetch_release(api, tag, tag_cap, url, url_cap);
+    }
+    if (ch == OTA_CH_DEV) {
+        char newest[48];
+        esp_err_t e = newest_tag(newest, sizeof(newest));
+        if (e != ESP_OK) return e;
+        if (!ota_tag_ok(newest)) { ESP_LOGW(TAG, "release tag refused"); return ESP_ERR_INVALID_RESPONSE; }
+        snprintf(api, sizeof(api), GH_TAG "%s", newest);
+        return fetch_release(api, tag, tag_cap, url, url_cap);
+    }
+    if (ch == OTA_CH_PRODUCTION && rc_opt) {
+        /* Publish date alone is not enough here: an old rc
+         * published again after its full release would be offered to boards
+         * on that release. The newest is looked at only when it is newer
+         * than this version (or is this version); otherwise, and when it
+         * cannot be read or has no image for this board, the latest full
+         * release is, as with the switch off. */
+        char newest[48];
+        if (newest_tag(newest, sizeof(newest)) == ESP_OK && ota_tag_ok(newest) &&
+            ota_rc_offer_newest(newest, running)) {
+            snprintf(api, sizeof(api), GH_TAG "%s", newest);
+            if (fetch_release(api, tag, tag_cap, url, url_cap) == ESP_OK) return ESP_OK;
+            ESP_LOGW(TAG, "%s is not usable here; looking at the latest full release", newest);
+        }
+    }
+    return fetch_release(GH_API, tag, tag_cap, url, url_cap);
 }
 
 /* A release is stamped with its tag: v0.05, v0.06-rc1. Anything else is a
@@ -464,7 +489,10 @@ static void do_check(bool asked)
         /* A check nobody asked for fails quietly. Wi-Fi drops and GitHub has
          * outages, and waking up to a red error about neither is how people
          * learn to ignore the one that matters. */
-        if (!asked) { set_state(before, NULL); return; }
+        /* Nothing was changed before the fetch on an unasked check: leave
+         * the state AND its reason as they were (a FAILED or INCOMPATIBLE
+         * kept its state but lost its reason). */
+        if (!asked) return;
         set_state(OTA_FAILED, err == ESP_ERR_NOT_FOUND
                   ? "no release with a binary for this board"
                   : err == ESP_ERR_INVALID_SIZE
@@ -887,6 +915,7 @@ static void ota_task(void *arg)
 
     for (;;) {
         req_t req;
+        bool offline = false;
         if (xQueueReceive(s_q, &req, wait) == pdTRUE) {
             if (req == REQ_CHECK)           do_check(true);    /* a person asked */
             else if (req == REQ_CHECK_AUTO) do_check(false);   /* the fleet moved us */
@@ -901,8 +930,12 @@ static void ota_task(void *arg)
                   && s_st.state != OTA_INSTALLED && s_st.state != OTA_DOWNLOADING;
             xSemaphoreGive(s_lock);
             if (may && netmgr_state() == NETMGR_STA_CONNECTED) do_check(false);
+            /* Offline when it came due (a router still booting after a power
+             * cut): look again soon rather than in twelve hours. */
+            else if (may) offline = true;
         }
-        wait = S_TO_TICKS(s_st.auto_install ? AUTO_INTERVAL_S : CHECK_INTERVAL_S);
+        wait = S_TO_TICKS(offline ? OFFLINE_RETRY_S
+                                  : s_st.auto_install ? AUTO_INTERVAL_S : CHECK_INTERVAL_S);
         /* An automatic install runs the new image at once: nobody is there to
          * press Restart. It goes on trial and rolls back by itself if bad. */
         if (s_reboot_due) {
@@ -1002,8 +1035,8 @@ esp_err_t ota_set_auto_check(bool enabled)
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
-    nvs_set_u8(h, NVS_KEY_AUTO, enabled ? 1 : 0);
-    err = nvs_commit(h);
+    err = nvs_set_u8(h, NVS_KEY_AUTO, enabled ? 1 : 0);
+    if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
     if (err != ESP_OK) return err;
 
@@ -1024,8 +1057,8 @@ esp_err_t ota_set_rc_opt(bool enabled)
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
-    nvs_set_u8(h, NVS_KEY_RCOPT, enabled ? 1 : 0);
-    err = nvs_commit(h);
+    err = nvs_set_u8(h, NVS_KEY_RCOPT, enabled ? 1 : 0);
+    if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
     if (err != ESP_OK) return err;
 
@@ -1053,6 +1086,7 @@ esp_err_t ota_set_channel(ota_channel_t ch, const char *target, bool auto_instal
     if (target && target[0] && tag_ok(target)) strlcpy(tgt, target, sizeof(tgt));
     /* Production never installs by itself, whatever the server says. */
     if (ch == OTA_CH_PRODUCTION) auto_install = false;
+    bool first = s_channel_heard_us < 0;
     s_channel_heard_us = esp_timer_get_time();
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -1060,7 +1094,15 @@ esp_err_t ota_set_channel(ota_channel_t ch, const char *target, bool auto_instal
                 s_st.auto_install == auto_install;
     xSemaphoreGive(s_lock);
     /* Called on every heartbeat: flash is written only when it changes. */
-    if (same) return ESP_OK;
+    if (same) {
+        /* The first check-in of a boot confirms the channel. A board that
+         * installs by itself looks again now: its first check (60 s after
+         * boot) always comes before the first check-in (3-5 minutes), so it
+         * refused for want of a confirmed channel and then waited the full
+         * three hours. (Never production: auto_install is false there.) */
+        if (first && auto_install) (void)enqueue(REQ_CHECK_AUTO);
+        return ESP_OK;
+    }
 
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);

@@ -1,13 +1,13 @@
 # Building the firmware
 
-The firmware builds with **ESP-IDF 5.5.5** for both boards. `CMakeLists.txt`
+The firmware builds with **ESP-IDF 5.5.6** for both boards. `CMakeLists.txt`
 refuses any other ESP-IDF line, so a build on 5.4 or 6.x stops at configure
 with a message rather than producing an image that differs from a release.
 
 ## Install ESP-IDF
 
 ```sh
-git clone --branch v5.5.5 --depth 1 --recursive --shallow-submodules \
+git clone --branch v5.5.6 --depth 1 --recursive --shallow-submodules \
     https://github.com/espressif/esp-idf.git ~/esp/esp-idf
 ~/esp/esp-idf/install.sh esp32s3
 . ~/esp/esp-idf/export.sh        # in every shell, before idf.py

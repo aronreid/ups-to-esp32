@@ -14,6 +14,7 @@
  */
 
 #include "microlink_internal.h"
+#include "wg_endpoint.h"   /* local patch: underlay endpoint filter */
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "nvs.h"
@@ -266,12 +267,17 @@ int ml_peer_nvs_load_all(ml_peer_t *peers, int max_peers) {
         memcpy(p->hostname, entry->hostname_short, sizeof(entry->hostname_short));
         p->hostname[sizeof(entry->hostname_short)] = '\0';
 
-        /* Restore endpoints */
-        p->endpoint_count = entry->endpoint_count;
+        /* Restore endpoints. local patch (upstream 3f2216a):
+         * flash is not trusted; anything that is not an underlay address
+         * (wg_endpoint.h) is dropped, as for a CallMeMaybe. */
+        p->endpoint_count = 0;
         for (int j = 0; j < entry->endpoint_count && j < 2; j++) {
-            p->endpoints[j].ip = entry->endpoints[j].ip;
-            p->endpoints[j].port = entry->endpoints[j].port;
-            p->endpoints[j].is_ipv6 = false;
+            if (entry->endpoints[j].port == 0 ||
+                !wg_endpoint_ip4_is_valid_underlay(entry->endpoints[j].ip)) continue;
+            int k = p->endpoint_count++;
+            p->endpoints[k].ip = entry->endpoints[j].ip;
+            p->endpoints[k].port = entry->endpoints[j].port;
+            p->endpoints[k].is_ipv6 = false;
         }
 
         p->is_exit_node = (entry->is_exit_node != 0);

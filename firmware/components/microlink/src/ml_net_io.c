@@ -85,7 +85,9 @@ static void route_udp_packet(microlink_t *ml, uint8_t *data, size_t len,
     case PKT_WIREGUARD:
         if (xQueueSend(ml->wg_rx_queue, &pkt, 0) != pdTRUE) {
             static uint32_t wg_rx_drops = 0;
-            if ((++wg_rx_drops & 0x1F) == 1)
+            static int64_t wg_rx_drop_log;
+            ++wg_rx_drops;
+            if (ml_drop_log_due(&wg_rx_drop_log))   /* local patch (G-B8) */
                 ESP_LOGW(TAG, "WG-RX(direct) queue full: dropped %lu",
                          (unsigned long)wg_rx_drops);
             free(data);  /* Queue full, drop */

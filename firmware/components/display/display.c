@@ -273,6 +273,24 @@ static void set_contrast(uint8_t level)
     if (oled_cmd(0x81) == ESP_OK) oled_cmd(level);
 }
 
+static int oled_init_panel(void);
+
+/* A panel that stops answering after boot (ESD, a reseated ribbon, a panel
+ * reset): after a few failed refreshes in a row the bus is reset and the
+ * init sequence sent again, then once a minute until it answers. Meanwhile
+ * nothing is sent, so the I2C driver does not log an error every second.
+ * display_init() does the same at boot. */
+#define FLUSH_FAILS_MAX   3
+#define REINIT_EVERY_MS   60000
+static bool panel_recover(void)
+{
+    i2c_master_bus_reset(s_bus);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    if (oled_init_panel() >= 0) return false;
+    ESP_LOGI(TAG, "OLED answering again");
+    return true;
+}
+
 static void display_task(void *arg)
 {
     static const int8_t walk[] = { 0, 1, 2, 3, 2, 1 };
@@ -281,9 +299,26 @@ static void display_task(void *arg)
     int page = 0, step = 0;
     bool dim = false, button_was = false, force = true;
     uint32_t last_sig = UINT32_MAX;
+    int flush_fails = 0;
+    TickType_t last_reinit = now;
 
     for (;;) {
         now = xTaskGetTickCount();
+
+        if (flush_fails >= FLUSH_FAILS_MAX) {
+            if (now - last_reinit >= pdMS_TO_TICKS(REINIT_EVERY_MS)) {
+                last_reinit = now;
+                if (panel_recover()) {
+                    flush_fails = 0;
+                    dim = false;                /* init set full contrast */
+                    force = true;
+                }
+            }
+            if (flush_fails) {
+                vTaskDelay(pdMS_TO_TICKS(TICK_MS));
+                continue;
+            }
+        }
 
         /* A press wakes the screen and flips the page. Five in four seconds
          * also clears Wi-Fi (main.c); flipping pages on the way is harmless. */
@@ -323,7 +358,12 @@ static void display_task(void *arg)
             fb_clear();
             bool alarm = draw_header(&d);
             if (page == 0) draw_page_main(&d); else draw_page_detail(&d);
-            oled_flush();
+            if (oled_flush() == ESP_OK) {
+                flush_fails = 0;
+            } else if (++flush_fails == FLUSH_FAILS_MAX) {
+                ESP_LOGW(TAG, "OLED not answering; trying it again once a minute");
+                last_reinit = now - pdMS_TO_TICKS(REINIT_EVERY_MS);   /* the first try at once */
+            }
 
             bool want_dim = !alarm && now - last_wake >= pdMS_TO_TICKS(DIM_AFTER_MS);
             if (want_dim != dim) {

@@ -8,8 +8,10 @@
  *     router's adverts (CONFIG_LWIP_IPV6_AUTOCONFIG);
  *   - DNS servers from the adverts (RDNSS) or stateless DHCPv6, kept BEHIND
  *     the IPv4 one (dns_hook below);
- *   - NUT, the page and SNMP answer on the IPv6 addresses, but only to
- *     clients on this board's own network (netmgr_sockaddr_ok).
+ *   - NUT, the page and SNMP answer on the IPv6 addresses, to clients on
+ *     this board's own network (netmgr_sockaddr_ok); routed clients from
+ *     other networks only while the owner's "answer IPv6 from other
+ *     networks" switch is on and a login is set (GitHub #20).
  * Off (the default), the interface gets no IPv6 address at all: the build
  * has the code, the setting decides whether any of it runs.
  *
@@ -87,9 +89,17 @@ esp_err_t netmgr_ip6_set(bool on)
      * never saw this setting read the same. */
     err = on ? nvs_set_u8(h, NVS_KEY_IP6, 1) : nvs_erase_key(h, NVS_KEY_IP6);
     if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    /* Turning IPv6 off turns "answer IPv6 from other networks" off with it,
+     * so turning IPv6 back on later does not quietly answer the internet
+     * again. */
+    if (err == ESP_OK && !on) {
+        err = nvs_erase_key(h, NVS_KEY_IP6R);
+        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    }
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
     if (err != ESP_OK) return err;
+    if (!on) s_routed = false;
     ESP_LOGI(TAG, "%s saved, restarting onto it", on ? "IPv4 + IPv6" : "IPv4 only");
     /* After the reply has gone. */
     static esp_timer_handle_t t;

@@ -55,8 +55,13 @@ Stored in NVS namespace `upsa` (keys `ts_key`, `ts_on`, `ts_reg`), next to
 Wi-Fi, so the BOOT-five-times factory reset clears it too. MicroLink keeps its
 machine, node and DISCO keys in its own namespaces (`microlink`, `ml_peers`);
 both "forget" and the factory reset erase those with `microlink_factory_reset()`.
-`/api/status` reports `tailscale.{state, enabled, key_set, registered, ip, peers}`,
-never the key. Changes apply without a restart.
+`/api/status` reports `tailscale.{state, enabled, key_set, registered, ip, peers,
+key_expiry}` (`key_expiry`: the node key's expiry from the netmap, Unix seconds,
+0 when none or not known; the page warns from two weeks ahead), never the key.
+Besides off, no key, waiting for Wi-Fi, connecting, connected and error, the
+state can be "key refused" (the control plane refused the auth key; MicroLink
+holds off five minutes between attempts) or "tailnet too large" (the netmap
+does not fit the 512 KB buffers; same hold-off). Changes apply without a restart.
 
 **Large tailnets.** The board keeps WireGuard state for 64 other devices at a
 time. On a tailnet with more, up to 256 further devices are remembered, and
@@ -73,8 +78,16 @@ MicroLink was started with is wiped from RAM; `ts_reg` records that the node is
 registered, and the node key MicroLink holds is the identity from then on
 (`key_set` turns false, `registered` true). The key is asked for again only when
 the control plane stops accepting the node key (`microlink_needs_new_key()`: a
-`NodeKeyExpired` registration reply, or the node marked expired in the netmap):
-the state then reads "no key" and a new one registers the board afresh.
+`NodeKeyExpired` registration reply, the node marked expired in the netmap, or
+an `AuthURL` answer to a registration with no auth key, which is what a node
+deleted in the admin console gets). The board then moves to a new node key
+(`microlink_rotate_node_key()`, keeping the old one to send as `OldNodeKey`,
+as tailscaled does), the state reads "no key", and a new auth key registers it
+with the new node key. If a key is held at that moment, it registers again at
+once with the new node key; refused again, the state is "key refused". The
+auth key is erased only once MicroLink's keys are saved in flash
+(`microlink_keys_saved()`); otherwise it is kept, so a restart can register
+again.
 
 Like every other route that changes something, `/api/tailscale` is behind the
 board's login (`may_write` in `webui.c`); the page and `/api/status` need it
@@ -108,6 +121,14 @@ a new auth key entered on the page, because it no longer holds the old one.
   dials out over the tailnet (MQTT to a tailnet broker, say).
 - LEDs, `board_status_t` and the OLED do not show Tailscale state; it is only
   on the web page and in `/api/status`.
+- Reports `Hostinfo.IPNVersion` as the Tailscale release that matches the
+  capability version MicroLink speaks (`TAILNET_IPN_VERSION`, 1.92.0 for 131).
+  Without it the admin console shows no version and refuses Edit machine IP
+  ("Device is too old"). A static assert ties it to
+  `MICROLINK_CAPABILITY_VERSION`: change both together, from the table in
+  Tailscale's `tailcfg/tailcfg.go`. If Tailscale ever stops accepting clients
+  this old, the board drops off the tailnet: track Tailscale's minimum
+  supported version.
 
 ## Not supported
 

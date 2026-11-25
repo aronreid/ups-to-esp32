@@ -15,8 +15,10 @@
 #define AUTH_TOKEN_LEN  32          /* hex characters */
 #define AUTH_TOKENS     4           /* browsers logged in at once */
 
-/* A token unused this long is forgotten: a tab left open on a laptop does not
- * stay logged in for ever. */
+/* A token unused this long is forgotten: a closed tab, or a laptop asleep,
+ * does not stay logged in for ever. Every use renews it, and an open tab
+ * polls every few seconds, so a tab left open stays logged in for as long as
+ * it is open. */
 #define AUTH_TOKEN_IDLE_US   (12LL * 3600 * 1000000)
 /* Wrong passwords in a row before checks are refused for a while. Shared by
  * the web login and NUT's PASSWORD, so neither is a way round the other. */

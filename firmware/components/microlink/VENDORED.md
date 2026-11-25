@@ -159,3 +159,153 @@ Logging:
   DERP HEARTBEAT and status); "DERP output cb: not connected" is logged once
   per 32 drops. This firmware logs at INFO on a 115200-baud console, from the
   TCPIP thread.
+
+Control plane:
+
+- `include/microlink.h`, `include/microlink_internal.h`:
+  `MICROLINK_CAPABILITY_VERSION` (131) is public and `ML_CTRL_PROTOCOL_VER`
+  is defined from it, so `../tailnet` can report a matching
+  `Hostinfo.IPNVersion` and fail to build if the two drift.
+- `src/ml_derp.c`, `src/ml_read_full.h`: the relay reader reads
+  the 5-byte frame header and the payload through `ml_read_full()`, which
+  keeps reading across short reads. Upstream read the header with one
+  `mbedtls_ssl_read()` and reconnected to the relay on 1 to 4 bytes, which a
+  TLS record boundary inside a header causes. A close part way through a
+  payload is now an error (it was reported as "no data"). Host test:
+  `tools/test/test_ml_read_full.py`.
+- `src/microlink.c`, `src/ml_coord.c`, `src/ml_derp.c`, `include/microlink.h`: the control and relay TCP connects go through
+  `ml_connect_abortable()` (non-blocking, `select()` every 250 ms, leaves on
+  `ML_EVT_SHUTDOWN_REQUEST`, 20 s limit); coord's wait for the relay also ends
+  on the shutdown bit; `microlink_stop()` waits 25 s, was 15. When a task
+  still runs after that, `microlink_destroy()` now returns false and frees
+  nothing, the parked-task handles are kept, and the caller frees the
+  instance later with the new `microlink_reap()`, which leaves the
+  process-wide peer cache to the newer instance. Upstream (and this tree
+  before) dropped such an instance: about 7 KB internal and up to 600 KB
+  PSRAM each time.
+- `src/ml_wg_mgr.c`: the WireGuard output PCB's source port is
+  set from `disco_local_port` on every attach (it was 51820 always, wrong
+  whenever `microlink_start()` fell back to an ephemeral port).
+- `src/ml_wg_mgr.c`: the hand-spliced netif gets a free
+  `num` (it kept 0, the loopback's) and an `output_ip6` that returns
+  `ERR_RTE` instead of NULL.
+- `src/microlink.c`, `src/ml_coord.c`, `include/microlink.h`:
+  `microlink_rotate_node_key()` replaces the node key in NVS and keeps the old
+  public key (`wg_old_pub`), which the register request then carries as
+  `OldNodeKey`, as tailscaled sends its persisted `OldPrivateNodeKey`.
+  Upstream never regenerated the node key (its own comment said to factory
+  reset); `../tailnet` rotates when `microlink_needs_new_key()` turns true.
+- `src/ml_coord.c`: `RegisterResponse.AuthURL` with no auth key
+  in the request sets `node_key_rejected` and fails the register (it was
+  logged and treated as registered; a node deleted from the tailnet gets
+  this).
+- `src/ml_coord.c`, `include/microlink.h`:
+  `RegisterResponse.Error` sets `register_refused`, a netmap that overflows
+  the buffers sets `netmap_too_large`; either puts the reconnect backoff at
+  `ML_CTRL_HOLD_OFF_MS` (5 min) instead of at most 16 s, and both have
+  getters for the supervisor.
+- `src/microlink.c`: the key writes and commit are checked and
+  `microlink_keys_saved()` reports the result; `identity_persistent` keeps
+  its meaning.
+- `src/ml_coord.c`: `coord_recv`/`noise_recv` return
+  `COORD_RX_IDLE` (nothing read) or `COORD_RX_FAIL` (closed, error, or out of
+  step) and no caller reads `errno` any more; `recv() == 0` is a close.
+- `src/ml_coord.c`: the handshake body buffer is at least 512
+  bytes (1-2 byte overflow when the 101 response carried 1 or 2 body bytes).
+- `src/ml_coord.c`: GOAWAY, or RST_STREAM on the map stream,
+  ends the long-poll session and reconnects.
+- `src/ml_coord.c`: `do_noise_handshake` clears the node-key
+  challenge first.
+- `src/ml_coord.c`: a netmap peer with no `Key` is dropped;
+  dotted-quad addresses and endpoint ports are range-checked.
+- Host pins: `tools/test/test_tailnet_keys.py`.
+- `src/ml_stun.c`: the IPv6 parser checks `attr_len >= 4`
+  before it reads an attribute's family byte (`tools/test/test_stun.py`).
+- `include/microlink_internal.h`, `src/ml_derp.c`, `src/ml_net_io.c`,
+  `src/ml_wg_mgr.c`: the four queue-drop warnings are limited
+  by time (`ml_drop_log_due`, one per 10 s), not one per 32 drops.
+- `src/ml_wg_mgr.c`, `src/nacl_box.c`: an all-zero DISCO key
+  matches no peer, and `nacl_box_beforenm` refuses an all-zero shared secret
+  (its two one-shot callers check it).
+- `src/ml_derp.c`: a full relay TX queue drops the oldest
+  packet that is not a WireGuard handshake (handshakes are queued at the
+  front, which is where room used to be made).
+- `src/ml_wg_mgr.c`: `wg_on_tcpip()` returns whether it ran
+  the call, and a received datagram whose hand-off failed is freed.
+- Pins: `tools/test/test_tailnet_dataplane.py`, `test_tailnet_fixes.py`.
+
+Security fixes (advisory GHSA-jxrh-hg4w-g4rm, fixed upstream in
+v2.2.0; the WireGuard side is in `../wireguard_lwip/VENDORED.md`). Ported
+as targeted changes, not a rebase onto v2.2.0: this copy carries the
+patches above, and upstream restructured the files they touch.
+
+- `src/ml_wg_mgr.c`, `src/ml_peer_nvs.c`, from upstream 2e567c6 and
+  3f2216a: endpoints are filtered with `wg_endpoint_ip4_is_valid_underlay()`
+  (`../wireguard_lwip/src/wg_endpoint.h`) wherever they enter: netmap and
+  patch endpoint lists (`ml_copy_endpoints`), the NVS peer cache on load,
+  CallMeMaybe entries, and the endpoint given to `wireguardif_add_peer`.
+  `disco_udp_sendto` and `wg_udp_output_cb` refuse a non-underlay
+  destination, so no direct DISCO or WireGuard packet can be sent into the
+  tunnel whatever the source of the address. `ml_wg_mgr_trigger_handshake`
+  connects only if `wireguardif_update_endpoint` took the address.
+  `tools/test/test_wg_endpoint.py`.
+- `src/ml_wg_mgr.c`, `src/ml_disco_match.h` (new), from upstream 2cfc1fb:
+  every DISCO ping destination (best path, each netmap endpoint, each
+  CallMeMaybe entry, the relay) gets its own ping and txid, and the probe
+  records `dest_ip`/`dest_port`. A PONG counts only if it is sealed by the
+  pinged peer's disco key, and a direct one only if it came from exactly
+  the pinged address (`ml_disco_pong_path`); a relayed PONG is liveness
+  only. One txid used to go to every address, so a captured PONG re-sent
+  from another address made that address the peer's WireGuard endpoint.
+  `MAX_PENDING_PROBES` is 64 (was 32) and the table is `EXT_RAM_BSS_ATTR`
+  (PSRAM on Rev B). `tools/test/test_disco_pong.py`.
+- `src/ml_wire_checks.h` (new, header-only), `src/ml_noise.c`,
+  `src/ml_coord.c`, `src/ml_derp.c`, from upstream dd29cf6, af3a58e,
+  d6493c0 and debc839: Noise msg2 must be exactly 48 bytes (checked in
+  `ml_noise_read_msg2` and, before anything is read or allocated for it, in
+  `do_noise_handshake`); a longer one was decrypted into a NULL buffer
+  before the server was authenticated. The control and DERP HTTP upgrades
+  check the status line (`ml_http_status_is_101`) instead of `strstr("101")`.
+  A Noise frame over 16 KB is refused before allocation
+  (`ml_noise_ct_len_ok`). `coord_recv_ex()` finishes a started read within
+  30 s of progress and 90 s in all and stops on shutdown, and `noise_recv`
+  reads the payload as one such read (it was 300 retries, each up to a whole
+  SO_RCVTIMEO). A DERP RecvPacket of 32 bytes or less is dropped (it was
+  dispatched as a packet from an all-zero key). `tools/test/test_ml_wire.py`;
+  `test_tailnet_keys.py` follows `coord_recv_ex`.
+- `include/ml_filter.h`, `src/ml_filter.c` (new), `src/ml_coord.c`,
+  `src/ml_wg_mgr.c`, `src/microlink.c`, `include/microlink_internal.h`,
+  `Kconfig`, `CMakeLists.txt`, from upstream 82f05fd and a379946 (the
+  tailnet packet filter): the tailnet policy (`MapResponse.PacketFilter`
+  and `PacketFilters`, read from the full map and every streamed update) is
+  enforced on inbound tunnel packets, as tailscaled's wgengine/filter does:
+  new TCP connections, UDP and ICMP need a matching rule (SrcIPs, DstPorts
+  IP and ports, IPProto; CapGrant-only rules grant nothing); non-SYN TCP,
+  replies to UDP flows the board started, ICMP echo replies and errors
+  always pass. Nothing new passes before the first policy (tailscaled
+  starts allow-nothing); a set that cannot be applied allows nothing. In
+  every mode a packet must be addressed to the board's tailnet IP. Kconfig
+  `ML_PACKET_FILTER` (Enforce, the default; Log only; Off) and
+  `ML_FILTER_MAX_ENTRIES` (4096). Adapted: IPv4 only, no advertised routes
+  (upstream's `ml_routes` API is not here), rule tables and the flow table
+  in PSRAM, a non-null legacy `PacketFilter` replaces every named set (as
+  tailscaled's map session does; upstream replaced only "base"), the filter
+  is reset in `microlink_init` rather than `microlink_destroy` (an instance
+  freed late by `microlink_reap()` must not wipe its successor's policy),
+  and a drop is logged at INFO at most once a minute. ICMP (any protocol without ports) needs a rule for
+  all ports, as tailscaled's `matchProtoAndIPsOnlyIfAllPorts`; upstream let
+  a single-port rule admit pings.
+  `tools/test/test_ml_filter.py` runs it against ESP-IDF's cJSON.
+- `src/ml_wg_mgr.c`, from upstream 944055b: a full peer record whose NodeID
+  is in the table under another node key is a key rotation; the old key's
+  slot, WireGuard peer and NVS entry are dropped (`remove_peer_idx`, split
+  out of `remove_peer`) before the new key is installed. The rotated-out key
+  stayed installed and accepted until a full netmap swept it.
+  `tools/test/test_tailnet_peer_table.py`.
+- Upstream commits looked at and not taken: bf528f8 (`ml_udp.c` close-drain;
+  that socket layer is not used here), 1cb8d1c (host tests only; the cases
+  it covers, replay before roaming and cookie replies, are in
+  `test_wg_replay.py`), the rest of a379946 (MapResponse JSON offset
+  detection, interactive login, NAPT for subnet routes: not security fixes,
+  or for features this copy does not have).
+

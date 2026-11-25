@@ -136,6 +136,19 @@ static void *conn_calloc(size_t n, size_t size)
  * they are: ups_task polls every 2 s, so this is a reader that has stopped. */
 #define NUT_STALE_US     (60LL * 1000 * 1000)
 
+/* A line that does not fit is left out whole, never cut: a cut line lost its
+ * closing quote and newline, and the table variables sent after it were
+ * read as part of it. With a long UPS name, a long alarm and long USB
+ * strings the fixed set can pass NUT_BUF. */
+static int emit_fit(char *buf, size_t cap, int n)
+{
+    if (n < 0 || (size_t)n >= cap) {
+        if (cap) buf[0] = '\0';
+        return 0;
+    }
+    return n;
+}
+
 /* One variable's worth of NUT output. Fields the UPS did not report are
  * omitted entirely rather than sent as zero -- a NUT client treats a present
  * variable as authoritative. */
@@ -146,7 +159,7 @@ static int nut_emit_var(char *buf, size_t cap, const char *name,
     char val[32];
     snprintf(val, sizeof(val), fmt, v);
     int n = snprintf(buf, cap, "VAR %s %s \"%s\"\n", NUT_UPS_NAME, name, val);
-    return (n < 0) ? 0 : (n >= (int)cap) ? (int)(cap ? cap - 1 : 0) : n;
+    return emit_fit(buf, cap, n);
 }
 
 /* No status to report: no UPS, one not yet read, one the board cannot read,
@@ -289,7 +302,7 @@ static int emit_str(char *buf, size_t cap, const char *name, const char *val)
     nut_quote(q, sizeof(q), val);
     int n = snprintf(buf, cap, "VAR %s %s \"%s\"\n", NUT_UPS_NAME, name, q);
     /* Never past the end: the caller adds this to its offset. */
-    return (n < 0) ? 0 : (n >= (int)cap) ? (int)(cap ? cap - 1 : 0) : n;
+    return emit_fit(buf, cap, n);
 }
 
 /* Every variable this UPS currently has a value for. Used by LIST VAR, and
@@ -386,27 +399,6 @@ static bool var_value(const ups_data_t *d, const char *var, char *all, size_t al
     memcpy(out, hit, n);
     out[n] = '\0';
     return true;
-}
-
-/* Split a command line into at most 4 words, honouring "quoted strings" --
- * SET VAR carries values that may contain spaces. */
-static int split(char *line, char *argv[], int max)
-{
-    int argc = 0;
-    char *p = line;
-    while (*p && argc < max) {
-        while (*p == ' ' || *p == '\t') p++;
-        if (!*p) break;
-        if (*p == '"') {
-            argv[argc++] = ++p;
-            while (*p && *p != '"') p++;
-        } else {
-            argv[argc++] = p;
-            while (*p && *p != ' ' && *p != '\t') p++;
-        }
-        if (*p) *p++ = '\0';
-    }
-    return argc;
 }
 
 /* What one client connection has told us about itself. USERNAME and PASSWORD
@@ -523,7 +515,9 @@ static bool handle_line(nut_conn_t *c, char *line)
      * gate as a page view does -- see the LIST VAR and GET VAR replies. Any
      * line at all used to count, even "ERR UNKNOWN-COMMAND".) */
     char *a[5];
-    int argc = split(line, a, 5);
+    /* nut_line.h, host-tested: also undoes NUT's backslash escapes inside
+     * quotes, so a quoted login with \" or \\ in it matches. */
+    int argc = nut_split(line, a, 5);
     if (argc == 0) return true;
 
     for (char *p = a[0]; *p; p++) *p = toupper((unsigned char)*p);
@@ -810,6 +804,15 @@ static bool on_line(void *ctx, char *line, bool overlong)
     if (overlong) {
         sendall(c, "ERR INVALID-ARGUMENT\n");
         return true;
+    }
+    /* Who may talk to the board can change while a client is connected: the
+     * owner turns "answer IPv6 from other networks" off, or clears the login
+     * it needs. A routed IPv6 client let in before then is not answered any
+     * more. Cheap: a getpeername and, for IPv6 only, a look at
+     * the board's own addresses. */
+    if (!netmgr_fd_ok(c->sock)) {
+        sendall(c, "ERR ACCESS-DENIED\n");
+        return false;
     }
     /* The first line, of any kind, ends the short first-command deadline. */
     if (!c->seen_cmd) {

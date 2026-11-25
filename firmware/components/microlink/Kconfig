@@ -256,6 +256,33 @@ menu "MicroLink V2 Configuration"
 
     endmenu
 
+    # ups-driver local patch (upstream 82f05fd)
+    choice ML_PACKET_FILTER
+        prompt "Tailnet packet filter (ACLs)"
+        default ML_PACKET_FILTER_ENFORCE
+        help
+            Enforce the tailnet access policy on inbound traffic, as Tailscale
+            clients do (MapResponse PacketFilter/PacketFilters). New TCP
+            connections and UDP/ICMP packets from peers are delivered only if
+            a rule allows them; replies to traffic this device started are
+            always allowed. Nothing new is accepted before the first policy.
+
+        config ML_PACKET_FILTER_ENFORCE
+            bool "Enforce (drop what the policy doesn't allow)"
+        config ML_PACKET_FILTER_LOG
+            bool "Log only (count would-be drops, deliver everything)"
+        config ML_PACKET_FILTER_OFF
+            bool "Off (accept all inbound traffic for this device)"
+    endchoice
+
+    config ML_FILTER_MAX_ENTRIES
+        int "Maximum packet-filter entries per rule set"
+        default 4096
+        range 64 65536
+        help
+            Upper bound on source + destination entries in one rule set.
+            A larger set is refused and allows nothing.
+
     menu "Credentials"
         comment "Configure via: idf.py menuconfig → MicroLink V2 → Credentials"
         comment "These values are stored in sdkconfig (git-ignored)."

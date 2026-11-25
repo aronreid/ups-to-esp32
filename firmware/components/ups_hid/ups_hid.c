@@ -71,6 +71,8 @@ static int64_t s_next_recovery_us;
 static int64_t s_recovery_backoff_us = RECOVERY_BACKOFF_MIN_US;
 /* Automatic recoveries since the UPS last answered: link_recovery.h. */
 static uint32_t s_recover_attempt;
+/* The DEV_GONE being torn down was caused by our own VBUS cycle (A-B7). */
+static bool     s_gone_by_vbus;
 
 /* Light polling, link_recovery.h. Chosen at each enumeration; the learned
  * USB ID is kept until restart, through unplugs and recoveries. ups_task
@@ -314,7 +316,13 @@ typedef struct {
     /* Echoed in the answer (cmd_answer_t, ups_task_link.h), so a caller can
      * tell its own answer from a late one to a request that timed out. */
     uint32_t  seq;
+    /* When the caller stops waiting for the answer (esp_timer, us). A UPS
+     * command still queued then is answered ESP_ERR_TIMEOUT and NOT sent: a
+     * load.off or a test the caller was told had timed out must not happen
+     * anyway, later. Quiet and recover requests always run. */
+    int64_t   deadline_us;
 } cmd_req_t;
+#define CMD_SEND_MARGIN_US (1000LL * 1000)
 /* Up to CMD_Q_DEPTH requests queued, each answered; room for all of their
  * answers plus the one ups_task may be finishing, so ups_task, which never
  * waits to post, cannot drop an answer behind late ones nobody reads. */
@@ -390,8 +398,20 @@ static usb_transfer_t *s_ctrl_parked;
  * stack (firmware/patches/usb-ep0-abort.patch): the stack halts EP0, hands
  * the transfer back through its callback with status CANCELED, and makes EP0
  * ready for a fresh SETUP, as it already does after an EP0 error. The
- * transfer is freed only once it has come back, as for any parked one. */
-#define CTRL_ABORT_AFTER_US   (20LL * 1000 * 1000)
+ * transfer is freed only once it has come back, as for any parked one.
+ *
+ * Three seconds parked (four after it was sent), so the cancel lands before
+ * the polls missed meanwhile reach FAILURES_BEFORE_RESET and start the
+ * recovery ladder. At 20 s it fired together with the second
+ * recovery, so every cancel came with a port power cycle, and a UPS that
+ * would simply have answered the next request was never given the chance.
+ * Timeline with 2 s polls: sent at 0, parked at +1 s (that poll's next
+ * request waits 2 s for it: miss 1 at +3 s), miss 2 at +5 s, where the third
+ * poll asks for the cancel; back within about 3 s (the BX1600MI's rc3 log),
+ * so reclaimed in that poll's wait or the next one's, by about +8 s. The
+ * fifth miss, which starts the ladder, would come at about +11 s. A report
+ * cancelled twice is then dropped (link_recovery.h). */
+#define CTRL_ABORT_AFTER_US   (3LL * 1000 * 1000)
 /* Asked to cancel, and not handed back in this long: the stack itself is
  * stuck (its halt waits for the channel without a limit), and the transfer
  * can never be freed or EP0 used again. Nothing short of a restart recovers
@@ -421,6 +441,9 @@ static void ctrl_abort_stale(void)
     }
     /* Gone: the stack flushes EP0 itself and the transfer comes back. */
     if (now - s_ctrl_parked_us < CTRL_ABORT_AFTER_US || !s_dev || s_dev_gone) return;
+    /* Back already, only not collected yet (after a quiet spell, say):
+     * nothing to cancel, and ctrl_reclaim() takes it next. */
+    if (uxSemaphoreGetCount(s_ctrl_done) != 0) return;
     esp_err_t e = usb_host_transfer_abort_control(s_client, s_dev);
     ESP_LOGW(TAG, "control transfer parked %llds: asked the USB stack to cancel it (%s)",
              (long long)((now - s_ctrl_parked_us) / 1000000), esp_err_to_name(e));
@@ -429,6 +452,27 @@ static void ctrl_abort_stale(void)
      * stack has already finished with it and the callback is on its way; the
      * give-up above covers a transfer that then never arrives. */
     s_ctrl_abort_us = now;
+}
+
+/* Feature reports given up on twice in a row, no longer asked for
+ * (link_recovery.h). Zeroed by build_poll_plan(), at every
+ * enumeration. ups_task only. */
+static report_drop_t s_drop;
+static bool report_droppable(uint8_t rid);
+
+/* A cancelled request came back: count it against its report, and drop the
+ * report from what is read if this is its second time. True if dropped. */
+static bool ctrl_cancel_noted(const usb_transfer_t *xfer)
+{
+    const usb_setup_packet_t *sp = (const usb_setup_packet_t *)xfer->data_buffer;
+    int rid = ctrl_feature_rid(sp->bmRequestType, sp->bRequest, sp->wValue);
+    if (rid < 0 || !report_droppable((uint8_t)rid)) return false;
+    if (!report_drop_note_cancel(&s_drop, (uint8_t)rid)) return false;
+    ESP_LOGW(TAG, "feature report 0x%02x has been given up on %d times in a row: "
+                  "no longer reading it until the UPS is enumerated again",
+             rid, CTRL_CANCELS_BEFORE_DROP);
+    linklog(UPS_LL_ABORT, 2, rid);
+    return true;
 }
 
 /* Reclaim the parked transfer if it has completed, waiting up to wait_ms.
@@ -440,10 +484,16 @@ static bool ctrl_reclaim(int wait_ms)
     ctrl_abort_stale();
     for (int waited = 0; ; waited += 10) {
         if (xSemaphoreTake(s_ctrl_done, 0) == pdTRUE) {
-            bool cancelled = s_ctrl_parked->status == USB_TRANSFER_STATUS_CANCELED;
+            /* Cancelled by us. The stack also hands a transfer back
+             * CANCELED when it flushes EP0 for its own reasons (the UPS
+             * left); that is a late completion, not a cancel of ours. */
+            bool cancelled = s_ctrl_parked->status == USB_TRANSFER_STATUS_CANCELED &&
+                             s_ctrl_abort_us != 0;
+            bool dropped = false;
             if (cancelled) {
                 ESP_LOGW(TAG, "cancelled control transfer came back; freed, EP0 free again");
                 linklog(UPS_LL_ABORT, 1, secs_since(s_ctrl_abort_us));
+                dropped = ctrl_cancel_noted(s_ctrl_parked);
             } else {
                 ESP_LOGW(TAG, "late control transfer completed (status %d); freed",
                          s_ctrl_parked->status);
@@ -453,7 +503,7 @@ static bool ctrl_reclaim(int wait_ms)
             ups_stuck_req_t *e = stuck_newest();
             if (e && e->back_s < 0) {
                 e->back_s = (int32_t)((esp_timer_get_time() - s_stuck_sent_us) / 1000000);
-                e->cancelled = cancelled;
+                e->cancelled = dropped ? 2 : cancelled;
             }
             portEXIT_CRITICAL(&s_linklog_mux);
             if (!cancelled) s_ctrl_answered++;      /* late, but answered */
@@ -730,8 +780,6 @@ static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
         s_live_until_us = esp_timer_get_time() + USB_GUARD_LIVE_US;
         ESP_LOGI(TAG, "USB device attached at address %u", s_dev_addr);
         linklog(UPS_LL_ATTACH, s_dev_addr, 0);
-        s_ctrl_answered = 0;                /* the stuck-request log counts per attach */
-        s_ctrl_prev_us = 0;
         break;
     case USB_HOST_CLIENT_EVENT_DEV_GONE:
         /* Heap is logged on every attach and detach so a leak across
@@ -1312,6 +1360,8 @@ static bool tl_enumerate(ups_data_t *local)
  * unrecognised status code keeps the readings and reports the status as
  * unknown, rather than counting as a failure -- which would send a unit that
  * always says it into the VBUS recovery loop. */
+static void tl_nst_publish(uint32_t tl_status, bool stale);   /* with NUT's status, below */
+
 static bool tl_poll(ups_data_t *d)
 {
     char cmds[4];
@@ -1340,6 +1390,8 @@ static bool tl_poll(ups_data_t *d)
     if (rd.status & TL_ST_RB)   st |= UPS_STATUS_REPLACEBATT;
     if (rd.status & TL_ST_OVER) st |= UPS_STATUS_OVERLOAD;
     d->status = rd.stale ? UPS_STATUS_UNKNOWN : st;
+
+    tl_nst_publish(rd.status, rd.stale);
 
     d->battery_charge  = rd.battery_charge;
     d->battery_voltage = rd.battery_voltage;
@@ -1410,6 +1462,7 @@ static int q1_string_cmd(const char *cmd, char *out, size_t cap)
 /* Cypress-style "USB to serial": the command as HID SET_REPORT(0x0200) in
  * zero-padded 8-byte pieces, the reply from the interrupt IN endpoint in
  * 8-byte reads until '\r'. */
+#define Q1_CYPRESS_REPLY_US (3LL * 1000 * 1000)
 static int q1_cypress_cmd(const char *cmd, char *out, size_t cap)
 {
     if (!s_intr_ep) return -1;
@@ -1421,8 +1474,13 @@ static int q1_cypress_cmd(const char *cmd, char *out, size_t cap)
         memcpy(chunk, line + i, (size_t)(len - i < 8 ? len - i : 8));
         if (!ctrl_out(0x21, REQ_SET_REPORT, 0x0200, s_hid_iface, chunk, sizeof(chunk))) return -1;
     }
+    /* A whole reply within Q1_CYPRESS_REPLY_US. Each read waits up to 1 s,
+     * and one that dribbles a byte at a time with no '\r' kept this loop
+     * going for up to ~119 reads, past the 60 s that marks ups_task hung
+     *. A real reply is a few 8-byte packets in milliseconds. */
+    int64_t until = esp_timer_get_time() + Q1_CYPRESS_REPLY_US;
     size_t o = 0;
-    while (o + 8 < cap) {
+    while (o + 8 < cap && esp_timer_get_time() < until) {
         uint8_t buf[64];
         int n = intr_in(buf, sizeof(buf), 1000);
         if (n <= 0) break;
@@ -1611,6 +1669,13 @@ static bool enumerate(void)
     s_enum_final = false;
     s_light = LIGHT_POLL_NO;                /* the HID path below may choose it */
     s_answering_since_us = 0;
+    /* The stuck-request log counts per attachment, and an in-place
+     * re-enumeration (a self-powered UPS after a VBUS cycle) is one too:
+     * reset here, not only on NEW_DEV, or "answered" and the gaps ran on
+     * from the last attachment. */
+    s_ctrl_answered = 0;
+    s_ctrl_prev_us = 0;
+    s_ipipe_last_us = 0;
     esp_err_t oerr = usb_host_device_open(s_client, s_dev_addr, &s_dev);
     if (oerr != ESP_OK) {
         ESP_LOGE(TAG, "device_open failed: %s", esp_err_to_name(oerr));
@@ -1665,7 +1730,10 @@ static bool enumerate(void)
     s_legacy = false;
     s_q1 = false;
     if (local.vid == TL_VID && local.pid == TL_LEGACY_PID) {
-        if (!tl_enumerate(&local)) return false;
+        /* The USB guard's NO_POLL is "its name and descriptor only": the
+         * legacy exchange, with its interrupt reads, is more than that, and
+         * could be what crashed the board. */
+        if (s_guard_level == USB_GUARD_NORMAL && !tl_enumerate(&local)) return false;
         local.attached = true;
         local.last_update_us = esp_timer_get_time();
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -1729,7 +1797,8 @@ static bool enumerate(void)
      * that. Never on a UPS whose descriptor does give status, so the real HID
      * units that share these IDs stay on the HID path. */
     s_q1 = false;
-    if (mq_should_try(local.vid, local.pid, &s_map) &&
+    if (s_guard_level == USB_GUARD_NORMAL &&      /* not under the guard: A-B14 */
+        mq_should_try(local.vid, local.pid, &s_map) &&
         q1_enumerate(&local)) {
         vars_clear();               /* the HID table's rows are never read here */
         local.attached = true;
@@ -1881,6 +1950,7 @@ static const hid_field_t *pick(uint16_t page, uint16_t usage, uint16_t coll)
 static void build_poll_plan(void)
 {
     s_poll_count = 0;
+    memset(&s_drop, 0, sizeof(s_drop));     /* a new attachment: ask for everything */
     memset(s_poll_health, 0, sizeof(s_poll_health));
     for (size_t i = 0; i < VALUE_COUNT; i++) {
         note_report(pick(s_values[i].page, s_values[i].usage,
@@ -1923,6 +1993,8 @@ static void build_poll_plan(void)
  * which is the form hid_extract expects. */
 static int get_feature(uint8_t report_id, uint8_t *out, uint8_t want)
 {
+    /* Given up on twice in a row: not asked again. */
+    if (report_is_dropped(&s_drop, report_id)) return -1;
     uint8_t buf[REPORT_BYTES_MAX + 1];
     int len = report_wire_len(report_id, want);
     if (len > (int)sizeof(buf)) len = sizeof(buf);
@@ -1931,6 +2003,7 @@ static int get_feature(uint8_t report_id, uint8_t *out, uint8_t want)
                     (uint16_t)((REPORT_TYPE_FEATURE << 8) | report_id),
                     s_hid_iface, (uint16_t)len, buf);
     if (n <= 0) return -1;
+    report_drop_note_answer(&s_drop, report_id);   /* cancels count only in a row */
     /* With Report IDs the device echoes the ID as byte 0 and bit offsets
      * start after it; without them there is no prefix. See report_io.h. */
     return report_payload(buf, n, report_id, out, want);
@@ -2168,6 +2241,26 @@ static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *m
 static void st_apply(const ups_st_row_t *r, long v);
 static void nst_publish(float charge);
 
+/* Whether a report that keeps getting stuck may be dropped.
+ * Never one that carries a status flag (the fixed flags or NUT's status
+ * rows) or a control (shutdown, test, beeper, low-battery limit): a power
+ * cut and a shutdown depend on those, and a UPS deaf to them stays on the
+ * recovery ladder as before. Report ID 0 (no IDs) is the UPS's only report. */
+static bool report_droppable(uint8_t rid)
+{
+    if (rid == 0) return false;
+    for (size_t i = 0; i < s_poll_count; i++) {
+        if (s_poll_rid[i] == rid && s_poll_is_status[i]) return false;
+    }
+    for (size_t j = 0; j < s_st_rcount; j++) {
+        if (s_st_rid[j] == rid) return false;
+    }
+    for (size_t c = 0; c < CTRL_COUNT; c++) {
+        if (s_ctrl_field[c] && s_ctrl_field[c]->report_id == rid) return false;
+    }
+    return true;
+}
+
 /* NUT's status rows, every poll: each value through its lookup to a token,
  * then usbhid-ups's own ups_status_set(). Not while ups_task is holding the
  * status through a post-self-test glitch (status_hold.h): the words NUT would
@@ -2273,6 +2366,41 @@ static void ipipe_process(const uint8_t *d, int n)
         xSemaphoreGive(s_lock);
     }
     if (st && s_st_power) nst_publish(s_data.battery_charge);
+}
+
+/* Legacy Tripp Lite (tl_poll): output off, charge-only (bypass) and
+ * calibrating have no status bit in ups_data_t, and a SMART with its output
+ * off reads neither OL nor OB: status 0, which NUT served as DATA-STALE while
+ * the board polled fine, and upsmon takes for a lost UPS.
+ * While one is reported, NUT's own ups.status is built from all the bits, as
+ * NUT's tripplite_usb says it; otherwise the usual path, as before. */
+static void tl_nst_publish(uint32_t tl_status, bool stale)
+{
+    uint32_t nb = 0;
+    if (!stale && (tl_status & (TL_ST_OFF | TL_ST_BYPASS | TL_ST_CAL))) {
+        if (tl_status & TL_ST_OL)     nb |= NST(NST_ONLINE) | NST_POWER_SEEN;
+        if (tl_status & TL_ST_OB)     nb |= NST(NST_OFFLINE) | NST(NST_DISCHRG) | NST_POWER_SEEN;
+        if (tl_status & TL_ST_LB)     nb |= NST(NST_LOWBATT);
+        if (tl_status & TL_ST_RB)     nb |= NST(NST_REPLACEBATT);
+        if (tl_status & TL_ST_OVER)   nb |= NST(NST_OVERLOAD);
+        if (tl_status & TL_ST_OFF)    nb |= NST(NST_OFF);
+        if (tl_status & TL_ST_BYPASS) nb |= NST(NST_BYPASSAUTO);
+        if (tl_status & TL_ST_CAL)    nb |= NST(NST_CAL);
+    }
+    char st[sizeof(s_nst_status)] = "", al[sizeof(s_nst_alarm)] = "";
+    if (nb) {
+        ups_nutstatus_string(nb, -1, st, sizeof(st));
+        ups_nutstatus_alarm(nb, al, sizeof(al));
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_nst_valid = nb != 0;
+    if (nb) {
+        strlcpy(s_nst_status, st, sizeof(s_nst_status));
+        strlcpy(s_nst_alarm, al, sizeof(s_nst_alarm));
+        s_nst_reason = NULL;
+        s_nst_bits = nb;
+    }
+    xSemaphoreGive(s_lock);
 }
 
 bool ups_hid_nut_status(char *status, size_t scap, char *alarm, size_t acap, const char **reason)
@@ -3138,9 +3266,19 @@ static void ups_task(void *arg)
 
         cmd_req_t req;
         while (s_cmd_q && xQueueReceive(s_cmd_q, &req, 0) == pdTRUE) {
+            /* With a second to spare: a command takes a read and a write,
+             * so one picked up at the last moment would still finish after
+             * the caller had been told it timed out. */
+            bool expired = !req.quiet && !req.recover &&
+                           esp_timer_get_time() >= req.deadline_us - CMD_SEND_MARGIN_US;
+            if (expired) {
+                ESP_LOGW(TAG, "command %d: its caller stopped waiting before it could be "
+                              "sent; not sending it", (int)req.cmd);
+            }
             esp_err_t res = req.quiet   ? set_quiet(req.quiet_on)
                           : s_quiet     ? ESP_ERR_INVALID_STATE
                           : req.recover ? do_recover()
+                          : expired     ? ESP_ERR_TIMEOUT
                           : s_dev       ? execute_cmd(&req)
                                         : ESP_ERR_INVALID_STATE;
             /* A UPS's report cache has been seen to wedge during a test (an
@@ -3234,9 +3372,17 @@ static void ups_task(void *arg)
                     usb_host_lib_unblock();
                 }
                 s_port_cycle_wait_us = esp_timer_get_time();
-            } else {
-                s_recover_attempt = 0;      /* unplugged, by hand or by VBUS */
+            } else if (!s_gone_by_vbus) {
+                s_recover_attempt = 0;      /* unplugged by hand */
             }
+            /* Else our own VBUS cycle took a bus-powered UPS off. Clearing
+             * the attempt count here also reset the backoff in the poll
+             * section below (nothing pollable, no attempt), so a UPS that
+             * enumerates but never answers was VBUS-cycled every 13-15 s for
+             * ever, never backing off and never reaching attempt 2 (review
+             * A-B7). Now only a good poll, or an unplug we did not cause,
+             * starts it afresh. */
+            s_gone_by_vbus = false;
             s_enum_retry = false;           /* nothing left to retry */
             s_enum_stuck = false;
             s_legacy = false;
@@ -3401,6 +3547,7 @@ static void ups_task(void *arg)
                 s_link.went_quiet++;
                 linklog(UPS_LL_QUIET, (int32_t)(ran / 1000000), secs_since(s_ipipe_last_us));
                 s_link.last_answered_s = (uint32_t)(ran / 1000000);
+                s_link.last_quiet_s = (uint32_t)(esp_timer_get_time() / 1000000);
                 ESP_LOGW(TAG, "UPS stopped answering after answering for %llds%s",
                          (long long)(ran / 1000000),
                          s_light == LIGHT_POLL_NO ? "; it will be read lightly from now on" : "");
@@ -3718,6 +3865,8 @@ static bool send_and_await(cmd_req_t *r, TickType_t send_wait, TickType_t answer
     xSemaphoreTake(s_call_lock, portMAX_DELAY);
     r->seq = cmd_seq_next(&s_cmd_seq);
     xQueueReset(s_cmd_done);                /* only late answers can be there */
+    /* No later than the caller's own: the answer wait starts after the send. */
+    r->deadline_us = esp_timer_get_time() + (int64_t)answer_wait * portTICK_PERIOD_MS * 1000;
     if (xQueueSend(s_cmd_q, r, send_wait) == pdTRUE) {
         answer_wait_t w = { .start = xTaskGetTickCount(), .wait = answer_wait };
         answered = cmd_await(r->seq, answer_recv, &w, &got);
@@ -3906,6 +4055,10 @@ static esp_err_t do_recover_body(bool port_cycle)
         usb_host_client_handle_events(s_client, pdMS_TO_TICKS(100));
     }
     linklog(UPS_LL_VBUS, s_dev_gone ? 1 : 0, 0);
+    /* A UPS whose USB interface runs from VBUS left because of us: its
+     * DEV_GONE teardown must not take that for an unplug and reset the
+     * recovery count and backoff. */
+    s_gone_by_vbus = s_dev_gone;
 
     /* A SELF-POWERED UPS DOES NOT LEAVE. Its USB interface runs from its own
      * supply, so dropping VBUS does not disconnect it: no DEV_GONE, no

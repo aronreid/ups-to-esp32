@@ -966,7 +966,8 @@ int snmp_events(snmp_ev_t *ev, const snmp_view_t *v, int64_t now_us,
         ev->last_us[id] = now_us;
     }
     uint32_t ob = SNMP_ALARM_BIT(SNMP_ALARM_ON_BATTERY);
-    if ((ev->told & ob) && (v->alarms & ob) && n < max &&
+    uint32_t lost = SNMP_ALARM_BIT(SNMP_ALARM_COMMS_LOST);
+    if ((ev->told & ob) && (v->alarms & ob) && !(v->alarms & lost) && n < max &&
         spaced(ev->onbatt_us, now_us, SNMP_ONBATT_REPEAT_US)) {
         out[n++] = (snmp_event_t){ SNMP_TRAP_ON_BATTERY, 0 };
         ev->onbatt_us = now_us;
@@ -979,6 +980,32 @@ int snmp_events(snmp_ev_t *ev, const snmp_view_t *v, int64_t now_us,
         ev->test_summary = v->test_summary;
     }
     return n;
+}
+
+void snmp_event_unsent(snmp_ev_t *ev, const snmp_event_t *e)
+{
+    switch (e->kind) {
+    case SNMP_TRAP_COLD_START:
+        ev->cold_pending = true;
+        break;
+    case SNMP_TRAP_ON_BATTERY:
+        /* The first one or a repeat: either way the receiver may not know. */
+        ev->told &= ~SNMP_ALARM_BIT(SNMP_ALARM_ON_BATTERY);
+        break;
+    case SNMP_TRAP_ALARM_ADDED:
+    case SNMP_TRAP_ALARM_REMOVED:
+        if (e->alarm >= 1 && e->alarm <= SNMP_ALARM_MAX) {
+            uint32_t bit = SNMP_ALARM_BIT(e->alarm);
+            if (e->kind == SNMP_TRAP_ALARM_ADDED) ev->told &= ~bit;
+            else ev->told |= bit;
+        }
+        break;
+    case SNMP_TRAP_TEST_COMPLETED:
+        ev->test_summary = 5;           /* "in progress": done is seen again */
+        break;
+    default:
+        break;
+    }
 }
 
 /* A varbind from one of our MIB entries, if it has a value now. */

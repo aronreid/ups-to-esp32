@@ -16,6 +16,11 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+/* local patch: the control-protocol capability version this
+ * client speaks, public so the application can pick a matching
+ * Hostinfo.IPNVersion (see ../tailnet/tailnet.c). */
+#define MICROLINK_CAPABILITY_VERSION 131
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -187,8 +192,19 @@ esp_err_t microlink_rebind(microlink_t *ml);
 /**
  * @brief Destroy MicroLink instance and free all resources
  * @param ml Handle (NULL-safe)
+ * @return true when freed. false when a task was still running on the
+ *         instance after the stop wait (local patch): nothing was
+ *         freed, the handle stays valid, and the caller keeps it and calls
+ *         microlink_reap() until that frees it.
  */
-void microlink_destroy(microlink_t *ml);
+bool microlink_destroy(microlink_t *ml);
+
+/**
+ * @brief Free an instance microlink_destroy() had to leave behind, once every
+ *        task on it has exited (local patch). Never blocks.
+ * @return true when freed (or ml is NULL); false while a task still runs.
+ */
+bool microlink_reap(microlink_t *ml);
 
 /**
  * @brief Get current connection state
@@ -215,6 +231,34 @@ uint32_t microlink_get_vpn_ip(const microlink_t *ml);
  * one only when this turns true.)
  */
 bool microlink_needs_new_key(const microlink_t *ml);
+
+/**
+ * @brief Replace the node key in NVS with a new one, keeping the old public
+ *        key to send as OldNodeKey (local patch). Call only while
+ *        no instance runs; the next microlink_init() picks it up. The machine
+ *        and DISCO keys are kept.
+ */
+esp_err_t microlink_rotate_node_key(void);
+
+/**
+ * @brief Did the control plane refuse the registration (bad, used or expired
+ *        auth key; or an auth key that did not authorise the node)?
+ *        (local patch). Cleared by a successful registration.
+ */
+bool microlink_register_refused(const microlink_t *ml);
+
+/**
+ * @brief Is the tailnet's netmap too large for this build's buffers?
+ *        (local patch)
+ */
+bool microlink_netmap_too_large(const microlink_t *ml);
+
+/**
+ * @brief Were the machine, node and DISCO keys saved to NVS? False means they
+ *        will be different after a restart, so the auth key must be kept
+ *        (local patch).
+ */
+bool microlink_keys_saved(const microlink_t *ml);
 
 /**
  * @brief Get the node/auth key expiry time.

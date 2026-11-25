@@ -22,6 +22,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include "sdkconfig.h"
 #if CONFIG_UPSA_TAILSCALE
 #include "microlink.h"
@@ -367,11 +368,27 @@ static esp_err_t store_credentials(const char *ssid, const char *pass)
     return err;
 }
 
+/* A join ends once, as a success or a failure, and four tasks can end it:
+ * the event task (an address, a refused password), the timer task (25 s
+ * up), and the ping task (the gateway check). Testing s_join and then
+ * writing it let two of them both act at the 25 s mark: credentials stored
+ * and the restart armed while the page was told it failed. Whoever takes
+ * this claim first decides; provisioning clears it. */
+static atomic_bool s_join_decided;
+static bool join_decide(void) { return !atomic_exchange(&s_join_decided, true); }
+
 /* End a setup join that did not work. The AP is still up and the page is
- * still polling, so this only has to say why and stop the station trying. */
+ * still polling, so this only has to say why and stop the station trying.
+ * join_fail_decided: for the caller that already holds the claim. */
+static void join_fail_decided(const char *why);
 static void join_fail(const char *why)
 {
-    if (s_join != NETMGR_JOIN_TRYING) return;
+    if (s_join != NETMGR_JOIN_TRYING || !join_decide()) return;
+    join_fail_decided(why);
+}
+
+static void join_fail_decided(const char *why)
+{
     esp_timer_stop(s_join_timer);
     esp_timer_stop(s_retry_timer);
     strlcpy(s_join_err, why, sizeof(s_join_err));
@@ -400,8 +417,9 @@ static void join_checked(bool ok)
         join_fail(why);
         return;
     }
+    if (!join_decide()) return;             /* the timeout got there first */
     if (store_credentials(s_ssid, s_join_pass) != ESP_OK || store_ipcfg(&s_join_ipcfg) != ESP_OK) {
-        join_fail("joined, but could not save the settings");
+        join_fail_decided("joined, but could not save the settings");
         return;
     }
     strlcpy(s_join_ip, s_join_ipcfg.ip, sizeof(s_join_ip));
@@ -446,10 +464,11 @@ static void on_setup_event(esp_event_base_t base, int32_t id, void *data)
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
         esp_timer_stop(s_join_timer);
+        if (!join_decide()) return;         /* the timeout got there first */
         /* Stored only now. A typo never reaches flash, so it can never become
          * a board that reboots into a network it cannot join. */
         if (store_credentials(s_ssid, s_join_pass) != ESP_OK || store_ipcfg(NULL) != ESP_OK) {
-            join_fail("joined, but could not save the settings");
+            join_fail_decided("joined, but could not save the settings");
             return;
         }
         snprintf(s_join_ip, sizeof(s_join_ip), IPSTR, IP2STR(&e->ip_info.ip));
@@ -572,10 +591,27 @@ static void captive_dns_task(void *arg)
         socklen_t flen = sizeof(from);
         int n = recvfrom(sock, pkt, sizeof(pkt), 0,
                          (struct sockaddr *)&from, &flen);
+        /* An error (the AP's interface going away, no buffers) would
+         * otherwise spin this priority-4 task. */
+        if (n < 0) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
         /* 12-byte header, one question, and room for a 16-byte answer. */
         if (n < 12 + 5 || n + 16 > (int)sizeof(pkt)) continue;
         if (pkt[2] & 0x80) continue;              /* already a response */
         if (ntohs(*(uint16_t *)&pkt[4]) != 1) continue;   /* exactly one question */
+
+        /* The answer goes straight after the question. A query can carry
+         * more after it (an EDNS OPT record in the additional section, as
+         * most resolvers send): that is dropped, and its count with it. */
+        int q = 12;
+        while (q < n && pkt[q] != 0) {
+            if (pkt[q] & 0xC0) { q = n; break; }  /* no compression in a question */
+            q += 1 + pkt[q];
+        }
+        q += 1 + 4;                     /* the root label, QTYPE, QCLASS */
+        if (q > n) continue;            /* malformed */
+        n = q;
+        pkt[8] = pkt[9] = 0;            /* NSCOUNT */
+        pkt[10] = pkt[11] = 0;          /* ARCOUNT */
 
         pkt[2] = 0x84;                  /* response, authoritative */
         pkt[3] = 0x00;                  /* no error */
@@ -799,7 +835,9 @@ esp_err_t netmgr_provision(const char *ssid, const char *pass, const netmgr_ipcf
     if (ip) cfg = *ip;
 
     if (s_state == NETMGR_AP_PROVISIONING) {
-        if (s_join == NETMGR_JOIN_TRYING) return ESP_ERR_INVALID_STATE;
+        /* Not during a join, nor after one worked: the restart onto it is
+         * already set, and a second join would race it. */
+        if (s_join == NETMGR_JOIN_TRYING || s_join == NETMGR_JOIN_OK) return ESP_ERR_INVALID_STATE;
 
         wifi_config_t wc = {0};
         strlcpy((char *)wc.sta.ssid, ssid, sizeof(wc.sta.ssid));
@@ -819,6 +857,7 @@ esp_err_t netmgr_provision(const char *ssid, const char *pass, const netmgr_ipcf
         s_join_ip[0] = '\0';
         s_join_auth_fails = 0;
         s_join_missing = 0;
+        atomic_store(&s_join_decided, false);
         s_join = NETMGR_JOIN_TRYING;
         esp_timer_stop(s_join_timer);
         esp_timer_start_once(s_join_timer, JOIN_TIMEOUT_US);

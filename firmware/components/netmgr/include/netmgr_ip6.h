@@ -12,7 +12,9 @@
  *   - unique local, fc00::/7 (never routed on the internet);
  *   - an address in the same /64 as one of the board's own;
  *   - loopback, and IPv4 (v4-mapped) which this rule does not cover.
- * Anything else, a routed IPv6 client on another subnet included, is refused.
+ * Anything else, a routed IPv6 client on another subnet included, is refused,
+ * unless the owner has turned on "answer IPv6 from other networks" (GitHub
+ * #20, netmgr_ip6_peer_allowed below).
  */
 #ifndef UPSA_NETMGR_IP6_H
 #define UPSA_NETMGR_IP6_H

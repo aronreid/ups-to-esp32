@@ -250,10 +250,14 @@ static void count_trap(bool ok)
     xSemaphoreGive(s_lock);
 }
 
-/* Under s_trap_lock. */
-static bool send_trap(const snmp_cfg_t *c, const snmp_view_t *v, const snmp_event_t *e)
+/* Under s_trap_lock. *retry (may be NULL) says whether a failure could
+ * pass by itself (no socket, no buffer, no route yet) rather than being one
+ * a retry cannot fix (no receiver set, a trap that does not fit). */
+static bool send_trap_ex(const snmp_cfg_t *c, const snmp_view_t *v, const snmp_event_t *e,
+                         bool *retry)
 {
     uint8_t *buf = s_ctx->trap;
+    if (retry) *retry = false;
     struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(c->trap_port) };
     if (!snmp_ipv4_ok(c->trap_host, &to.sin_addr.s_addr)) return false;
     size_t n = snmp_build_trap(buf, sizeof(s_ctx->trap), c->community, ++s_trap_id, v, e);
@@ -262,13 +266,20 @@ static bool send_trap(const snmp_cfg_t *c, const snmp_view_t *v, const snmp_even
         s_trap_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (s_trap_sock < 0) {
             ESP_LOGW(TAG, "trap socket: errno %d", errno);
+            if (retry) *retry = true;
             return false;
         }
     }
     bool ok = sendto(s_trap_sock, buf, n, 0, (struct sockaddr *)&to, sizeof(to)) == (ssize_t)n;
     if (!ok) ESP_LOGW(TAG, "trap to %s:%u: errno %d", c->trap_host, c->trap_port, errno);
+    if (!ok && retry) *retry = true;
     count_trap(ok);
     return ok;
+}
+
+static bool send_trap(const snmp_cfg_t *c, const snmp_view_t *v, const snmp_event_t *e)
+{
+    return send_trap_ex(c, v, e, NULL);
 }
 
 esp_err_t snmp_send_test(char *why, size_t why_len)
@@ -354,6 +365,7 @@ static void snmp_task(void *arg)
     bool first = true;
     int sock = -1;
     int64_t next_tick = 0, bucket_at = 0;
+    int64_t trap_hold_us = 0;           /* a send failed: owed traps wait until then */
     int bucket = RATE_BURST;
     int64_t last_refused_log = 0;
     /* A socket that will not open (lwIP out of sockets, say) is retried
@@ -409,11 +421,19 @@ static void snmp_task(void *arg)
                 stack_logged = true;
                 ESP_LOGI(TAG, "stack headroom %u", (unsigned)uxTaskGetStackHighWaterMark(NULL));
             }
-            if (c.traps && net) {
+            if (c.traps && net && now >= trap_hold_us) {
                 snmp_event_t evs[8];
                 int n = snmp_events(ev, view, now, evs, 8);
                 xSemaphoreTake(s_trap_lock, portMAX_DELAY);
-                for (int i = 0; i < n; i++) send_trap(&c, view, &evs[i]);
+                for (int i = 0; i < n; i++) {
+                    bool retry;
+                    if (send_trap_ex(&c, view, &evs[i], &retry) || !retry) continue;
+                    /* Could not go out now: this one and the rest are owed
+                     * again, tried in five seconds (they were marked told). */
+                    for (int j = i; j < n; j++) snmp_event_unsent(ev, &evs[j]);
+                    trap_hold_us = now + SNMP_TRAP_SPACING_US;
+                    break;
+                }
                 xSemaphoreGive(s_trap_lock);
             }
         }

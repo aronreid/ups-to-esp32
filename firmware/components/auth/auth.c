@@ -132,9 +132,36 @@ esp_err_t auth_set_credentials(const char *user, const char *pass)
         nvs_erase_key(h, KEY_SALT);
         nvs_erase_key(h, KEY_HASH);
     } else {
-        nvs_set_str(h, KEY_USER, user);
-        nvs_set_blob(h, KEY_SALT, salt, sizeof(salt));
-        nvs_set_blob(h, KEY_HASH, hash, sizeof(hash));
+        err = nvs_set_str(h, KEY_USER, user);
+        if (err == ESP_OK) err = nvs_set_blob(h, KEY_SALT, salt, sizeof(salt));
+        if (err == ESP_OK) err = nvs_set_blob(h, KEY_HASH, hash, sizeof(hash));
+        if (err != ESP_OK) {
+            /* One of the three did not go in (NVS full, most likely), and a
+             * commit now would store a user, salt and hash that do not
+             * match: after a restart the login would no longer work, or the
+             * board would read as unclaimed. Put the login that is in use
+             * back as it was (a failed set leaves the old entry), or remove
+             * a half-made first one, and keep the login in RAM unchanged. */
+            ESP_LOGE(TAG, "login not saved: %s", esp_err_to_name(err));
+            char ou[AUTH_USER_MAX + 1];
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            strlcpy(ou, s_a.user, sizeof(ou));
+            memcpy(salt, s_a.salt, sizeof(salt));
+            memcpy(hash, s_a.hash, sizeof(hash));
+            xSemaphoreGive(s_lock);
+            if (ou[0]) {
+                nvs_set_str(h, KEY_USER, ou);
+                nvs_set_blob(h, KEY_SALT, salt, sizeof(salt));
+                nvs_set_blob(h, KEY_HASH, hash, sizeof(hash));
+            } else {
+                nvs_erase_key(h, KEY_USER);
+                nvs_erase_key(h, KEY_SALT);
+                nvs_erase_key(h, KEY_HASH);
+            }
+            nvs_commit(h);
+            nvs_close(h);
+            return err;
+        }
     }
     err = nvs_commit(h);
     nvs_close(h);
@@ -144,6 +171,10 @@ esp_err_t auth_set_credentials(const char *user, const char *pass)
     authc_set(&s_a, clear ? "" : user, salt, hash);     /* also logs everyone out */
     xSemaphoreGive(s_lock);
     ESP_LOGI(TAG, "login %s", clear ? "turned off" : "set");
+    /* "Answer IPv6 from other networks" needs a login. With the login gone
+     * the switch goes off too, rather than coming back on by itself when a
+     * login is next made. */
+    if (clear && netmgr_ip6_routed()) netmgr_ip6_routed_set(false);
     return ESP_OK;
 }
 

@@ -78,10 +78,14 @@ HTTPS over IPv6 open `https://<name>.local/`.
 **Answer IPv6 from other networks** (under IPv6, off by default) lets devices on other
 subnets reach the board over IPv6, for a network split into VLANs. Turn it on only if
 your router blocks incoming IPv6 from the internet, as most do. If it does not, anyone
-on the internet can read your UPS over NUT, which needs no password, and can try to
-guess your login, and anything sent over plain http, your password included, is not
-encrypted. It needs a login, and it does nothing while no login is set. The first login
-can only be created from the board's own network.
+on the internet can read your UPS over NUT and `/metrics`, which need no password, and
+over SNMP with its community, and can try to guess your login. Enough wrong guesses lock
+the web login for everyone for a minute at a time (browsers already logged in keep
+working). Anything sent over plain http, your password included, is not encrypted. It
+needs a login, and it does nothing while no login is set. Turning IPv6 off, or removing
+the login, turns it off as well, and NUT clients from other networks that are already
+connected are dropped at their next command. The first login can only be created from
+the board's own network.
 
 ## Recovery
 

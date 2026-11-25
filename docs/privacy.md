@@ -29,11 +29,13 @@ Turn the check-in off and nothing is sent unprompted.
 
 ## Anonymous stats
 
-Opt-in: tick the box and the board also shares the UPS's make and model, its readings,
-Wi-Fi signal and free memory, nothing that identifies you. Untick it and what was kept
-is deleted.
+Opt-in: tick the box and the board also shares the UPS's make, model and USB ID, its
+readings, the battery date the UPS reports, the board's Wi-Fi signal and free memory, and
+how many NUT clients are connected. Nothing that identifies you. Untick it and what was
+kept is deleted.
 
 ## What the server holds
 
 The database side is [`../telemetry/supabase.sql`](../telemetry/supabase.sql), so you
-can see exactly what is stored and that the board's key can do nothing but check in.
+can see exactly what is stored, and that the board's key can do nothing with it except
+check in and send a UPS's report descriptor.

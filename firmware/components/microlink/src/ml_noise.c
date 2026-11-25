@@ -14,6 +14,7 @@
  *            noiseprotocol.org/noise.html
  */
 
+#include "ml_wire_checks.h"   /* local patch */
 #include "microlink_internal.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -325,8 +326,11 @@ esp_err_t ml_noise_write_msg1(ml_noise_state_t *state, uint8_t *out, size_t *out
  * Matches v1's noise_read_message_2() exactly.
  */
 esp_err_t ml_noise_read_msg2(ml_noise_state_t *state, const uint8_t *msg, size_t len) {
-    if (len < 32 + 16) {
-        ESP_LOGE(TAG, "Noise msg2 too short: %d (need >= 48)", (int)len);
+    /* local patch (upstream dd29cf6): exactly 48 bytes. The empty
+     * payload is decrypted into a NULL buffer below; a longer msg2 wrote its
+     * excess through it, before the server was authenticated. */
+    if (len != ML_NOISE_MSG2_LEN) {
+        ESP_LOGE(TAG, "Noise msg2 length %d (need exactly 48)", (int)len);
         return ESP_FAIL;
     }
 

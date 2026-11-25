@@ -114,7 +114,11 @@ bool mq_parse_info(const char *s, size_t n, char *mfr, size_t mfr_cap,
     size_t len = (size_t)(end - (s + 1));
     if (len < 15) return false;
     trimmed(s + 1, 15, mfr, mfr_cap);
-    trimmed(s + 16, len - 15 < 10 ? len - 15 : 10, model, model_cap);
+    /* A space between the fields, as NUT's blazer reads it (model at 17,
+     * firmware at 28). Read from 16, the model began at the separator and
+     * lost its tenth character. */
+    size_t mlen = len > 16 ? len - 16 : 0;
+    trimmed(s + 17, mlen < 10 ? mlen : 10, model, model_cap);
     return mfr[0] || model[0];
 }
 

@@ -32,6 +32,8 @@ typedef enum {
     TAILNET_CONNECTING,   /* talking to the control plane */
     TAILNET_CONNECTED,    /* on the tailnet, ip is valid */
     TAILNET_ERROR,        /* MicroLink could not start; retried with backoff */
+    TAILNET_KEY_REFUSED,  /* the control plane refused the auth key; enter another */
+    TAILNET_TOO_LARGE,    /* the tailnet's netmap does not fit this board's buffers */
 } tailnet_state_t;
 
 typedef struct {
@@ -41,6 +43,7 @@ typedef struct {
     bool registered;      /* registered; the auth key has been erased */
     char ip[16];          /* tailnet address, "" until connected */
     int peers;
+    long long key_expiry; /* node key expiry, Unix seconds; 0 = none or not known */
 } tailnet_status_t;
 
 /* Load settings from NVS and start the supervisor task. Call after

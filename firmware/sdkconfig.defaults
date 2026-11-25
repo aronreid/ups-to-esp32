@@ -56,7 +56,13 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # have to come from somewhere. The bundle costs flash and avoids pinning a
 # certificate that expires.
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
-CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
+# The roots are IDF's full bundle less the eMudhra emSign roots that browsers
+# no longer trust: certs/cacrt_bundle.pem, checked by test_crt_bundle.py. IDF
+# can only add to its default bundle, so the default is off and that file is
+# the whole bundle.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_NONE=y
+CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE_PATH="certs/cacrt_bundle.pem"
 # The TLS handshake needs a bigger stack than the default HTTP client task.
 CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=n
 

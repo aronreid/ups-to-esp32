@@ -79,6 +79,12 @@
 // data: WireGuard packet to send (handshake or transport data)
 // len: length of data
 // Returns: ERR_OK on success, error code on failure
+/* ups-driver local patch (upstream MicroLink 82f05fd): optional
+ * IP packet filter (the tailnet ACLs). rx: return true to deliver a decrypted
+ * inbound packet. tx: sees the start (up to 28 bytes) of each outbound one. */
+typedef bool (*wireguard_ip_filter_fn)(void *ctx, const uint8_t *pkt, size_t len);
+typedef void (*wireguard_ip_note_fn)(void *ctx, const uint8_t *pkt, size_t len);
+
 typedef err_t (*wireguard_derp_output_fn)(const uint8_t *peer_public_key, const uint8_t *data, size_t len, void *ctx);
 
 // Callback for sending WireGuard packets via external UDP socket (magicsock mode)
@@ -104,7 +110,7 @@ struct wireguard_keypair {
 	uint32_t last_tx;
 	uint32_t last_rx;
 
-	uint32_t replay_bitmap;
+	uint64_t replay_bitmap;   // ups-driver local patch: 64-packet window (wg_replay.h)
 	uint64_t replay_counter;
 
 	uint32_t local_index; // This is the index we generated for our end
@@ -177,6 +183,10 @@ struct wireguard_peer {
 	// The last time we sent an initiation message to this peer
 	uint32_t last_initiation_tx;
 
+	// ups-driver local patch (smartalock 8db46df): when the last
+	// secure session was created, 0 if none since the peer was last reset.
+	uint32_t last_session_millis;
+
 	// last_tx and last_rx of data packets
 	uint32_t last_tx;
 	uint32_t last_rx;
@@ -220,6 +230,11 @@ struct wireguard_device {
 
 	// Force all peer output through DERP relay (cellular mode)
 	bool force_derp_output;
+
+	// ups-driver local patch: IP packet filter, set once at init
+	wireguard_ip_filter_fn rx_filter_fn;
+	wireguard_ip_note_fn tx_note_fn;
+	void *filter_ctx;
 
 	bool valid;
 };
@@ -288,7 +303,7 @@ struct wireguard_peer *peer_lookup_by_handshake(struct wireguard_device *device,
 
 void wireguard_start_session(struct wireguard_peer *peer, bool initiator);
 
-void keypair_update(struct wireguard_peer *peer, struct wireguard_keypair *received_keypair);
+struct wireguard_keypair *keypair_update(struct wireguard_peer *peer, struct wireguard_keypair *received_keypair);
 void keypair_destroy(struct wireguard_keypair *keypair);
 
 struct wireguard_keypair *get_peer_keypair_for_idx(struct wireguard_peer *peer, uint32_t idx);

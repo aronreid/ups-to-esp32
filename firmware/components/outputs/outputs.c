@@ -255,7 +255,9 @@ esp_err_t outputs_init(void)
         const esp_timer_create_args_t a = {
             .callback = pulse_end, .arg = (void *)(intptr_t)i, .name = "out_pulse",
         };
-        esp_timer_create(&a, &s_pulse[i]);
+        /* A failure leaves s_pulse[i] NULL: outputs_press() tries again,
+         * and refuses the press if it still cannot be timed. */
+        if (esp_timer_create(&a, &s_pulse[i]) != ESP_OK) s_pulse[i] = NULL;
     }
     esp_register_shutdown_handler(release_buttons);
     int used = 0;
@@ -288,7 +290,7 @@ esp_err_t outputs_set_cfg(const out_cfg_t *c, char *why, size_t why_len)
         for (int i = 0; i < OUT_N; i++) {
             const out_pin_cfg_t *o = &old.pin[i], *n = &c->pin[i];
             if (o->mode != n->mode || o->active_low != n->active_low) {
-                esp_timer_stop(s_pulse[i]);
+                if (s_pulse[i]) esp_timer_stop(s_pulse[i]);
                 s_on[i] = false;
                 setup_pin(i, false);
             }
@@ -365,11 +367,26 @@ esp_err_t outputs_press(int i, out_src_t src, char *why, size_t why_len)
         log_add(i, 2, src, false);
         err = ESP_ERR_NOT_ALLOWED;
     }
+    /* The timer that lets go is started before the pin is driven: without
+     * it (not made at start, or not started) the Button would stay pressed
+     * until the next restart. Its callback waits on s_lock, so it cannot
+     * run before s_on is set below. */
+    if (err == ESP_OK && !s_pulse[i]) {
+        const esp_timer_create_args_t a = {
+            .callback = pulse_end, .arg = (void *)(intptr_t)i, .name = "out_pulse",
+        };
+        if (esp_timer_create(&a, &s_pulse[i]) != ESP_OK) s_pulse[i] = NULL;
+    }
+    if (err == ESP_OK &&
+        (!s_pulse[i] || esp_timer_start_once(s_pulse[i], (uint64_t)s_cfg.pin[i].pulse_ms * 1000) != ESP_OK)) {
+        if (why) snprintf(why, why_len, "output %d could not be timed, so it was not pressed", i + 1);
+        log_add(i, 2, src, false);
+        err = ESP_FAIL;
+    }
     if (err == ESP_OK) {
         s_on[i] = true;
         s_last_us[i] = esp_timer_get_time();
         drive(i, true);
-        esp_timer_start_once(s_pulse[i], (uint64_t)s_cfg.pin[i].pulse_ms * 1000);
         log_add(i, 2, src, true);
         ESP_LOGI(TAG, "output %d (%s) pressed for %u ms from the %s", i + 1, s_cfg.pin[i].name,
                  s_cfg.pin[i].pulse_ms, out_src_name(src));

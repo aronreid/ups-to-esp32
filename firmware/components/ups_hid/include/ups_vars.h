@@ -36,11 +36,16 @@ typedef struct {
     bool   cps_scale;               /* 0764:0501: NUT's cps_battery_scale() */
     bool   batt_checked;
     double batt_scale;
+    uint16_t batt_waits;            /* reads held back waiting for the nominal */
     bool   freq_checked[2];         /* [0] input, [1] output */
     double freq_scale[2];
     bool (*lookup)(void *ctx, const char *name, double *value);
     void  *lookup_ctx;
 } ups_vars_state_t;
+
+/* CyberPower battery voltage: reads held back waiting for
+ * battery.voltage.nominal before the unscaled value is published. */
+#define CPS_BATT_NOMINAL_WAITS 30
 
 void ups_vars_state_init(ups_vars_state_t *st, uint16_t vid, uint16_t pid,
                          bool (*lookup)(void *, const char *, double *), void *ctx);

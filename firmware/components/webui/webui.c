@@ -175,6 +175,9 @@ static esp_err_t get_status(httpd_req_t *req)
 
     ups_data_t d;
     ups_hid_get(&d);
+    ups_hid_link_t lk;
+    ups_hid_link_get(&lk);
+    const uint32_t up_s = (uint32_t)(esp_timer_get_time() / 1000000);
 
     const esp_app_desc_t *app = esp_app_get_description();
 
@@ -184,9 +187,9 @@ static esp_err_t get_status(httpd_req_t *req)
      * because snprintf truncates silently and the result is invalid JSON --
      * the page then shows nothing at all rather than one missing field. */
 #if CONFIG_UPSA_TAILSCALE || CONFIG_UPSA_OUTAGE_LOG || CONFIG_UPSA_TLS
-    static EXT_RAM_BSS_ATTR char buf[3712];      /* + the tailscale, outagelog, history and tls objects */
+    static EXT_RAM_BSS_ATTR char buf[3776];      /* + the tailscale, outagelog, history and tls objects */
 #else
-    static EXT_RAM_BSS_ATTR char buf[3072];
+    static EXT_RAM_BSS_ATTR char buf[3136];
 #endif
     /* Escape scratch, static for the same reason as buf. Two bytes per input
      * byte is the worst case for a quote-heavy string, plus a terminator. */
@@ -271,12 +274,19 @@ static esp_err_t get_status(httpd_req_t *req)
     n += snprintf(AT(n), ROOM(n),
                   "\"nut\":{\"port\":%u,\"name\":\"%s\",\"clients\":%d},"
                   "\"ups\":{\"attached\":%s,\"mfr\":\"%s\",\"model\":\"%s\","
-                  "\"vid\":\"%04x\",\"pid\":\"%04x\",\"status\":%lu,\"guard\":%d,",
+                  "\"vid\":\"%04x\",\"pid\":\"%04x\",\"status\":%lu,\"guard\":%d,"
+                  /* The page's status bar: how the USB link is holding up.
+                   * quiet_ago is -1 when the UPS has not gone quiet this boot. */
+                  "\"link\":{\"quiet\":%lu,\"quiet_ago\":%ld,\"answering\":%s},",
                   NUT_DEFAULT_PORT, jesc(nut_server_ups_name(), e1, sizeof(e1)),
                   nut_server_clients(),
                   d.attached ? "true" : "false", jesc(d.mfr, e2, sizeof(e2)),
                   jesc(d.model, e3, sizeof(e3)),
-                  d.vid, d.pid, (unsigned long)d.status, ups_hid_guard_level());
+                  d.vid, d.pid, (unsigned long)d.status, ups_hid_guard_level(),
+                  (unsigned long)lk.went_quiet,
+                  lk.last_quiet_s ? (long)(up_s - lk.last_quiet_s) : -1L,
+                  /* A missed poll or two is normal; at 3 the UPS has been silent ~6 s. */
+                  (d.attached && d.poll_failures < 3) ? "true" : "false");
     n += json_num(AT(n), ROOM(n), "battery_charge",  d.battery_charge,  false);
     n += json_num(AT(n), ROOM(n), "battery_runtime", d.battery_runtime, false);
     n += json_num(AT(n), ROOM(n), "input_voltage",   d.input_voltage,   false);
@@ -380,10 +390,11 @@ static esp_err_t get_status(httpd_req_t *req)
     tailnet_get(&ts);
     n += snprintf(AT(n), ROOM(n),
                   ",\"tailscale\":{\"state\":\"%s\",\"enabled\":%s,"
-                  "\"key_set\":%s,\"registered\":%s,\"ip\":\"%s\",\"peers\":%d}",
+                  "\"key_set\":%s,\"registered\":%s,\"ip\":\"%s\",\"peers\":%d,"
+                  "\"key_expiry\":%lld}",
                   jesc(tailnet_state_name(ts.state), e2, sizeof(e2)), ts.enabled ? "true" : "false",
                   ts.key_set ? "true" : "false", ts.registered ? "true" : "false",
-                  jesc(ts.ip, e1, sizeof(e1)), ts.peers);
+                  jesc(ts.ip, e1, sizeof(e1)), ts.peers, ts.key_expiry);
 #endif
 #if CONFIG_UPSA_OUTAGE_LOG
     /* A summary for the page; the outages themselves are /api/outages. */
@@ -1683,7 +1694,7 @@ static esp_err_t get_debug(httpd_req_t *req)
     ota_get(&ot);
     cJSON_AddStringToObject(o, "tier", ota_channel_name(ot.channel));
     cJSON_AddStringToObject(o, "tier_target", ot.target);
-    cJSON_AddBoolToObject(o, "ota_rc", ot.rc_opt);
+    /* ota_rc is already in fleet_diag()'s part. */
     if (outputs_available()) {
         cJSON_AddNumberToObject(o, "out_levels", outputs_levels());
         cJSON_AddNumberToObject(o, "out_boot", outputs_boot_levels());

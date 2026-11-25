@@ -5,6 +5,13 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- Security fixes: the firmware is now built with ESP-IDF 5.5.6, which carries Espressif's fixes to TLS (mbedTLS 3.6.7), the network stack, Wi-Fi (WPA3) joining, DHCP and the certificate check behind updates.
+- Security fixes in the network stack: a crafted TCP connection could make the board restart, and with IPv6 on, a crafted IPv6 message could stop the board's networking until it restarted. Malformed TCP options and an out-of-window handshake are also handled safely.
+- Security fixes: the board no longer trusts the four eMudhra emSign root certificates, which web browsers have stopped trusting, for its HTTPS connections (updates, the check-in and Tailscale). The servers the board uses do not rely on them.
+- Tailscale (Rev B): security fixes from the upstream Tailscale client the board uses. A device on the tailnet could make the board restart by giving it a tailnet address as its own network address; such addresses are now refused. Someone who could watch the board's Tailscale traffic could also redirect it with a forged or replayed packet; that is fixed, and a tailnet device that acts as an exit node can no longer send traffic in the name of another device. A direct connection to another device is now only used once that device has answered from that exact address. A malformed reply while connecting to the Tailscale control server can no longer make the board restart, and a stalled connection to it is given up on after a minute or so instead of hours. When a tailnet device gets a new key, the board stops accepting its old one at once.
+- Tailscale (Rev B): the board now follows your tailnet's access controls. A device the tailnet policy does not allow to reach the board can no longer open a connection to it over Tailscale (the NUT server, the web page or anything else), the same as on a computer running Tailscale. The default policy, which allows every device, works as before.
+- Status bar: a bar pinned to the top of every section of the board's page shows, at a glance, whether the UPS is on mains, its battery charge, whether the UPS is answering over USB, the Wi-Fi signal, whether the firmware is up to date, and Tailscale when it is turned on. Each item is green when fine; one worth a look gets a yellow "!" and a problem a red "x", and the worst is said in words under the bar. Tap the bar for each item explained, problems first, with a link to where to fix it, and how many NUT clients are reading the board. The bar dims when the page loses contact with the board.
+- Overview: the weak Wi-Fi line now says that anything reading the board (Home Assistant, a NAS, upsmon or another NUT client) may lose its connection, not only Home Assistant and NUT.
 - Fixed: a Rev B board could restart, repeatedly, when a NUT client listed a UPS's variables before the board had loaded that UPS's battery dates, for example straight after the board started or a UPS was plugged in.
 
 - Self-test: after Run self-test, the Controls card no longer shows the UPS's stored result from an earlier test as this test's. It says "starting…" until the UPS is seen running the test or reports a new result, and after a minute with no sign of one it says it could not confirm the test ran. A command the UPS refuses is no longer followed by "starting…". The board also no longer power-cycles its USB link to the UPS the moment a test starts, which may have stopped some UPSes (reported on a Tripp Lite SMART1500LCDT) from running the test at all. It now waits at least 15 seconds, and until the UPS is back on mains with its status settled.
@@ -16,6 +23,38 @@ release are listed under Unreleased.
 - Overview: a weak Wi-Fi signal (-80 dBm or weaker, held for a few seconds) is now said on the overview, with the signal strength. A weak signal makes readings drop out in Home Assistant or NUT, which can look like a problem with the UPS.
 
 - UPS link: after the board reconnects to a UPS (when it went quiet and the board reset the link), a USB name or serial number the UPS failed to send this time is kept from the last connection, as long as it is the same UPS. Before, a missing serial or model changed what NUT clients saw, and Home Assistant could add the UPS again as a new device with the default name. A missing model could also change which readings the board asked the UPS for.
+
+- IPv6: turning off Answer IPv6 from other networks, or removing the login, now also disconnects NUT clients from other networks that were already connected. Turning IPv6 off turns that switch off too, so it does not come back on by itself.
+
+- Updates: with release candidates offered, an older release candidate published again after its full release is no longer offered, and when the newest release candidate has no image for this board, the board looks at the latest full release instead of failing the check. A scheduled check that finds the board offline tries again in a few minutes instead of waiting for the next one.
+
+- MQTT: unticking Home Assistant discovery, or turning MQTT off, removes the board's entities from Home Assistant. A connection to the broker that could not start is tried again every 30 seconds.
+
+- Outputs: a Button the board cannot time is refused and logged, instead of being left pressed.
+
+- NUT: a login with a quote or backslash in it now works from clients that quote it. A variable whose line would be too long is left out whole instead of being cut.
+
+- SNMP: a trap that fails to send is sent again. "On battery" traps no longer repeat while the UPS cannot be read.
+
+- Board page: polling no longer stacks up on a slow connection, so the page stops flashing "lost contact". A login asked for by a button press is no longer lost, a value selected for copying stays selected, and setup no longer says "Nothing was saved" when the login was kept.
+
+- HTTPS (Rev B): a certificate that failed to load is tried again without a restart.
+
+- Display: a screen that stops answering is brought back without a restart, and a display fault at start-up no longer stops the board starting.
+
+- UPS link: a USB request the UPS does not answer is now given up on after a few seconds, before the board power-cycles the UPS's USB link, instead of after 20 seconds. A reading the UPS ignores twice in a row is no longer requested until the UPS reconnects, and the Debug card says so. Fixed: a USB error at the moment the board stops a request could freeze the UPS link until the board restarted (GitHub #5).
+
+- UPS commands: a command (for example load.off) that was reported as timed out is no longer carried out afterwards. A very long load.off delay can no longer reach the UPS as a negative number.
+
+- UPS link: a UPS whose USB side is powered by the board, and that stays silent, is no longer power-cycled every 15 seconds for ever; the retries back off.
+
+- Readings: battery.current now shows while the UPS is discharging. CyberPower: battery.voltage now appears even when the UPS reports no nominal battery voltage. Older Tripp Lite models: an output switched off, bypass and calibration now show in NUT's status instead of the UPS reading as stale. Megatec Q1 (beta): the model name is no longer missing its last character. APC Smart-UPS (Modbus): values the UPS marks as not available are left out instead of showing as 1023.98 V or 2047.97 A.
+
+- Tailscale: the board now reports its Tailscale version, so the admin console can change the board's tailnet address (GitHub #8).
+
+- Tailscale: when the board's node key expires, or the board is deleted from the tailnet, the page asks for a new auth key and the board registers again with it, without Forget key. The page warns two weeks before the node key expires. A refused auth key shows as "key refused", and a tailnet too large for the board as "tailnet too large", instead of "connecting" for ever; both are retried every few minutes instead of every few seconds.
+
+- Tailscale: a device that has left the tailnet no longer gets connection attempts from the board every few seconds for ever. Fewer relay reconnects under load, and much less logging while the relay cannot be reached. Turning Tailscale off and on, or a rebuild while the internet is down, no longer loses memory each time.
 
 ## v0.20.5 -- 2026-11-21
 

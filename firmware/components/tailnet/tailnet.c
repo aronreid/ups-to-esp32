@@ -8,6 +8,7 @@
  * microlink_stop() blocks for up to fifteen seconds while its tasks wind
  * down, and doing that inside the default event loop would stall netmgr's own
  * reconnect handling -- the one thing on this board that must never stall.
+ * (Up to 25 s see microlink_stop().)
  */
 #include "tailnet.h"
 #include "netmgr.h"
@@ -63,6 +64,20 @@ static const char *TAG = "tailnet";
  * one so a bad key does not churn the board every few minutes all day. */
 #define REBUILD_MIN_US  ((int64_t)10 * 60 * 1000000)
 #define REBUILD_MAX_US  ((int64_t)60 * 60 * 1000000)
+/* Hostinfo.IPNVersion: the Tailscale release whose capability version
+ * MicroLink speaks. MICROLINK_CAPABILITY_VERSION is 131, and 131 first shipped in
+ * Tailscale v1.92.0 (tailcfg.go CurrentCapabilityVersion: 130 in v1.90.x,
+ * 131 in v1.92.0; the v1.92.0 tag is commit 822adaa25). Without it the admin
+ * console shows no version and refuses Edit machine IP ("Device is too old",
+ * GitHub #8). version.Long() shape, as Tailscale's own builds send it; the
+ * second hash is zeros because there is no other repository. Change it only
+ * with MICROLINK_CAPABILITY_VERSION, from the same table: claiming a newer client
+ * than the capability version tells the console the board can do things it
+ * cannot. */
+#define TAILNET_IPN_VERSION "1.92.0-t822adaa25-g000000000"
+_Static_assert(MICROLINK_CAPABILITY_VERSION == 131,
+               "capability version changed: update TAILNET_IPN_VERSION from tailcfg.go");
+
 /* After a failed microlink_init()/start(), usually no PSRAM or no NVS. */
 #define START_RETRY_US  ((int64_t)60 * 1000000)
 #define TICK_MS         5000
@@ -78,6 +93,14 @@ static EventGroupHandle_t s_ev;
  * Held only for pointer swaps and short reads, never across a stop. */
 static SemaphoreHandle_t s_lock;
 static microlink_t *s_ml;
+/* Instances microlink_destroy() could not free because a task was still
+ * running on them. Only this task touches them: it retries
+ * microlink_reap() on every pass until each is freed. Before, such an
+ * instance was dropped: about 7 KB of internal RAM and up to about 600 KB of
+ * PSRAM lost each time, in exactly the state the rebuild timer fires in
+ * (Wi-Fi up, internet down). */
+#define ZOMBIES_MAX 4
+static microlink_t *s_zombie[ZOMBIES_MAX];
 
 /* Settings. Written by tailnet_configure() under s_lock, read by the task. */
 static bool s_enabled;
@@ -99,6 +122,8 @@ const char *tailnet_state_name(tailnet_state_t s)
     case TAILNET_CONNECTING: return "connecting";
     case TAILNET_CONNECTED:  return "connected";
     case TAILNET_ERROR:      return "error";
+    case TAILNET_KEY_REFUSED: return "key refused";
+    case TAILNET_TOO_LARGE:  return "tailnet too large";
     }
     return "?";
 }
@@ -190,6 +215,9 @@ void tailnet_get(tailnet_status_t *out)
         if (ip) microlink_ip_to_str(ip, out->ip);
         out->peers = microlink_get_peer_count(s_ml);
     }
+    /* the node key's expiry from the netmap, so the page can
+     * warn before the board drops off the tailnet. */
+    if (s_ml) out->key_expiry = (long long)microlink_get_key_expiry(s_ml);
     xSemaphoreGive(s_lock);
 }
 
@@ -212,10 +240,36 @@ static void set_state(tailnet_state_t st)
     xSemaphoreGive(s_lock);
 }
 
+/* An instance whose stop timed out is kept here and freed by
+ * microlink_reap() once its last task has exited, never freed under a running
+ * task. */
+static void keep_zombie(microlink_t *ml)
+{
+    for (int i = 0; i < ZOMBIES_MAX; i++) {
+        if (!s_zombie[i]) {
+            s_zombie[i] = ml;
+            ESP_LOGW(TAG, "a stopped instance is still winding down; it is freed when it has");
+            return;
+        }
+    }
+    /* Four stuck at once means something holds them for good; the old
+     * behaviour (a logged leak) rather than an unbounded list. */
+    ESP_LOGE(TAG, "too many stopped instances still winding down; this one is leaked");
+}
+
+static void reap_zombies(void)
+{
+    for (int i = 0; i < ZOMBIES_MAX; i++) {
+        if (s_zombie[i] && microlink_reap(s_zombie[i])) {
+            s_zombie[i] = NULL;
+            ESP_LOGI(TAG, "a stopped instance has been freed");
+        }
+    }
+}
+
 /* Detach under the lock, stop outside it. microlink_destroy() stops first and
- * waits for the tasks; if one will not exit it leaks the instance on purpose
- * rather than free memory under a running task -- a leak in PSRAM, logged,
- * against a use-after-free panic. */
+ * waits for the tasks; if one will not exit it frees nothing (no
+ * use-after-free under a running task) and the instance waits in s_zombie. */
 static void teardown(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -224,7 +278,7 @@ static void teardown(void)
     xSemaphoreGive(s_lock);
     if (!ml) return;
     ESP_LOGI(TAG, "stopping Tailscale");
-    microlink_destroy(ml);
+    if (!microlink_destroy(ml)) keep_zombie(ml);
 }
 
 /* The node has registered and has an address: erase the auth key from flash
@@ -245,6 +299,10 @@ static void erase_auth_key(void)
     memset(s_key_live, 0, sizeof(s_key_live));
     ESP_LOGI(TAG, "registered: the auth key is erased");
 }
+
+/* Node key rotated for the auth key now in use: at most once per
+ * key, so a key that is refused anyway does not rotate on every attempt. */
+static bool s_rotated;
 
 /* The node key was refused: forget that we were registered, so the page asks
  * for a new auth key. */
@@ -278,6 +336,7 @@ static bool bring_up(void)
     microlink_config_t cfg = {
         .auth_key = s_key_live,      /* "" once registered: MicroLink needs a string, not a key */
         .device_name = netmgr_hostname(),
+        .ipn_version = TAILNET_IPN_VERSION,
         .enable_derp = true,
         .enable_stun = true,
         .enable_disco = true,
@@ -291,7 +350,7 @@ static bool bring_up(void)
     }
     if (microlink_start(ml) != ESP_OK) {
         ESP_LOGE(TAG, "microlink_start failed");
-        microlink_destroy(ml);
+        if (!microlink_destroy(ml)) keep_zombie(ml);
         return false;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -306,12 +365,14 @@ static void tailnet_task(void *arg)
     int64_t started_us = 0;          /* when this instance last started or rebound */
     int64_t rebuild_after_us = REBUILD_MIN_US;
     int64_t retry_at_us = 0;         /* after a failed start */
+    int64_t erase_retry_us = 0;      /* the auth key erase, after a failed commit */
     bool was_connected = false;
 
     for (;;) {
         EventBits_t ev = xEventGroupWaitBits(s_ev, EV_GOT_IP | EV_LOST | EV_RECONFIG,
                                              pdTRUE, pdFALSE, pdMS_TO_TICKS(TICK_MS));
         int64_t now = esp_timer_get_time();
+        reap_zombies();
 
         if (ev & EV_RECONFIG) {
             /* Any change of key or switch: start from nothing, so a new key is
@@ -330,6 +391,7 @@ static void tailnet_task(void *arg)
             retry_at_us = 0;
             rebuild_after_us = REBUILD_MIN_US;
             was_connected = false;
+            s_rotated = false;
         }
 
         bool enabled, have_key, registered;
@@ -377,12 +439,37 @@ static void tailnet_task(void *arg)
             started_us = now;
         }
 
-        /* Registered without a key and the control plane has stopped accepting
-         * the node key: the one case that needs the owner. Back to "no key". */
-        if (registered && !have_key && microlink_needs_new_key(s_ml)) {
-            ESP_LOGW(TAG, "the node key is no longer accepted; a new auth key is needed");
-            forget_registration();
+        /* The control plane has stopped accepting the node key: expired
+         * (NodeKeyExpired, Node.Expired) or the node was deleted (AuthURL).
+         * Like tailscaled, the board moves to a new
+         * node key and sends the old one as OldNodeKey; re-sending the
+         * expired key with a new auth key is what kept it off the tailnet.
+         * With no auth key kept it needs the owner: back to "no key", and the
+         * next key registers with the new node key. With a key, it is tried
+         * again at once; refused after a rotation, the key itself is bad. */
+        if (microlink_needs_new_key(s_ml)) {
             teardown();
+            bool rotated_now = false;
+            if (!s_rotated && microlink_rotate_node_key() == ESP_OK) {
+                s_rotated = true;
+                rotated_now = true;
+            }
+            if (!have_key) {
+                ESP_LOGW(TAG, "the node key is no longer accepted; a new auth key is needed");
+                forget_registration();
+            } else if (rotated_now) {
+                /* Rebuilt on the next pass, with the new node key. */
+                ESP_LOGW(TAG, "the node key was refused; registering again with a new node key");
+            } else {
+                /* Already rotated for this key (or could not rotate): the
+                 * auth key is not being accepted. Wait, doubling, until the
+                 * owner enters another (EV_RECONFIG starts over). */
+                ESP_LOGW(TAG, "the node key was refused again; the auth key is not accepted");
+                retry_at_us = now + rebuild_after_us;
+                rebuild_after_us = rebuild_after_us * 2 > REBUILD_MAX_US
+                                 ? REBUILD_MAX_US : rebuild_after_us * 2;
+                set_state(TAILNET_KEY_REFUSED);
+            }
             continue;
         }
 
@@ -394,9 +481,24 @@ static void tailnet_task(void *arg)
             tailnet_get(&st);
             ESP_LOGI(TAG, "on the tailnet as %s", st.ip[0] ? st.ip : "(no address yet)");
             rebuild_after_us = REBUILD_MIN_US;
-            if (have_key && microlink_get_vpn_ip(s_ml) != 0) erase_auth_key();
         } else if (!connected) {
-            set_state(online ? TAILNET_CONNECTING : TAILNET_WAITING);
+            /* Say why, instead of "connecting" for ever.
+             * MicroLink holds off for minutes in both cases. */
+            set_state(!online ? TAILNET_WAITING
+                      : microlink_register_refused(s_ml) ? TAILNET_KEY_REFUSED
+                      : microlink_netmap_too_large(s_ml) ? TAILNET_TOO_LARGE
+                      : TAILNET_CONNECTING);
+        }
+        /* On every connected tick, not only the one it became connected:
+         * the address can arrive a tick later, and a failed commit is tried
+         * again (a minute apart) instead of leaving the key in flash until
+         * the next reconnect. Only once MicroLink's own keys
+         * are in flash: keys that failed to save are different
+         * after a restart, and then the auth key is the only way back. */
+        if (connected && have_key && now >= erase_retry_us && microlink_get_vpn_ip(s_ml) != 0) {
+            if (microlink_keys_saved(s_ml)) erase_auth_key();
+            else ESP_LOGW(TAG, "the node keys are not saved; keeping the auth key");
+            erase_retry_us = now + 60LL * 1000 * 1000;
         }
         if (connected) started_us = now;   /* measures time spent NOT connected */
         was_connected = connected;

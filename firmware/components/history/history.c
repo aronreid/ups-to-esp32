@@ -55,6 +55,14 @@ static uint32_t   s_npend;
 static bool       s_new_sector;     /* start one with the next reading */
 static uint32_t   s_seq0;           /* the newest sector's number at boot */
 static uint32_t   s_write_errors;
+/* After a failed erase or write, the next try waits: 1 min, doubling to 1 h.
+ * Without it a flash that keeps failing was erased again, with a USB pause,
+ * every 10 s (8640 erases a day on one sector). The outage log has the same
+ * rule (outagelog_core.h). The history task's own. */
+static uint32_t   s_fail_run;
+static int64_t    s_retry_us;
+#define HIST_RETRY_MIN_S  60
+#define HIST_RETRY_MAX_S  3600
 static bool       s_ready;
 
 static uint32_t uptime_s(void)
@@ -69,13 +77,23 @@ static const uint8_t *sector_at(uint32_t i)
 
 /* EVERY flash erase and write of the history is in here, and this runs only
  * from flush_pending(), between the quiet calls. Caller holds s_lock. */
+static void flash_failed(void)
+{
+    s_write_errors++;
+    uint32_t wait = HIST_RETRY_MIN_S;
+    for (uint32_t i = 0; i < s_fail_run && wait < HIST_RETRY_MAX_S; i++) wait *= 2;
+    if (wait > HIST_RETRY_MAX_S) wait = HIST_RETRY_MAX_S;
+    s_fail_run++;
+    s_retry_us = esp_timer_get_time() + (int64_t)wait * 1000000;
+}
+
 static void flash_gated(void)
 {
     size_t off = s_base + (size_t)s_cur * HIST_SECTOR;
     if (!s_hdr_written) {
         if (esp_partition_erase_range(s_part, off, HIST_SECTOR) != ESP_OK ||
             esp_partition_write(s_part, off, &s_hdr, sizeof(s_hdr)) != ESP_OK) {
-            s_write_errors++;
+            flash_failed();
             return;
         }
         s_hdr_written = true;
@@ -84,9 +102,11 @@ static void flash_gated(void)
     if (s_count + n > HIST_PER_SECTOR) n = HIST_PER_SECTOR - s_count;
     if (n && esp_partition_write(s_part, off + sizeof(hist_hdr_t) + s_count * sizeof(hist_smp_t),
                                  s_pend, n * sizeof(hist_smp_t)) != ESP_OK) {
-        s_write_errors++;
+        flash_failed();
         return;
     }
+    s_fail_run = 0;
+    s_retry_us = 0;
     s_count += n;
     s_npend -= n;
     memmove(s_pend, s_pend + n, s_npend * sizeof(hist_smp_t));
@@ -94,6 +114,7 @@ static void flash_gated(void)
 
 static void flush_pending(void)
 {
+    if (s_retry_us && esp_timer_get_time() < s_retry_us) return;   /* backing off */
     esp_err_t q = ups_hid_quiet(true);
     if (q == ESP_OK || q == ESP_ERR_INVALID_STATE) {
         xSemaphoreTake(s_lock, portMAX_DELAY);

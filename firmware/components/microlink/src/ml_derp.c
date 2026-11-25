@@ -15,6 +15,7 @@
  *            tailscale/derp/derphttp/derphttp_client.go
  */
 
+#include "ml_wire_checks.h"   /* local patch */
 #include "microlink_internal.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -37,6 +38,7 @@ static const char *TAG = "ml_derp";
 /* local patch (T1): poll_derp_read() result when it left a payload read
  * because the writer cleared connected (not an error, no reconnect). */
 #define DERP_RX_STOPPED  (-0x10000)  /* outside mbedTLS 16-bit codes */
+#include "ml_read_full.h"         /* local patch */
 /* local patch (T1): how long the writer waits for the reader to release
  * rx_lock before freeing the TLS context. The reader leaves within about
  * 10 ms of connected=false, so this only bounds a bug. */
@@ -322,7 +324,9 @@ static void route_derp_packet(microlink_t *ml, uint8_t *data, size_t len,
          * (wg_rx_queue depth) can decrypt/forward. Rate-limited so a flood
          * doesn't itself spam the SD recorder. */
         static uint32_t derp_rx_drops = 0;
-        if ((++derp_rx_drops & 0x1F) == 1)
+        static int64_t derp_rx_drop_log;
+        ++derp_rx_drops;
+        if (ml_drop_log_due(&derp_rx_drop_log))     /* local patch (G-B8) */
             ESP_LOGW(TAG, "DERP-RX queue full: dropped %lu (type=%d)",
                      (unsigned long)derp_rx_drops, (int)type);
         free(data);
@@ -387,24 +391,52 @@ static void dispatch_derp_frame(microlink_t *ml, uint8_t frame_type,
  * Uses mbedtls recv_timeout (100ms) so ssl_read never blocks indefinitely.
  * Returns: 1 = frame read and dispatched, 0 = timeout (no data), <0 = error
  */
+/* local patch: one read helper for the header and the payload,
+ * ml_read_full() (ml_read_full.h, host-tested). The header used to be one
+ * mbedtls_ssl_read(..., 5) with a short read treated as fatal; a TLS record
+ * boundary inside a header then forced a relay reconnect. */
+typedef struct {
+    microlink_t *ml;
+    uint64_t start_ms;
+} derp_rd_ctx_t;
+
+static int derp_rd(void *c, uint8_t *buf, size_t len) {
+    derp_rd_ctx_t *ctx = (derp_rd_ctx_t *)c;
+    int n = mbedtls_ssl_read(&ctx->ml->derp.ssl, buf, len);
+    if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE ||
+        n == MBEDTLS_ERR_SSL_TIMEOUT) {
+        return ML_RD_AGAIN;
+    }
+    return n;
+}
+
+static int derp_rd_wait(void *c) {
+    derp_rd_ctx_t *ctx = (derp_rd_ctx_t *)c;
+    /* local patch: the writer has asked for teardown; leave so it can take
+     * rx_lock and free the context (T1). */
+    if (!ctx->ml->derp.connected) return DERP_RX_STOPPED;
+    /* Safety timeout: 5 seconds for the rest of a frame we have started. */
+    if (ml_get_time_ms() - ctx->start_ms > 5000) return -1;
+    /* ups-driver local patch: 10 ms, not 5. At this firmware's 100 Hz tick
+     * pdMS_TO_TICKS(5) is 0, and this loop would spin for up to 5 s at
+     * priority 5, starving IDLE0 into the task watchdog. Upstream is only
+     * exercised at ESPHome's 1000 Hz. */
+    vTaskDelay(pdMS_TO_TICKS(10));
+    return 0;
+}
+
 static int poll_derp_read(microlink_t *ml) {
     if (!ml->derp.connected || ml->derp.sockfd < 0) return -1;
 
-    /* Read 5-byte frame header.
-     * SO_RCVTIMEO=100ms ensures read() returns within 100ms if no data. */
+    /* Read the 5-byte frame header. SO_RCVTIMEO=100ms ensures a read returns
+     * within 100 ms if no data; nothing at all is "no frame yet" (0). */
     uint8_t header[5];
-    int n = mbedtls_ssl_read(&ml->derp.ssl, header, 5);
-    if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE ||
-        n == MBEDTLS_ERR_SSL_TIMEOUT) {
-        return 0;  /* No data available / timeout */
-    }
-    if (n <= 0) {
-        ESP_LOGW(TAG, "DERP header read returned %d (0x%04x)", n, n < 0 ? -n : 0);
+    derp_rd_ctx_t rctx = { .ml = ml, .start_ms = ml_get_time_ms() };
+    int n = ml_read_full(&rctx, derp_rd, derp_rd_wait, header, sizeof(header), true);
+    if (n == 0 || n == DERP_RX_STOPPED) return n;
+    if (n < 0) {
+        ESP_LOGW(TAG, "DERP header read returned %d (0x%04x)", n, -n);
         return n;
-    }
-    if (n < 5) {
-        ESP_LOGW(TAG, "DERP partial header: got %d of 5 bytes", n);
-        return -1;
     }
 
     uint8_t frame_type = header[0];
@@ -415,7 +447,9 @@ static int poll_derp_read(microlink_t *ml) {
     size_t payload_len = 0;
 
     if (len == 0) {
-        dispatch_derp_frame(ml, frame_type, src_key, NULL, 0);
+        /* local patch: an empty RecvPacket has no sender key */
+        if (frame_type != DERP_FRAME_RECV_PACKET)
+            dispatch_derp_frame(ml, frame_type, src_key, NULL, 0);
         return 1;
     }
 
@@ -424,48 +458,31 @@ static int poll_derp_read(microlink_t *ml) {
         return -1;
     }
 
-    /* Read frame payload - we already got the header so payload should follow.
-     * Use longer timeout (2s) since we KNOW data is coming. */
+    /* Read frame payload - we already got the header so payload should follow. */
     uint8_t *buf = ml_psram_malloc(len);
     if (!buf) return -1;
 
-    size_t total_read = 0;
-    uint64_t payload_start = ml_get_time_ms();
-    while (total_read < len) {
-        /* Safety timeout: 5 seconds for payload */
-        if (ml_get_time_ms() - payload_start > 5000) {
-            ESP_LOGW(TAG, "DERP payload timeout at %d/%lu bytes",
-                     (int)total_read, (unsigned long)len);
-            free(buf);
-            return -1;
+    rctx.start_ms = ml_get_time_ms();
+    n = ml_read_full(&rctx, derp_rd, derp_rd_wait, buf, len, false);
+    if (n != (int)len) {
+        if (n != DERP_RX_STOPPED) {
+            ESP_LOGW(TAG, "DERP payload read failed: %d (0x%04x), frame of %lu bytes",
+                     n, n < 0 ? -n : 0, (unsigned long)len);
         }
-        n = mbedtls_ssl_read(&ml->derp.ssl, buf + total_read, len - total_read);
-        if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE ||
-            n == MBEDTLS_ERR_SSL_TIMEOUT) {
-            /* local patch: the writer has asked for teardown; leave so it
-             * can take rx_lock and free the context (T1). */
-            if (!ml->derp.connected) {
-                free(buf);
-                return DERP_RX_STOPPED;
-            }
-            /* ups-driver local patch: 10 ms, not 5. At this firmware's
-             * 100 Hz tick pdMS_TO_TICKS(5) is 0, and this loop would spin
-             * for up to 5 s at priority 5, starving IDLE0 into the task
-             * watchdog. Upstream is only exercised at ESPHome's 1000 Hz. */
-            vTaskDelay(pdMS_TO_TICKS(10));
-            continue;
-        }
-        if (n <= 0) {
-            ESP_LOGW(TAG, "DERP payload read error: %d (0x%04x) at %d/%lu bytes",
-                     n, n < 0 ? -n : 0, (int)total_read, (unsigned long)len);
-            free(buf);
-            return n;
-        }
-        total_read += n;
+        free(buf);
+        return n == 0 ? -1 : n;
+    }
+
+    /* local patch: a RecvPacket of 32 bytes or less carries no
+     * packet; it was dispatched whole, its first bytes read as a packet from
+     * an all-zero key. */
+    if (frame_type == DERP_FRAME_RECV_PACKET && !ml_derp_recv_packet_len_ok(len)) {
+        free(buf);
+        return 1;
     }
 
     /* For RecvPacket (0x05): first 32 bytes are sender's public key */
-    if (frame_type == DERP_FRAME_RECV_PACKET && len > 32) {
+    if (frame_type == DERP_FRAME_RECV_PACKET) {
         memcpy(src_key, buf, 32);
         /* local patch: PSRAM, like the queue payloads (a sub-4 KB malloc
          * goes to internal RAM first, T9). */
@@ -487,6 +504,35 @@ static int poll_derp_read(microlink_t *ml) {
 /* ============================================================================
  * DERP TX Queue Processing
  * ========================================================================== */
+
+/* local patch: WireGuard handshake packets go to the FRONT of
+ * the queue, and a full queue used to make room by taking from the front, so
+ * under backpressure the newest handshakes were the first thing dropped. */
+static bool derp_item_is_handshake(const ml_derp_tx_item_t *it) {
+    return it->frame_type == DERP_FRAME_SEND_PACKET && it->data && it->len >= 4 &&
+           (it->data[0] == 0x01 || it->data[0] == 0x02);
+}
+
+#define DERP_TX_KEEP_MAX 4
+
+/* Drop the oldest queued item that is not a handshake: handshakes at the
+ * front are set aside (up to DERP_TX_KEEP_MAX) and put back in their order. */
+static void derp_tx_make_room(microlink_t *ml) {
+    ml_derp_tx_item_t kept[DERP_TX_KEEP_MAX];
+    int nk = 0;
+    ml_derp_tx_item_t it;
+    while (xQueueReceive(ml->derp_tx_queue, &it, 0) == pdTRUE) {
+        if (nk < DERP_TX_KEEP_MAX && derp_item_is_handshake(&it)) {
+            kept[nk++] = it;
+            continue;
+        }
+        free(it.data);
+        break;
+    }
+    for (int i = nk - 1; i >= 0; i--) {
+        if (xQueueSendToFront(ml->derp_tx_queue, &kept[i], 0) != pdTRUE) free(kept[i].data);
+    }
+}
 
 /* Queue a packet for DERP TX with backpressure */
 esp_err_t ml_derp_queue_send(microlink_t *ml, const uint8_t *dest_key,
@@ -517,13 +563,12 @@ esp_err_t ml_derp_queue_send(microlink_t *ml, const uint8_t *dest_key,
         return ESP_OK;
     }
 
-    /* Queue full - backpressure: drop oldest, retry up to 3 times */
+    /* Queue full - backpressure: drop the oldest non-handshake item, retry
+     * up to 3 times (local patch, G-B11). */
     for (int i = 0; i < 3; i++) {
-        ml_derp_tx_item_t dropped;
-        if (xQueueReceive(ml->derp_tx_queue, &dropped, 0) == pdTRUE) {
-            free(dropped.data);  /* Drop oldest */
-        }
-        if (xQueueSend(ml->derp_tx_queue, &item, 0) == pdTRUE) {
+        derp_tx_make_room(ml);
+        if ((is_wg_handshake ? xQueueSendToFront(ml->derp_tx_queue, &item, 0)
+                             : xQueueSend(ml->derp_tx_queue, &item, 0)) == pdTRUE) {
             return ESP_OK;
         }
     }
@@ -531,7 +576,9 @@ esp_err_t ml_derp_queue_send(microlink_t *ml, const uint8_t *dest_key,
     /* Still full after 3 attempts, drop new packet (upload-direction loss:
      * forwarded packets enqueued faster than the DERP task can TLS-write). */
     static uint32_t derp_tx_drops = 0;
-    if ((++derp_tx_drops & 0x1F) == 1)
+    static int64_t derp_tx_drop_log;
+    ++derp_tx_drops;
+    if (ml_drop_log_due(&derp_tx_drop_log))         /* local patch (G-B8) */
         ESP_LOGW(TAG, "DERP-TX queue full: dropped %lu", (unsigned long)derp_tx_drops);
     free(pkt_data);
     return ESP_ERR_TIMEOUT;
@@ -920,7 +967,8 @@ esp_err_t ml_derp_connect(microlink_t *ml) {
      * physical uplink, not the WG default route — see ml_bind_sock_to_upstream). */
     ml_bind_sock_to_upstream(ml, sock);
 
-    if (ml_connect(sock, res->ai_addr, res->ai_addrlen) < 0) {
+    /* local patch: gives up on a stop request, see helper. */
+    if (ml_connect_abortable(ml, sock, res->ai_addr, res->ai_addrlen, 20000) < 0) {
         ESP_LOGE(TAG, "TCP connect failed: %d", errno);
         ml_close_sock(sock);
         ml_freeaddrinfo(res);
@@ -1043,7 +1091,9 @@ esp_err_t ml_derp_connect(microlink_t *ml) {
 
         resp_buf[resp_len] = '\0';
 
-        if (!found_end || strstr((char *)resp_buf, "101") == NULL) {
+        /* local patch: the status line must be 101, not "101"
+         * anywhere in the headers. */
+        if (!found_end || !ml_http_status_is_101((const char *)resp_buf, resp_len)) {
             ESP_LOGE(TAG, "DERP upgrade rejected: %.100s", resp_buf);
             goto fail_tls;
         }
