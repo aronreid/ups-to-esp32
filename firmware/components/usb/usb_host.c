@@ -1677,3 +1677,14 @@ uint32_t usb_host_stray_chan_events(void)
 {
     return hcd_stray_chan_events();
 }
+
+/* My UPS Pal patch (firmware/patches/usb-enum-report.patch). */
+void usb_host_enum_report(usb_host_enum_report_t *out)
+{
+    enum_report_get(out);
+}
+
+const char *usb_host_enum_stage_name(uint8_t stage)
+{
+    return enum_report_stage_name(stage);
+}

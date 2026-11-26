@@ -6,7 +6,7 @@
 -- Boards hold only the project's PUBLIC key (it is in the open-source
 -- firmware), so nothing here trusts the caller. Row-level security is on for
 -- every table and there are NO policies: the public key can neither read nor
--- write a table directly. Its only doors are two functions:
+-- write a table directly. Its only doors are three functions:
 --   heartbeat()          the check-in. Validates its input, touches only the
 --                        calling board's own row, answers with the update
 --                        channel and whether the server would like the UPS's
@@ -16,11 +16,19 @@
 --                        owner presses "send my UPS info". Accepted only from
 --                        a board that has checked in, only as hex that matches
 --                        its own hash.
+--   upload_log()         recent diagnostic log lines, only from a board whose
+--                        owner ticked "offer release candidates" (the board
+--                        enforces that), with passwords, keys and internet
+--                        addresses removed on the board. Accepted only from a
+--                        board that has checked in, at most 30 a day, kept 30
+--                        days.
 -- Someone can still post check-ins for a MAC they make up; that pollutes the
 -- stats, and reaches nothing else.
 --
--- No IP address, Wi-Fi name or UPS serial is stored. The MAC is kept because
--- it is how the project's own board records know the same board.
+-- No IP address is stored. No Wi-Fi name or UPS serial is stored either,
+-- except inside the diagnostic logs of a board that offers release
+-- candidates (device_logs, below). The MAC is kept because it is how the
+-- project's own board records know the same board.
 
 create table if not exists public.devices (
     mac              text primary key check (mac ~ '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'),
@@ -40,8 +48,10 @@ create table if not exists public.devices (
     stats_at         timestamptz,
     last_crash       text,                -- where in the firmware it last crashed
     last_crash_at    timestamptz,
-    rc_opt           boolean              -- owner chose "offer release candidates"
+    rc_opt           boolean,             -- owner chose "offer release candidates"
+    want_log         boolean not null default false   -- the project asked for this board's log
 );
+alter table public.devices add column if not exists want_log boolean not null default false;
 
 create table if not exists public.heartbeats (
     id               bigserial primary key,
@@ -108,6 +118,7 @@ declare
     c         channels%rowtype;
     dh        text := p_stats->>'desc_hash';
     want      boolean := false;
+    wl        boolean;
     k         text;
     -- A release tag (v0.16, v0.16.1-rc2) or a git-describe build string:
     -- letters, digits, +, _, . and - only.
@@ -170,7 +181,7 @@ begin
         last_crash_at    = case when excluded.last_crash is distinct from d.last_crash
                                      and excluded.last_crash is not null
                                 then now() else d.last_crash_at end
-    returning channel into ch;
+    returning channel, want_log into ch, wl;
 
     -- History, at most one row a minute a board, kept 90 days.
     if prev is null or now() - prev > interval '1 minute' then
@@ -193,7 +204,8 @@ begin
     return jsonb_build_object('channel', ch, 'interval_s', 21600,
                               'target', c.target,
                               'auto_install', coalesce(c.auto_install, false) and ch <> 'production',
-                              'want_descriptor', coalesce(want, false));
+                              'want_descriptor', coalesce(want, false),
+                              'want_log', coalesce(wl, false));
 end;
 $$;
 
@@ -236,3 +248,92 @@ revoke all on function public.heartbeat(text, text, text, bigint, text, jsonb, t
 grant execute on function public.heartbeat(text, text, text, bigint, text, jsonb, text, boolean) to anon;
 revoke all on function public.upload_descriptor(text, text, text, text, text) from public;
 grant execute on function public.upload_descriptor(text, text, text, text, text) to anon;
+
+-- Diagnostic logs from boards that offer release candidates.
+create table if not exists public.device_logs (
+    id         bigserial primary key,
+    mac        text not null,
+    at         timestamptz not null default now(),
+    version    text,
+    board      text,
+    reason     text,                 -- crash, usb_fail, daily or asked
+    uptime_s   int,
+    body       text not null,
+    len        int generated always as (length(body)) stored   -- for the fleet site's list, without the text
+);
+create index if not exists device_logs_mac_at on public.device_logs (mac, at desc);
+alter table public.device_logs enable row level security;
+revoke all on public.device_logs from anon, authenticated;
+
+create or replace function public.upload_log(
+    p_mac      text,
+    p_version  text,
+    p_board    text,
+    p_uptime_s int,
+    p_reason   text,
+    p_body     text
+) returns json
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    m          text := lower(coalesce(p_mac, ''));
+    b          text;
+    version_re constant text := '^[A-Za-z0-9+_.-]{1,40}$';
+begin
+    if m !~ '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' then
+        return json_build_object('ok', false, 'error', 'bad mac');
+    end if;
+    if length(coalesce(p_version, '')) > 40 or length(coalesce(p_board, '')) > 40 then
+        return json_build_object('ok', false, 'error', 'field too long');
+    end if;
+    if p_version is not null and p_version <> '' and p_version !~ version_re then
+        return json_build_object('ok', false, 'error', 'bad version');
+    end if;
+    if p_reason is null or p_reason not in ('crash', 'usb_fail', 'daily', 'asked') then
+        return json_build_object('ok', false, 'error', 'bad reason');
+    end if;
+    if p_body is null or p_body = '' then
+        return json_build_object('ok', false, 'error', 'empty body');
+    end if;
+    if length(p_body) > 16384 then
+        return json_build_object('ok', false, 'error', 'body too long');
+    end if;
+    if not exists (select 1 from devices where mac = m) then
+        return json_build_object('ok', false, 'error', 'unknown board');
+    end if;
+    if (select count(*) from device_logs
+         where mac = m and at > now() - interval '24 hours') >= 30 then
+        return json_build_object('ok', false, 'error', 'too many logs today');
+    end if;
+
+    -- The second net: the board scrubs first. A word ending in password,
+    -- pass, psk, key, token or authkey followed by = or :, then its value;
+    -- Tailscale auth keys; and Bearer tokens. Case-insensitive.
+    b := p_body;    -- Postgres text cannot hold NUL, so there is none to strip
+    b := regexp_replace(b, '[A-Za-z0-9_]*(password|pass|psk|key|token|authkey)[ \t]*[=:][ \t]*[^ \t\r\n&,;"'']+',
+                        '[scrubbed]', 'gi');
+    b := regexp_replace(b, 'tskey-[A-Za-z0-9_-]+', '[scrubbed]', 'gi');
+    b := regexp_replace(b, 'bearer[ \t]+[A-Za-z0-9._~+/=-]+', '[scrubbed]', 'gi');
+
+    insert into device_logs (mac, version, board, reason, uptime_s, body)
+    values (m, nullif(p_version, ''), nullif(p_board, ''), p_reason, p_uptime_s, b);
+
+    if p_reason = 'asked' then
+        update devices set want_log = false where mac = m;
+    end if;
+
+    if random() < 0.01 then
+        delete from device_logs where at < now() - interval '30 days';
+        delete from device_logs
+         where id in (select id from (select id, row_number() over (partition by mac order by at desc, id desc) as n
+                                        from device_logs) x
+                       where n > 200);
+    end if;
+    return json_build_object('ok', true);
+end;
+$$;
+
+revoke all on function public.upload_log(text, text, text, int, text, text) from public;
+grant execute on function public.upload_log(text, text, text, int, text, text) to anon;

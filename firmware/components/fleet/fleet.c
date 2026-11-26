@@ -35,6 +35,7 @@
 #include "sdkconfig.h"
 #include "ups_hid.h"
 #include "crashlog.h"
+#include "diaglog.h"
 
 static const char *TAG = "fleet";
 
@@ -68,6 +69,7 @@ static const char *TAG = "fleet";
 #define MIN_LARGEST_BLOCK   (40 * 1024)
 #endif
 #define HTTP_TIMEOUT_MS     10000
+#define DIAGLOG_DAY_S       86400
 #define REPLY_MAX           512
 
 static SemaphoreHandle_t s_lock;
@@ -82,6 +84,8 @@ static volatile bool     s_clear_owed;
  * ever set on a heartbeat that carried stats: the owner's consent, or a test
  * board. */
 static volatile bool     s_want_desc;
+/* The heartbeat reply asked for the log (diagnostic logs, rc and test boards). */
+static bool              s_want_log;
 /* The owner pressed "send my UPS info": one descriptor upload is owed, even
  * with the heartbeat off. The result is what the page shows. */
 static volatile bool     s_user_desc;
@@ -326,6 +330,8 @@ static int send_heartbeat(bool with_stats, bool with_diag)
             const cJSON *ai = j ? cJSON_GetObjectItemCaseSensitive(j, "auto_install") : NULL;
             const cJSON *wd = j ? cJSON_GetObjectItemCaseSensitive(j, "want_descriptor") : NULL;
             s_want_desc = with_stats && cJSON_IsTrue(wd);
+            const cJSON *wl = j ? cJSON_GetObjectItemCaseSensitive(j, "want_log") : NULL;
+            s_want_log = cJSON_IsTrue(wl);
             const char *name = ch->valuestring;
             ota_channel_t och = strcmp(name, "dev") == 0   ? OTA_CH_DEV
                               : strcmp(name, "debug") == 0 ? OTA_CH_DEBUG : OTA_CH_PRODUCTION;
@@ -488,6 +494,83 @@ static bool upload_modbus(const char *reason)
     return ok;
 }
 
+/* Append src's text to dst as the inside of a JSON string, never past end.
+ * Control characters are \u-escaped and a byte that is not valid UTF-8 becomes
+ * '?', so the server never gets a body it cannot parse. Returns the new end. */
+static char *json_put(char *dst, char *end, const char *src, size_t n)
+{
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)src[i];
+        char tmp[6];
+        size_t k = 0;
+        if (c == '"' || c == '\\') { tmp[k++] = '\\'; tmp[k++] = (char)c; }
+        else if (c == '\n') { tmp[k++] = '\\'; tmp[k++] = 'n'; }
+        else if (c == '\r') { tmp[k++] = '\\'; tmp[k++] = 'r'; }
+        else if (c == '\t') { tmp[k++] = '\\'; tmp[k++] = 't'; }
+        else if (c < 0x20 || c == 0x7f) {
+            memcpy(tmp, "\\u00", 4); tmp[4] = hex[c >> 4]; tmp[5] = hex[c & 15]; k = 6;
+        } else if (c < 0x80) tmp[k++] = (char)c;
+        else {
+            size_t more = c >= 0xC2 && c <= 0xDF ? 1 : (c & 0xF0) == 0xE0 ? 2
+                        : c >= 0xF0 && c <= 0xF4 ? 3 : 0;
+            bool ok = more && i + more < n;
+            for (size_t m = 1; ok && m <= more; m++) {
+                if (((unsigned char)src[i + m] & 0xC0) != 0x80) ok = false;
+            }
+            if (ok) {      /* copy the whole sequence or none of it */
+                if (dst + 1 + more > end) break;
+                memcpy(dst, src + i, more + 1);
+                dst += more + 1;
+                i += more;
+                continue;
+            }
+            tmp[k++] = '?';
+        }
+        if (dst + k > end) break;
+        memcpy(dst, tmp, k);
+        dst += k;
+    }
+    return dst;
+}
+
+/* The board's recent log lines, scrubbed, to upload_log() (supabase-v7.sql).
+ * The argument names are a fixed contract with the server. The text and the
+ * JSON are built in two heap buffers, in PSRAM where there is any: fleet's
+ * stack is 6 KB and the log can be 16 KB. */
+static bool upload_log(const char *reason)
+{
+    strlcpy(s_upload_why, "out of memory", sizeof(s_upload_why));
+    size_t cap = diaglog_capacity();
+    if (cap > DIAGLOG_UPLOAD_MAX) cap = DIAGLOG_UPLOAD_MAX;
+    if (!cap) { strlcpy(s_upload_why, "diagnostic log is off", sizeof(s_upload_why)); return false; }
+    char *text = heap_caps_malloc(cap + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!text) text = malloc(cap + 1);
+    size_t jcap = 320 + 2 * cap;
+    char *json = heap_caps_malloc(jcap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!json) json = malloc(jcap);
+    bool ok = false;
+    if (text && json) {
+        size_t n = diaglog_snapshot(text, cap + 1);
+        int h = snprintf(json, jcap,
+                         "{\"p_mac\":\"%s\",\"p_version\":\"%s\",\"p_board\":\"%s\","
+                         "\"p_uptime_s\":%lld,\"p_reason\":\"%s\",\"p_body\":\"",
+                         s_mac, esp_app_get_description()->version, BOARD_IMAGE_NAME,
+                         (long long)(esp_timer_get_time() / 1000000), reason);
+        if (h > 0 && (size_t)h < jcap - 4) {
+            char *end = json + jcap - 3;
+            char *p = json_put(json + h, end, text, n);
+            p[0] = '"'; p[1] = '}'; p[2] = '\0';
+            ok = post_rpc("upload_log", json);
+        }
+    }
+    free(text);
+    free(json);
+    diaglog_note_upload(ok);
+    ESP_LOGI(TAG, "diagnostic log (%s): %s", reason, ok ? "sent" : s_upload_why);
+    return ok;
+}
+
 /* The UPS is attached and its descriptor was read, yet there are no readings:
  * charge and status both absent. A model the parser cannot read looks exactly
  * like this, and its descriptor is what the project needs to fix that. */
@@ -526,6 +609,8 @@ static void fleet_task(void *arg)
     int32_t interval = FLEET_DEFAULT_INTERVAL_S;
     int fails = 0;
     int unreadable_s = 0;   /* how long the UPS has been attached yet unreadable */
+    bool log_boot_done = false;   /* the once-per-boot crash and first daily requests */
+    int64_t last_daily_s = -DIAGLOG_DAY_S;
 
     for (;;) {
         /* A settings change cuts the wait short. */
@@ -533,6 +618,7 @@ static void fleet_task(void *arg)
             if (due > 5) due = 5;
             continue;
         }
+        diaglog_poll();     /* the gate follows rc_opt and the tier */
         fleet_status_t st;
         fleet_get(&st);
         unreadable_s = ups_unreadable() ? unreadable_s + 10 : 0;
@@ -598,6 +684,28 @@ static void fleet_task(void *arg)
             s_want_desc = false;
             upload_descriptor();
         }
+        if (got > 0) {
+            /* Diagnostic logs (rc and test boards only: diaglog's gate). The
+             * boot after a crash, then once a day, when the server asks and
+             * when something else asked (diaglog_request_upload). One upload
+             * per check-in, under the same TLS gate. */
+            if (!log_boot_done && diaglog_enabled()) {
+                log_boot_done = true;
+                esp_reset_reason_t rr = esp_reset_reason();
+                if (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT ||
+                    rr == ESP_RST_WDT) {
+                    diaglog_request_upload("crash");
+                }
+            }
+            int64_t now = esp_timer_get_time() / 1000000;
+            if (diaglog_enabled() && now - last_daily_s >= DIAGLOG_DAY_S) {
+                last_daily_s = now;
+                diaglog_request_upload("daily");
+            }
+            if (s_want_log) { s_want_log = false; diaglog_request_upload("asked"); }
+            const char *why = diaglog_take_request();
+            if (why) upload_log(why);
+        }
         if (got > 0 && mb_owed) {
             /* An APC Smart-UPS's Modbus capture, once per boot per UPS. Tried
              * once whatever happens, so a server without upload_modbus()
@@ -639,6 +747,7 @@ esp_err_t fleet_start(void)
         nvs_close(h);
     }
 
+    diaglog_set_kick(fleet_checkin_soon);
     /* Priority 1: below every task that does the board's job. */
     if (xTaskCreate(fleet_task, "fleet", 6144, NULL, 1, NULL) != pdPASS) return ESP_ERR_NO_MEM;
     ESP_LOGI(TAG, "%s; heartbeat %s, stats %s",

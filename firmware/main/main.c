@@ -35,6 +35,7 @@
 #include "history.h"
 #include "fleet.h"
 #include "crashlog.h"
+#include "diaglog.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -310,6 +311,7 @@ void app_main(void)
     if ((err = mqttlink_start()) != ESP_OK) ESP_LOGE(TAG, "MQTT did not start: %s", esp_err_to_name(err));
     ota_set_quiet_hook(ups_hid_quiet);   /* no UPS USB traffic while an update writes */
     if ((err = ota_start()) != ESP_OK) start_failed("updates", err);
+    diaglog_poll();    /* release-candidate and test boards keep their log from here */
 #if CONFIG_UPSA_OUTAGE_LOG
     /* Not start_failed()'s business: a board without its log still serves NUT. */
     if ((err = outagelog_start()) != ESP_OK) {

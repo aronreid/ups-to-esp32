@@ -132,6 +132,34 @@ static void tl_smart1500lcdt(hid_report_map_t *map)
     shift_field(map, PWR, 0x31, HID_COLL_OUTPUT, -2);
 }
 
+/* Minuteman 05dd:a0a0 (Entrust ETR1500LCD, PRO1500RT2U; NUT tripplite-hid.c
+ * minuteman_a0a0_fix_report_desc, NUT issue #1852, after the NUT commit our
+ * tables came from). Volts, hertz and amperes are reported in tenths but
+ * declared with Unit Exponent 1: volts read 0.0 and 59.9 Hz read 599. NUT
+ * sets the exponents that mean tenths, 6 for volts (HID's volt is 10^7 of
+ * its base units) and -1 for hertz and amperes; here that is a decimal-shift
+ * change of +5 and -2, the same as the SMART1500LCDT set above. NUT also
+ * widens LogMax 255 on 16-bit fields; we never mask by LogMax, so it is not
+ * needed. Checked against captures/nut-issues/05dd-a0a0-minuteman-ups.hex. */
+#define HID_UNIT_VOLT    0x00F0D121u
+#define HID_UNIT_HERTZ   0x0000F001u
+#define HID_UNIT_AMPERE  0x00100001u
+
+static void minuteman_a0a0(hid_report_map_t *map)
+{
+    for (size_t i = 0; i < map->count; i++) {
+        hid_field_t *f = &map->fields[i];
+        if (f->bit_size == 1 || f->unit_exponent != 1) continue;     /* flags are not values */
+        if (f->unit == HID_UNIT_VOLT) {
+            f->decimal_shift = (int8_t)(f->decimal_shift + 5);
+            f->unit_exponent = 6;
+        } else if (f->unit == HID_UNIT_HERTZ || f->unit == HID_UNIT_AMPERE) {
+            f->decimal_shift = (int8_t)(f->decimal_shift - 2);
+            f->unit_exponent = -1;
+        }
+    }
+}
+
 #define TL(pid_, fix_) { .vid = 0x09AE, .pid = (pid_), .name = "Tripp Lite", \
     .note = "NUT tripplite-hid.c correction, not yet measured on this bench", .fixup = (fix_) }
 
@@ -170,6 +198,14 @@ static const ups_profile_t s_profiles[] = {
                  "misplaces them (NUT tripplite-hid.c); power read as watts "
                  "where the exponent is missing",
         .fixup = tl_common,
+    },
+    {
+        .vid   = 0x05DD,
+        .pid   = 0xA0A0,
+        .name  = "Minuteman",
+        .note  = "NUT tripplite-hid.c minuteman_a0a0_fix_report_desc: volts, "
+                 "hertz and amperes declared with exponent 1 but sent in tenths",
+        .fixup = minuteman_a0a0,
     },
     /* Nothing for APC (0x051D). A Back-UPS RS 1000G was captured and parses
      * correctly on the generic path, which is the intended outcome. Same

@@ -8,6 +8,7 @@
 #include "metrics.h"
 #include "fleet.h"
 #include "crashlog.h"
+#include "diaglog.h"
 #include "esp_mac.h"
 #ifndef CONFIG_UPSA_NET_ETHERNET
 #include "esp_wifi.h"
@@ -1694,7 +1695,10 @@ static esp_err_t get_debug(httpd_req_t *req)
     ota_get(&ot);
     cJSON_AddStringToObject(o, "tier", ota_channel_name(ot.channel));
     cJSON_AddStringToObject(o, "tier_target", ot.target);
-    /* ota_rc is already in fleet_diag()'s part. */
+    /* ota_rc is already in fleet_diag()'s part. Diagnostic logs: on for
+     * release-candidate and test boards (diaglog.h); -1 = none sent yet. */
+    cJSON_AddBoolToObject(o, "diag_logs", diaglog_enabled());
+    cJSON_AddNumberToObject(o, "diag_logs_ago_s", diaglog_last_upload_ago_s());
     if (outputs_available()) {
         cJSON_AddNumberToObject(o, "out_levels", outputs_levels());
         cJSON_AddNumberToObject(o, "out_boot", outputs_boot_levels());

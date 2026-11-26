@@ -19,6 +19,12 @@ void crashlog_init(void);
  * "" if this board has never crashed since the record was cleared. */
 const char *crashlog_last(void);
 
+/* For a component about to panic, from any context including an ISR: four
+ * words of its own state, added to the crash string at the next boot. The
+ * USB stack declares this weak and calls it (hcd_dwc.c). */
+#include <stdint.h>
+void crashlog_note_words(const uint32_t w[4]);
+
 /* Forget it (the page's "clear" and a factory reset). */
 void crashlog_clear(void);
 

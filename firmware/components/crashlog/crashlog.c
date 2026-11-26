@@ -47,7 +47,22 @@ typedef struct {
 } boot_ver_t;
 static RTC_NOINIT_ATTR boot_ver_t s_boot_ver;
 
-static char s_last[200];
+/* A component's own detail about the crash, set just before it panics
+ * (crashlog_note_words(); today only the USB stack). */
+typedef struct {
+    uint32_t magic;
+    uint32_t w[4];
+} crash_note_t;
+static RTC_NOINIT_ATTR crash_note_t s_note;
+
+/* 240 is the server's limit on the crash string (supabase-v6.sql). */
+static char s_last[240];
+
+void IRAM_ATTR crashlog_note_words(const uint32_t w[4])
+{
+    for (int i = 0; i < 4; i++) s_note.w[i] = w[i];
+    s_note.magic = MAGIC;
+}
 
 void __real_esp_panic_handler(panic_info_t *info);
 
@@ -103,9 +118,26 @@ void crashlog_init(void)
         int n = strstr(s_rec.reason, "CPU")
               ? snprintf(s_last, sizeof(s_last), "%.55s, bt", s_rec.reason)
               : snprintf(s_last, sizeof(s_last), "%.55s on CPU%u, bt", s_rec.reason, s_rec.core);
-        for (int i = 0; i < s_rec.depth && i < DEPTH && n < (int)sizeof(s_last) - 80; i++) {
+        bool noted = s_note.magic == MAGIC;
+        int room = noted ? 80 + 64 : 80;
+        for (int i = 0; i < s_rec.depth && i < DEPTH && n < (int)sizeof(s_last) - room; i++) {
             n += snprintf(s_last + n, sizeof(s_last) - n, " 0x%08lx",
                           (unsigned long)s_rec.pc[i]);
+        }
+        if (noted) {
+            /* The USB stack's state at the assert (hcd_dwc.c _crash_note()):
+             * site, endpoint, type, pipe state; buffer control word; last
+             * event, halt requested/active/waiting/notify waiter; URBs
+             * pending/done; then both buffers' urb/executing/canceled/event/
+             * stop index. */
+            const uint32_t *w = s_note.w;
+            n += snprintf(s_last + n, sizeof(s_last) - n,
+                          " usb[s%lu ep%02lx t%lu st%lu m%05lx e%lu f%lx p%lu d%lu b%08lx]",
+                          (unsigned long)(w[0] >> 24), (unsigned long)((w[0] >> 16) & 0xFF),
+                          (unsigned long)((w[0] >> 8) & 0xFF), (unsigned long)(w[0] & 0xFF),
+                          (unsigned long)(w[1] & 0xFFFFF), (unsigned long)(w[2] & 0xFF),
+                          (unsigned long)((w[2] >> 8) & 0xF), (unsigned long)((w[2] >> 16) & 0xFF),
+                          (unsigned long)(w[2] >> 24), (unsigned long)w[3]);
         }
         /* Which build the addresses belong to: the one that was running when
          * it crashed, as that boot recorded it, else the one running now
@@ -129,6 +161,7 @@ void crashlog_init(void)
         nvs_close(h);
     }
     s_rec.magic = 0;
+    s_note.magic = 0;
     /* This boot's version, for the next boot to read if this one crashes. */
     strlcpy(s_boot_ver.ver, esp_app_get_description()->version, sizeof(s_boot_ver.ver));
     s_boot_ver.magic = MAGIC;

@@ -17,6 +17,7 @@
 #include "usb_private.h"
 #include "hcd.h"
 #include "hub.h"
+#include "enum.h"     /* My UPS Pal patch (usb-enum-report.patch) */
 #include "usb/usb_helpers.h"
 
 #if ENABLE_USB_HUBS
@@ -383,18 +384,22 @@ static void root_port_handle_events(hcd_port_handle_t root_port_hdl)
         // Nothing to do
         break;
     case HCD_PORT_EVENT_CONNECTION: {
+        enum_report_connect();      /* My UPS Pal patch (usb-enum-report.patch) */
         if (hcd_port_command(root_port_hdl, HCD_PORT_CMD_RESET) != ESP_OK) {
             ESP_LOGE(HUB_DRIVER_TAG, "Root port reset failed");
+            enum_report_fail(USB_HOST_ENUM_FAIL_PORT_RESET, -1, 0, 0);
             goto reset_err;
         }
         ESP_LOGD(HUB_DRIVER_TAG, "Root port reset");
         usb_speed_t speed;
         if (hcd_port_get_speed(p_hub_driver_obj->constant.root_port_hdl, &speed) != ESP_OK) {
+            enum_report_fail(USB_HOST_ENUM_FAIL_PORT_SPEED, -1, 0, 0);
             goto new_dev_err;
         }
 
         if (dev_tree_node_new(NULL, 0, speed) != ESP_OK) {
             ESP_LOGE(HUB_DRIVER_TAG, "Failed to add new device");
+            enum_report_fail(USB_HOST_ENUM_FAIL_NEW_DEV, -1, 0, 0);
             goto new_dev_err;
         }
 

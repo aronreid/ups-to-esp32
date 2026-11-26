@@ -1581,7 +1581,8 @@ function ota(s){
         </label>
         ${testBoard?'':`<label title="Also offer release candidates: test versions published before a full release. They are signed like every release and still wait for you to press Install. Turn this off to go back to full releases only.">
           <input type="checkbox" id="fw-rc"${o.rc?' checked':''}> offer release candidates
-        </label>`}`;
+        </label>
+        <div class="sub" id="fw-rc-note">Release candidates send diagnostic logs to help fix bugs.</div>`}`;
 
   const loud=(bg,icon,title,body,buttons='')=>
     `<div class="hero-card loud" style="--fwbg:${bg}">
@@ -2602,6 +2603,7 @@ async function loadDebug(s){
     ['Up',secs(d.uptime_s)],['Last reset',s.last_reset],['Crashes since flashing',d.crashes],
     ['Last crash',d.last_crash||'none'],
     ['Tier',`${d.tier}${d.tier_target?' → '+d.tier_target:''}${d.auto_install?' · installs by itself':''}${d.ota_rc?' · release candidates offered':''}`],
+    ['Logs sent to support',d.diag_logs?`on${d.diag_logs_ago_s>=0?` · last sent ${secs(d.diag_logs_ago_s)} ago`:' · none sent yet'}`:'off'],
     ['Check-ins',`${d.checkins} this boot · last ${secs(d.last_checkin_s_ago)} ago`],
     ['Update',`latest seen ${d.ota_latest||'—'}${d.ota_on_trial?' · new image on trial':''}${d.ota_error?' · '+d.ota_error:''}`],
     ['UPS poll failures',d.ups_poll_failures],['VBUS fault',d.vbus_fault?'YES':'no'],

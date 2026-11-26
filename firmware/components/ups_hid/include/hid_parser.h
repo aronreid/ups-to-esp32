@@ -9,6 +9,7 @@
 #ifndef UPSA_HID_PARSER_H
 #define UPSA_HID_PARSER_H
 
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -173,5 +174,16 @@ float hid_extract(const hid_field_t *f, const uint8_t *report, size_t len);
 struct ups_profile;
 const struct ups_profile *hid_apply_quirks(hid_report_map_t *map,
                                            uint16_t vid, uint16_t pid);
+
+/* A status row's value. A 1-bit item is a flag: set or not, whatever Unit
+ * or Unit Exponent it declares. Scaled as declared, a set bit with exponent
+ * -2 rounds to 0 (a Legrand then reads "on battery" on mains; NUT fixed it
+ * in legrand-hid.c, e1bf3e009). Only status rows read flags this way: other
+ * 1-bit fields (a test result, the beeper status) are enumerations whose
+ * scaling is left as declared. */
+static inline long hid_status_value(const hid_field_t *f, float v)
+{
+    return f->bit_size == 1 ? (v != 0.0f) : lroundf(v);
+}
 
 #endif /* UPSA_HID_PARSER_H */

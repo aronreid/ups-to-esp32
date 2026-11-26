@@ -2287,7 +2287,7 @@ static void poll_status(float charge)
         }
         for (size_t k = 0; k < s_st_count; k++) {
             if (s_st[k].f->report_id != s_st_rid[j] || !field_fits(s_st[k].f, got)) continue;
-            st_apply(s_st[k].row, lroundf(hid_extract(s_st[k].f, pl, (size_t)got)));
+            st_apply(s_st[k].row, hid_status_value(s_st[k].f, hid_extract(s_st[k].f, pl, (size_t)got)));
         }
     }
     if (gone) {
@@ -2351,7 +2351,7 @@ static void ipipe_process(const uint8_t *d, int n)
     for (size_t k = 0; k < s_st_count; k++) {
         const hid_field_t *fi = s_st[k].fin;
         if (!fi || fi->report_id != rid || !field_fits(fi, pll)) continue;
-        st_apply(s_st[k].row, lroundf(hid_extract(fi, pl, (size_t)pll)));
+        st_apply(s_st[k].row, hid_status_value(fi, hid_extract(fi, pl, (size_t)pll)));
         st = true;
     }
     for (size_t k = 0; k < s_var_count; k++) {
@@ -3243,6 +3243,38 @@ static void task_beat(void)
     s_task_beat_ms = task_beat_stamp((uint32_t)(esp_timer_get_time() / 1000));
 }
 
+/* USB setup failures (firmware/patches/usb-enum-report.patch). ESP-IDF drops
+ * a device that fails enumeration without telling this client, so a UPS that
+ * does looks like one not plugged in (GitHub #24). Into the link log, and on
+ * release-candidate boards a log upload (diaglog; weak, so this builds
+ * without it). ups_task only. */
+void diaglog_request_upload(const char *reason) __attribute__((weak));
+static void enum_report_check(void)
+{
+    static uint32_t seen_conn, seen_fail;
+    usb_host_enum_report_t r;
+    usb_host_enum_report(&r);
+    if (r.connects != seen_conn) {
+        seen_conn = r.connects;
+        linklog(UPS_LL_PORT_CONN, (int32_t)(r.connects & 0x7FFF), 0);
+    }
+    if (r.fails != seen_fail) {
+        seen_fail = r.fails;
+        int32_t b = (int32_t)(((uint32_t)(uint8_t)r.status) | ((uint32_t)(r.got & 0xFFF) << 8) |
+                              ((uint32_t)(r.want & 0xFFF) << 20));
+        linklog(UPS_LL_ENUM_STAGE, r.stage, b);
+        if (r.stage == USB_HOST_ENUM_FAIL_CANCELLED) {
+            /* want holds the stage it was at when the device left */
+            ESP_LOGW(TAG, "USB setup cancelled at %s: the device left; %lu failure(s) since boot",
+                     usb_host_enum_stage_name((uint8_t)r.want), (unsigned long)r.fails);
+        } else {
+            ESP_LOGW(TAG, "USB setup failed at %s (status %d, got %u of %u bytes); %lu failure(s) since boot",
+                     usb_host_enum_stage_name(r.stage), r.status, r.got, r.want, (unsigned long)r.fails);
+        }
+        if (diaglog_request_upload) diaglog_request_upload("usb_fail");
+    }
+}
+
 static void ups_task(void *arg)
 {
     s_task_started = true;
@@ -3263,6 +3295,7 @@ static void ups_task(void *arg)
         /* Drives client_event_cb; must be called continuously. */
         usb_host_client_handle_events(s_client,
                                       pdMS_TO_TICKS(USB_CLIENT_EVENT_TIMEOUT_MS));
+        enum_report_check();
 
         cmd_req_t req;
         while (s_cmd_q && xQueueReceive(s_cmd_q, &req, 0) == pdTRUE) {

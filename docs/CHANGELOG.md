@@ -5,6 +5,11 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- Release candidates send diagnostic logs: a board set to offer release candidates now sends its recent log lines, with passwords and keys removed, to the project after a crash, when the UPS fails to connect over USB, once a day and when asked, so bugs in a test version can be fixed without copying logs by hand. The checkbox says so, the Debug card shows whether logs are sent and when the last one went, and `docs/privacy.md` lists what is in them. Boards on full releases send nothing new.
+- A UPS that fails USB setup no longer looks unplugged. The board now records each USB connection and, when setup fails, which step failed and why, in the UPS link log of the Debug card and the support file.
+- A crash in the USB stack now records the state of the USB transfer that caused it, so the crash report says more than where it happened.
+- Minuteman UPSes with USB ID 05dd:a0a0 (Entrust ETR1500LCD, PRO1500RT2U) now show their input, output and battery voltages, frequencies and output current. They read 0.0 V before.
+- A UPS that labels an on/off status flag with a unit (seen on a Legrand) no longer reads as on battery while on mains.
 - Security fixes: the firmware is now built with ESP-IDF 5.5.6, which carries Espressif's fixes to TLS (mbedTLS 3.6.7), the network stack, Wi-Fi (WPA3) joining, DHCP and the certificate check behind updates.
 - Security fixes in the network stack: a crafted TCP connection could make the board restart, and with IPv6 on, a crafted IPv6 message could stop the board's networking until it restarted. Malformed TCP options and an out-of-window handshake are also handled safely.
 - Security fixes: the board no longer trusts the four eMudhra emSign root certificates, which web browsers have stopped trusting, for its HTTPS connections (updates, the check-in and Tailscale). The servers the board uses do not rely on them.

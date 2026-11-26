@@ -7,7 +7,8 @@ apply again on a newer IDF.
 - The USB host stack (`usb-*.patch`, below), a whole copy of the component in
   `firmware/components/usb`. The patches apply in this order:
   `usb-ep0-abort.patch`, then `usb-stray-chan-guard.patch`, then
-  `usb-halt-error-wake.patch`.
+  `usb-halt-error-wake.patch`, then `usb-enum-report.patch`, then
+  `usb-crash-note.patch`.
 - lwIP, the network stack (`lwip-*.patch`, see *lwIP* at the end): only the two
   changed source files are carried, in `firmware/lwip-patched`.
 
@@ -56,6 +57,26 @@ The patch wakes the waiting task on an error too, and clears the stale
 "halt requested" flag, which would otherwise make the next normal completion
 on that channel read as a halt with no one waiting.
 
+## usb-enum-report.patch
+
+When a device connects, ESP-IDF resets the port and reads its descriptors. If
+any required step fails, the enumeration is cancelled and no client is told:
+the device never appears, exactly as if nothing were plugged in. The patch
+counts root port connections and records the last failure (the stage, the
+transfer status, and the bytes returned against those expected), and adds
+`usb_host_enum_report()` and `usb_host_enum_stage_name()` to read them. The UPS
+driver puts both in its link log, so the support file tells "never connected"
+from "connected, then failed at this step".
+
+## usb-crash-note.patch
+
+Just before `_buffer_parse()` and `_buffer_exec()` assert on a buffer with no
+URB, the driver hands four words of the pipe's state (endpoint, type, state,
+buffer counters, halt flags, both buffers' flags) to `crashlog_note_words()`,
+declared weak so the stack does not depend on crashlog. The next boot adds them
+to the crash report as `usb[...]`. Only copies, no library calls, as it runs in
+the interrupt handler about to panic.
+
 ## Checking the copy
 
 `tools/test/test_usb_patch.py` checks that the copy is exactly IDF 5.5.6's
@@ -68,8 +89,9 @@ version.
 1. Copy the new IDF's `components/usb` over `firmware/components/usb`, leaving
    out `test_apps`, `host_test` and `maintainers.md`.
 2. Apply each patch, in order: `patch -p2 -d firmware/components/usb -i firmware/patches/usb-ep0-abort.patch`,
-   then the same with `usb-stray-chan-guard.patch` and
-   `usb-halt-error-wake.patch`, and fix any part that does not apply.
+   then the same with `usb-stray-chan-guard.patch`,
+   `usb-halt-error-wake.patch`, `usb-enum-report.patch` and
+   `usb-crash-note.patch`, and fix any part that does not apply.
 3. Change the version in the component's `CMakeLists.txt` check and in
    `tools/test/test_usb_patch.py`.
 4. Regenerate each patch from the copy before it and the copy after it

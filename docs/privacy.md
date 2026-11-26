@@ -1,7 +1,8 @@
 # Privacy
 
 Your UPS's serial number, your Wi-Fi name and any address on your network never leave
-the board, and the server never keeps your IP.
+the board, and the server never keeps your IP. The one exception is a board that offers
+release candidates: see "Release candidates send diagnostic logs" below.
 
 ## The check-in
 
@@ -26,6 +27,23 @@ capture of that Modbus conversation, which includes the UPS's readings; with sta
 ticked the board sends one such capture by itself once per boot.
 
 Turn the check-in off and nothing is sent unprompted.
+
+## Release candidates send diagnostic logs
+
+A board set to offer release candidates (the checkbox on the page) sends its recent
+diagnostic log to the server, so a bug in a test version can be found without you
+copying logs by hand. The page says so next to the checkbox, and the Debug card shows
+whether logs are being sent and when the last one went.
+
+The log holds the board's own log lines: USB events, the UPS's make, model and serial
+number, addresses on your own network, the name of the Wi-Fi network and what the
+firmware was doing just before. Passwords, keys and other credentials, and every internet
+address (yours and anyone else's), are removed on the board before anything is sent. A log is sent after the
+board restarts from a crash, when the UPS fails to connect over USB, once a day, and
+when the project asks for one, at most twelve a day. The server keeps logs for 30 days.
+
+Untick "offer release candidates" and nothing is sent. Turning the check-in off stops
+it as well. A board on full releases only never sends a log.
 
 ## Anonymous stats
 

@@ -140,6 +140,14 @@ enum {
                              *    2 a feature report cancelled twice in a
                              *    row is no longer read, b: its ID
                              *    (link_recovery.h) */
+    UPS_LL_PORT_CONN,       /* the USB port saw a device connect (count
+                             * since boot in a). Any USB setup failure
+                             * follows as ENUM_STAGE; a UPS that never
+                             * appears with neither logged never connected */
+    UPS_LL_ENUM_STAGE,      /* USB setup (ESP-IDF's enumeration) failed.
+                             * a: stage (usb_host_enum_stage_name());
+                             * b: status | got << 8 | want << 20 (bytes,
+                             *    12 bits each; status 255 = none) */
 };
 typedef struct {
     uint32_t t_s;           /* seconds since boot */

@@ -10,6 +10,7 @@
 #include "esp_err.h"
 #include "hcd.h"
 #include "usbh.h"
+#include "usb/usb_host.h"     /* My UPS Pal patch (usb-enum-report.patch) */
 #include "usb/usb_types_stack.h"
 #include "usb/usb_types_ch9.h"
 
@@ -171,6 +172,13 @@ esp_err_t enum_cancel(unsigned int uid);
  *    - ESP_ERR_INVALID_STATE: Enumeration driver not installed, or enumeration process in not active
  */
 esp_err_t enum_process(void);
+
+/* My UPS Pal patch (firmware/patches/usb-enum-report.patch): hub.c reports
+ * root port connections and failures before enumeration starts. */
+void enum_report_connect(void);
+void enum_report_fail(uint8_t stage, int8_t status, uint16_t got, uint16_t want);
+void enum_report_get(usb_host_enum_report_t *out);
+const char *enum_report_stage_name(uint8_t stage);
 
 #ifdef __cplusplus
 }
