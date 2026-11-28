@@ -2225,6 +2225,13 @@ static SemaphoreHandle_t s_req_lock;
 static esp_err_t route(httpd_req_t *req)
 {
     handler_fn h = (handler_fn)req->user_ctx;
+    /* On every reply, the API's JSON included, not only the page: no MIME
+     * sniffing, and no Referer sent from the page to anywhere (it would carry
+     * the board's address). Two of httpd's max_resp_headers (8); the most any
+     * handler adds is get_root's three. HSTS is left out on purpose: the
+     * board's certificate is from its own CA and TLS can be turned off. */
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(req, "Referrer-Policy", "no-referrer");
     /* Over IPv6, only clients on this network (netmgr_ip6.h). IPv4 always
      * passes. The refusal is said, then the connection closed (ESP_FAIL):
      * closing with no reply showed as "Empty reply from server", which reads

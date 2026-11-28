@@ -12,6 +12,7 @@
 #include "test_guard.h"
 #include "report_io.h"
 #include "usb_guard.h"
+#include "enum_fail_upload.h"
 #include "ups_task_link.h"
 #include "ups_vartab.h"
 #include "ups_vars.h"
@@ -3247,13 +3248,17 @@ static void task_beat(void)
  * a device that fails enumeration without telling this client, so a UPS that
  * does looks like one not plugged in (GitHub #24). Into the link log, and on
  * release-candidate boards a log upload (diaglog; weak, so this builds
- * without it). ups_task only. */
+ * without it) -- but only if the failure sticks: enum_fail_upload.h holds it
+ * back 30 s and drops it if the UPS attached and didn't fail again
+ * . ups_task only. */
 void diaglog_request_upload(const char *reason) __attribute__((weak));
 static void enum_report_check(void)
 {
     static uint32_t seen_conn, seen_fail;
+    static efu_t upload;                    /* zeroed = efu_init() */
     usb_host_enum_report_t r;
     usb_host_enum_report(&r);
+    int64_t now_us = esp_timer_get_time();
     if (r.connects != seen_conn) {
         seen_conn = r.connects;
         linklog(UPS_LL_PORT_CONN, (int32_t)(r.connects & 0x7FFF), 0);
@@ -3271,8 +3276,10 @@ static void enum_report_check(void)
             ESP_LOGW(TAG, "USB setup failed at %s (status %d, got %u of %u bytes); %lu failure(s) since boot",
                      usb_host_enum_stage_name(r.stage), r.status, r.got, r.want, (unsigned long)r.fails);
         }
-        if (diaglog_request_upload) diaglog_request_upload("usb_fail");
+        efu_fail(&upload, r.fails, now_us);
     }
+    if (efu_poll(&upload, r.fails, s_dev != NULL, now_us) && diaglog_request_upload)
+        diaglog_request_upload("usb_fail");
 }
 
 static void ups_task(void *arg)

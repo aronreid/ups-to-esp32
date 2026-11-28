@@ -436,6 +436,8 @@ HTTP Basic, for scripts: `curl -u admin:pass`). **Monitoring is not**: NUT's
 so Home Assistant, a NAS and Prometheus watch the UPS with no setup. NUT's
 writes (`INSTCMD`, `SET VAR`) need the login, refused in `upsd`'s words and
 order: `ERR USERNAME-REQUIRED`, `ERR PASSWORD-REQUIRED`, `ERR ACCESS-DENIED`.
+The login is checked before the UPS or command name, so without it every write
+gets the same refusal, whatever it names.
 A monitor that volunteers credentials and only reads (Synology sends
 `monuser`/`secret`) is never refused, since the check happens at the write.
 To send a command:

@@ -763,9 +763,13 @@ static bool handle_line(nut_conn_t *c, char *line)
         for (size_t i = 0; i < sizeof(NUT_CMDS) / sizeof(NUT_CMDS[0]); i++) {
             if (!strcmp(NUT_CMDS[i].name, a[2])) { cmd = &NUT_CMDS[i]; break; }
         }
-        if (strcmp(a[1], NUT_UPS_NAME)) sendall(c, "ERR UNKNOWN-UPS\n");
-        else if (!cmd)                  sendall(c, "ERR CMD-NOT-SUPPORTED\n");
-        else if (!nut_may_write(c))     { /* refusal already sent */ }
+        /* The login first, before the UPS or command name is looked at: a
+         * client without it gets the same refusal whatever it names, so a
+         * scanner sending a made-up command does not read "not supported" as
+         * "got past the login". */
+        if (!nut_may_write(c))              { /* refusal already sent */ }
+        else if (strcmp(a[1], NUT_UPS_NAME)) sendall(c, "ERR UNKNOWN-UPS\n");
+        else if (!cmd)                      sendall(c, "ERR CMD-NOT-SUPPORTED\n");
         else {
             /* No INSTCMD here takes an argument. load.off carries an optional
              * delay in NUT; this passes 0, meaning immediately, which is what
@@ -780,12 +784,12 @@ static bool handle_line(nut_conn_t *c, char *line)
         }
 
     } else if (!strcmp(a[0], "SET") && argc >= 5 && !strcmp(a[1], "VAR")) {
+        if (!nut_may_write(c)) return true;     /* the login first, as INSTCMD */
         if (strcmp(a[2], NUT_UPS_NAME)) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
         if (strcmp(a[3], "battery.charge.low")) {
             sendall(c, "ERR VAR-NOT-SUPPORTED\n");
             return true;
         }
-        if (!nut_may_write(c)) return true;
         esp_err_t err = ups_hid_command(UPS_CMD_LOWBATT_LIMIT, atoi(a[4]));
         sendall(c, err == ESP_OK              ? "OK\n"
                     : err == ESP_ERR_INVALID_ARG ? "ERR INVALID-ARGUMENT\n"
