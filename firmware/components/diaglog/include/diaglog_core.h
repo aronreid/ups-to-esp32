@@ -163,6 +163,9 @@ static inline bool dl_keep_line(dl_filter_t *f, const char *s, size_t n, int64_t
     if (n > 3 && s[0] == 'I' && (dl__has(s, n, ") ml_") || dl__has(s, n, ") wg: "))) {
         return false;
     }
+    /* The USB events before a crash, printed once at boot: every line, though
+     * they differ only in their numbers (crashlog_usb_trace_print()). */
+    if (dl__has(s, n, "crashlog: usbtrace")) return true;
     if (dl__has(s, n, "---- END REPORT DESCRIPTOR")) { f->in_desc = false; return true; }
     if (dl__has(s, n, "---- BEGIN REPORT DESCRIPTOR")) { f->in_desc = true; f->desc_s = now_s; return true; }
     if (f->in_desc && now_s - f->desc_s > 10) f->in_desc = false;   /* its END was lost */

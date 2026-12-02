@@ -1280,11 +1280,41 @@ static bool ipipe_stop(void)
     return true;
 }
 
+/* How long going quiet waits for a parked control transfer it cancelled. A
+ * cancel comes back within about 0.1 s on the bench and 3 s at most in the
+ * field logs (GitHub #5); past this the spell starts anyway, as before. */
+#define QUIET_RECLAIM_MS 3000
+
+/* A control transfer parked when a quiet spell begins (the UPS never
+ * answered it) would otherwise stay on the wire through the whole spell, and
+ * an update's spell lasts minutes, then be cancelled the moment it ended.
+ * The one field board with this USB crash on v0.20.6-rc3 and rc5
+ * parks a transfer every few minutes, and both rc5 crashes came while the
+ * v0.20.6 update downloaded. So cancel it and take it back first, while the
+ * USB stack is otherwise idle, and write flash with nothing in flight. */
+static void ctrl_settle_for_quiet(void)
+{
+    if (!s_ctrl_parked) return;
+    if (!s_ctrl_abort_us && s_dev && !s_dev_gone && uxSemaphoreGetCount(s_ctrl_done) == 0) {
+        esp_err_t e = usb_host_transfer_abort_control(s_client, s_dev);
+        ESP_LOGW(TAG, "quiet: cancelling the parked control transfer first (%s)", esp_err_to_name(e));
+        linklog(UPS_LL_ABORT, 0, secs_since(s_ctrl_parked_us));
+        s_ctrl_abort_us = esp_timer_get_time();
+    }
+    if (!ctrl_reclaim(QUIET_RECLAIM_MS)) {
+        ESP_LOGW(TAG, "quiet: the parked control transfer has not come back; pausing anyway");
+    }
+}
+
 /* Start or end a quiet spell. ups_task only: see ups_hid_quiet(). Quiet takes
- * effect at once for anything not yet sent; the interrupt pipe's standing
- * transfer is cancelled here, while nothing else is touching flash. */
+ * effect at once for anything not yet sent; a parked control transfer is
+ * cancelled and the interrupt pipe's standing transfer stopped here, while
+ * nothing else is touching flash. */
 static esp_err_t set_quiet(bool on)
 {
+    if (on) {
+        ctrl_settle_for_quiet();            /* before s_quiet: it pumps USB events */
+    }
     s_quiet = on;
     if (on) {
         ESP_LOGI(TAG, "quiet: UPS USB traffic paused");

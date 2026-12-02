@@ -1565,9 +1565,12 @@ hcd_err:
  * again so a fresh SETUP can go out. ESP-IDF 5.5 has no public way to do this;
  * a device that never answers one control request otherwise holds EP0 until
  * it is unplugged. */
+void hcd_trace_mark(uint8_t site);      /* My UPS Pal patch (usb-trace.patch), hcd_dwc.c */
+
 esp_err_t usbh_dev_ep0_abort(usb_device_handle_t dev_hdl)
 {
     USBH_CHECK(dev_hdl != NULL, ESP_ERR_INVALID_ARG);
+    hcd_trace_mark(11);                     /* My UPS Pal patch (usb-trace.patch): EP0 abort asked */
     device_t *dev_obj = (device_t *)dev_hdl;
     esp_err_t ret;
     bool call_proc_req_cb = false;

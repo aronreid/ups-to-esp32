@@ -312,6 +312,7 @@ void app_main(void)
     ota_set_quiet_hook(ups_hid_quiet);   /* no UPS USB traffic while an update writes */
     if ((err = ota_start()) != ESP_OK) start_failed("updates", err);
     diaglog_poll();    /* release-candidate and test boards keep their log from here */
+    crashlog_usb_trace_print();   /* the USB events before a crash, into that log */
 #if CONFIG_UPSA_OUTAGE_LOG
     /* Not start_failed()'s business: a board without its log still serves NUT. */
     if ((err = outagelog_start()) != ESP_OK) {

@@ -8,7 +8,7 @@ apply again on a newer IDF.
   `firmware/components/usb`. The patches apply in this order:
   `usb-ep0-abort.patch`, then `usb-stray-chan-guard.patch`, then
   `usb-halt-error-wake.patch`, then `usb-enum-report.patch`, then
-  `usb-crash-note.patch`.
+  `usb-crash-note.patch`, then `usb-trace.patch`.
 - lwIP, the network stack (`lwip-*.patch`, see *lwIP* at the end): only the two
   changed source files are carried, in `firmware/lwip-patched`.
 
@@ -76,6 +76,19 @@ buffer counters, halt flags, both buffers' flags) to `crashlog_note_words()`,
 declared weak so the stack does not depend on crashlog. The next boot adds them
 to the crash report as `usb[...]`. Only copies, no library calls, as it runs in
 the interrupt handler about to panic.
+
+## usb-trace.patch
+
+Records the host controller driver's last 32 buffer and pipe events (fill,
+execute, channel interrupt, parse, flush, halt, clear, a stray interrupt
+ignored, and a control transfer abandoned) in a ring that crashlog keeps in
+RTC memory across a panic. After a crash the next boot prints them as
+`crashlog: usbtrace` lines, so a crash inside the USB interrupt handler comes
+with the sequence of events that led to it. It also reads a buffer's transfer
+pointer a second time before the parse assert: if it was present at the first
+read and gone at the second, the crash note says so (site 13). The hook is a
+weak function, so the stack does not depend on crashlog. Each event costs a
+few dozen instructions; the ring is 512 bytes of RTC memory.
 
 ## Checking the copy
 

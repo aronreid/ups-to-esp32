@@ -5,6 +5,11 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- UPS link: before the board pauses UPS traffic to write its own storage (an update, the history and outage logs), a request the UPS has not answered is now cancelled and taken back first, so nothing is in flight while it writes. A UPS that leaves requests unanswered could make the board restart while an update downloaded.
+- Crash reports: after a crash in the USB stack, the next boot logs the stack's last 32 events, and a board that sends diagnostic logs includes them, so a rare USB crash can be traced from one report.
+
+## v0.20.6 -- 2026-12-02
+
 - Every reply from the board's web server, the API's included, now tells the browser not to guess its type (`X-Content-Type-Options: nosniff`) and not to send the board's address on to other sites (`Referrer-Policy: no-referrer`). Before, only the page itself had these protections.
 - NUT: a command or setting change sent without the login is now refused for the missing login whatever UPS, command or setting it names. Before, a made-up name was answered "not supported" first, which security scanners misread as the login not being checked. Nothing could be changed without the login either way.
 - Release candidates send diagnostic logs: a board set to offer release candidates now sends its recent log lines, with passwords and keys removed, to the project after a crash, when the UPS still fails to connect over USB 30 seconds after a failed try, once a day and when asked, so bugs in a test version can be fixed without copying logs by hand. The checkbox says so, the Debug card shows whether logs are sent and when the last one went, and `docs/privacy.md` lists what is in them. Boards on full releases send nothing new.

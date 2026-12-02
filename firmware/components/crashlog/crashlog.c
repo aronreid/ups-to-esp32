@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #include "esp_app_desc.h"
 #include "esp_attr.h"
@@ -54,6 +55,33 @@ typedef struct {
     uint32_t w[4];
 } crash_note_t;
 static RTC_NOINIT_ATTR crash_note_t s_note;
+
+/* The USB stack's last events before a crash (hcd_dwc.c _trace(), 
+ * ): a ring in RTC memory, so the next boot can log it. Slot numbers come
+ * from a counter in ordinary RAM (atomic instructions do not work on RTC
+ * memory); the RTC copy of the counter is only for reading back. 512 bytes of
+ * RTC slow memory; nothing in DRAM unless a crash left a trace to print. */
+#define USBT_N 32
+typedef struct {
+    uint32_t magic;
+    uint32_t next;                  /* entries written; the newest is next - 1 */
+    uint32_t e[USBT_N][4];
+} usb_trace_t;
+static RTC_NOINIT_ATTR usb_trace_t s_usbt;
+static uint32_t s_usbt_next;
+static usb_trace_t *s_usbt_saved;   /* from the crashed boot, until printed */
+
+void IRAM_ATTR crashlog_usb_trace(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3)
+{
+    uint32_t i = __atomic_fetch_add(&s_usbt_next, 1, __ATOMIC_RELAXED);
+    uint32_t *e = s_usbt.e[i % USBT_N];
+    e[0] = w0;
+    e[1] = w1;
+    e[2] = w2;
+    e[3] = w3;
+    s_usbt.next = i + 1;
+    s_usbt.magic = MAGIC;
+}
 
 /* 240 is the server's limit on the crash string (supabase-v6.sql). */
 static char s_last[240];
@@ -160,8 +188,14 @@ void crashlog_init(void)
         if (nvs_get_str(h, NVS_KEY, s_last, &len) != ESP_OK) s_last[0] = '\0';
         nvs_close(h);
     }
+    if (panicked && s_rec.magic == MAGIC && s_usbt.magic == MAGIC && s_usbt.next > 0) {
+        s_usbt_saved = malloc(sizeof(s_usbt));
+        if (s_usbt_saved) memcpy(s_usbt_saved, &s_usbt, sizeof(s_usbt));
+    }
     s_rec.magic = 0;
     s_note.magic = 0;
+    s_usbt.magic = 0;
+    s_usbt.next = 0;
     /* This boot's version, for the next boot to read if this one crashes. */
     strlcpy(s_boot_ver.ver, esp_app_get_description()->version, sizeof(s_boot_ver.ver));
     s_boot_ver.magic = MAGIC;
@@ -181,4 +215,29 @@ void crashlog_clear(void)
         nvs_commit(h);
         nvs_close(h);
     }
+}
+
+void crashlog_usb_trace_print(void)
+{
+    usb_trace_t *t = s_usbt_saved;
+    if (!t) return;
+    s_usbt_saved = NULL;
+    uint32_t n = t->next < USBT_N ? t->next : USBT_N;
+    ESP_LOGE(TAG, "usbtrace: the USB stack's last %lu events before the crash, oldest first",
+             (unsigned long)n);
+    uint32_t prev_t = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        const uint32_t *e = t->e[(t->next - n + k) % USBT_N];
+        /* site, endpoint, core, pipe state, event; buffer control word; per
+         * buffer (low half buffer 0): bit0 urb, bit1 executing, bit2 canceled,
+         * bits 8-15 stop index; us since the previous line. Each line has its
+         * own "usbtrace" tag so diaglog keeps them all (dl_keep_line). */
+        ESP_LOGE(TAG, "usbtrace %02lu: s%lu ep%02lx c%lu st%lu ev%lu m%05lx b%08lx +%luus",
+                 (unsigned long)k, (unsigned long)(e[0] >> 24), (unsigned long)((e[0] >> 16) & 0xFF),
+                 (unsigned long)((e[0] >> 15) & 1), (unsigned long)((e[0] >> 12) & 7),
+                 (unsigned long)(e[0] & 0xFF), (unsigned long)(e[1] & 0xFFFFF),
+                 (unsigned long)e[2], (unsigned long)(k ? e[3] - prev_t : 0));
+        prev_t = e[3];
+    }
+    free(t);
 }

@@ -25,6 +25,14 @@ const char *crashlog_last(void);
 #include <stdint.h>
 void crashlog_note_words(const uint32_t w[4]);
 
+/* For the USB stack, from any context including an ISR: one event into a
+ * ring that survives a panic (hcd_dwc.c). Weak in the stack. */
+void crashlog_usb_trace(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3);
+
+/* If the last boot crashed with USB events recorded, log them ("usbtrace"
+ * lines) and free the copy. Call once the diagnostic log is capturing. */
+void crashlog_usb_trace_print(void);
+
 /* Forget it (the page's "clear" and a factory reset). */
 void crashlog_clear(void);
 

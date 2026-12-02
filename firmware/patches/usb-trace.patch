@@ -1,0 +1,178 @@
+diff -ruN a/usb/CMakeLists.txt b/usb/CMakeLists.txt
+--- a/usb/CMakeLists.txt	2026-12-02 16:46:04
++++ b/usb/CMakeLists.txt	2026-12-02 16:48:25
+@@ -25,3 +25,3 @@
+ # Thus, always add the (private) requirements, regardless of Kconfig
+-set(priv_requires esp_driver_gpio esp_mm)  # usb_phy driver relies on gpio driver API
++set(priv_requires esp_driver_gpio esp_mm esp_timer)  # usb_phy driver relies on gpio driver API; esp_timer: My UPS Pal usb-trace.patch
+ 
+diff -ruN a/usb/hcd_dwc.c b/usb/hcd_dwc.c
+--- a/usb/hcd_dwc.c	2026-12-02 16:46:04
++++ b/usb/hcd_dwc.c	2026-12-02 16:48:25
+@@ -16,6 +16,8 @@
+ #include "esp_intr_alloc.h"
+ #include "esp_err.h"
+ #include "esp_log.h"
++#include "esp_timer.h"
++#include "esp_cpu.h"
+ 
+ #include "soc/soc_caps.h"
+ #include "soc/usb_dwc_periph.h"
+@@ -314,6 +316,43 @@
+         w[3] |= v << (16 * i);
+     }
+     crashlog_note_words(w);
++}
++
++/* My UPS Pal patch (firmware/patches/usb-trace.patch). on one
++ * field board a buffer's URB was present when _buffer_parse() first looked
++ * and gone a few instructions later, so the note above was never written.
++ * Only _buffer_parse() clears it, and it runs under hcd_lock. To see what ran
++ * in between, the driver's buffer and pipe events go into a small ring that
++ * survives the panic (crashlog keeps it, weak here as with the note). Four
++ * words: site, endpoint, core, pipe state and event; the buffer control word;
++ * both buffers' urb/executing/canceled/stop index; the time in us. */
++void crashlog_usb_trace(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3) __attribute__((weak));
++
++static void IRAM_ATTR _trace(pipe_t *pipe, uint8_t site, uint8_t ev)
++{
++    if (!crashlog_usb_trace) {
++        return;
++    }
++    uint32_t w0 = ((uint32_t)site << 24) | ((uint32_t)esp_cpu_get_core_id() << 15) | ev;
++    uint32_t w1 = 0, w2 = 0;
++    if (pipe) {
++        w0 |= ((uint32_t)pipe->ep_char.bEndpointAddress << 16) | (((uint32_t)pipe->state & 0x7) << 12);
++        w1 = pipe->multi_buffer_control.val;
++        for (int i = 0; i < NUM_BUFFERS && i < 2; i++) {
++            const dma_buffer_block_t *b = pipe->buffers[i];
++            uint32_t v = (b->urb != NULL) | ((uint32_t)b->status_flags.executing << 1) |
++                         ((uint32_t)b->status_flags.was_canceled << 2) |
++                         (((uint32_t)b->status_flags.stop_idx & 0xFF) << 8);
++            w2 |= v << (16 * i);
++        }
++    }
++    crashlog_usb_trace(w0, w1, w2, (uint32_t)esp_timer_get_time());
++}
++
++/* For usbh.c, which has no pipe_t (EP0 abort asked). */
++void IRAM_ATTR hcd_trace_mark(uint8_t site)
++{
++    _trace(NULL, site, 0);
+ }
+ 
+ // ------------------------------------------------- Forward Declare ---------------------------------------------------
+@@ -889,6 +928,7 @@
+ {
+     usb_dwc_hal_chan_event_t chan_event = usb_dwc_hal_chan_decode_intr(chan_obj);
+     hcd_pipe_event_t event = HCD_PIPE_EVENT_NONE;
++    _trace(pipe, 1, (uint8_t)chan_event);    /* My UPS Pal patch (usb-trace.patch) */
+ 
+     /* My UPS Pal patch (firmware/patches/usb-stray-chan-guard.patch).
+      * Every legitimate channel event ends the buffer that is executing. One
+@@ -903,6 +943,7 @@
+      * waiting for it would otherwise wait for ever. */
+     if (!pipe->multi_buffer_control.buffer_is_executing && chan_event != USB_DWC_HAL_CHAN_EVENT_NONE) {
+         s_stray_chan_events++;
++        _trace(pipe, 12, (uint8_t)chan_event);   /* My UPS Pal patch (usb-trace.patch) */
+         /* My UPS Pal patch (firmware/patches/usb-halt-error-wake.patch): an
+          * error ends a pending halt request too (see the ERROR case below). */
+         if (chan_event == USB_DWC_HAL_CHAN_EVENT_ERROR) {
+@@ -1856,6 +1897,7 @@
+ static esp_err_t _pipe_cmd_halt(pipe_t *pipe)
+ {
+     esp_err_t ret;
++    _trace(pipe, 7, 0);                     /* My UPS Pal patch (usb-trace.patch) */
+ 
+     // If pipe is already halted, just return.
+     if (pipe->state == HCD_PIPE_STATE_HALTED) {
+@@ -1868,6 +1910,7 @@
+         // Channel is not halted, we need to request and wait for a haltWe need to wait for channel to be halted.
+         pipe->cs_flags.waiting_halt = 1;
+         _internal_pipe_event_wait(pipe);
++        _trace(pipe, 8, 0);                 /* My UPS Pal patch (usb-trace.patch) */
+         // State should have been updated in the ISR
+         assert(pipe->state == HCD_PIPE_STATE_HALTED);
+     } else {
+@@ -1883,6 +1926,7 @@
+ static esp_err_t _pipe_cmd_flush(pipe_t *pipe)
+ {
+     esp_err_t ret;
++    _trace(pipe, 9, 0);                     /* My UPS Pal patch (usb-trace.patch) */
+     // The pipe must be halted in order to be flushed
+     if (pipe->state != HCD_PIPE_STATE_HALTED) {
+         ret = ESP_ERR_INVALID_STATE;
+@@ -1931,6 +1975,7 @@
+ static esp_err_t _pipe_cmd_clear(pipe_t *pipe)
+ {
+     esp_err_t ret;
++    _trace(pipe, 10, 0);                    /* My UPS Pal patch (usb-trace.patch) */
+     // Pipe must be in the halted state in order to be made active, and there must be an enabled device on the port
+     if (pipe->state != HCD_PIPE_STATE_HALTED || !pipe->port->flags.conn_dev_ena) {
+         ret = ESP_ERR_INVALID_STATE;
+@@ -2379,10 +2424,12 @@
+     pipe->multi_buffer_control.wr_idx++;
+     pipe->multi_buffer_control.buffer_num_to_fill--;
+     pipe->multi_buffer_control.buffer_num_to_exec++;
++    _trace(pipe, 2, 0);                     /* My UPS Pal patch (usb-trace.patch) */
+ }
+ 
+ static void IRAM_ATTR _buffer_exec(pipe_t *pipe)
+ {
++    _trace(pipe, 3, 0);                     /* My UPS Pal patch (usb-trace.patch) */
+     assert(pipe->multi_buffer_control.rd_idx != pipe->multi_buffer_control.wr_idx || pipe->multi_buffer_control.buffer_num_to_exec > 0);
+     dma_buffer_block_t *buffer_to_exec = pipe->buffers[pipe->multi_buffer_control.rd_idx];
+     if (buffer_to_exec->urb == NULL) {
+@@ -2619,6 +2666,7 @@
+ 
+ static void _buffer_parse(pipe_t *pipe)
+ {
++    _trace(pipe, 4, (uint8_t)pipe->last_event); /* My UPS Pal patch (usb-trace.patch) */
+     /* My UPS Pal patch (usb-crash-note.patch): sites 1 and 2. */
+     if (pipe->multi_buffer_control.buffer_num_to_parse == 0) {
+         _crash_note(pipe, 1);
+@@ -2628,6 +2676,12 @@
+     if (buffer_to_parse->urb == NULL) {
+         _crash_note(pipe, 2);
+     }
++    /* My UPS Pal patch (usb-trace.patch): read again, as the assert does. If
++     * it is gone now, something changed it under hcd_lock (site 13). */
++    if (*(urb_t *volatile *)&buffer_to_parse->urb == NULL) {
++        _trace(pipe, 13, 0);
++        _crash_note(pipe, 13);
++    }
+     assert(buffer_to_parse->urb != NULL);
+     bool is_in = pipe->ep_char.bEndpointAddress & USB_B_ENDPOINT_ADDRESS_EP_DIR_MASK;
+     int mps = pipe->ep_char.mps;
+@@ -2668,6 +2722,7 @@
+     urb->hcd_var = URB_HCD_STATE_DONE;
+     buffer_to_parse->urb = NULL;
+     buffer_to_parse->flags.val = 0; // Clear flags
++    _trace(pipe, 5, 0);                     /* My UPS Pal patch (usb-trace.patch) */
+     // Move the URB to the done tailq
+     TAILQ_INSERT_TAIL(&pipe->done_urb_tailq, urb, tailq_entry);
+     pipe->num_urb_done++;
+@@ -2679,6 +2734,7 @@
+ 
+ static bool _buffer_flush_all(pipe_t *pipe, bool canceled)
+ {
++    _trace(pipe, 6, canceled);              /* My UPS Pal patch (usb-trace.patch) */
+     int cur_num_to_mark_done = pipe->multi_buffer_control.buffer_num_to_exec;
+     for (int i = 0; i < cur_num_to_mark_done; i++) {
+         // Mark any filled buffers as done
+diff -ruN a/usb/usbh.c b/usb/usbh.c
+--- a/usb/usbh.c	2026-12-02 16:46:04
++++ b/usb/usbh.c	2026-12-02 16:48:25
+@@ -1565,9 +1565,12 @@
+  * again so a fresh SETUP can go out. ESP-IDF 5.5 has no public way to do this;
+  * a device that never answers one control request otherwise holds EP0 until
+  * it is unplugged. */
++void hcd_trace_mark(uint8_t site);      /* My UPS Pal patch (usb-trace.patch), hcd_dwc.c */
++
+ esp_err_t usbh_dev_ep0_abort(usb_device_handle_t dev_hdl)
+ {
+     USBH_CHECK(dev_hdl != NULL, ESP_ERR_INVALID_ARG);
++    hcd_trace_mark(11);                     /* My UPS Pal patch (usb-trace.patch): EP0 abort asked */
+     device_t *dev_obj = (device_t *)dev_hdl;
+     esp_err_t ret;
+     bool call_proc_req_cb = false;
