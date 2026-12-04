@@ -221,7 +221,7 @@ in `X-Auth-Token`, or the username and password as HTTP Basic:
 | POST | `/api/ota/check` | yes | ask GitHub what the latest release is |
 | POST | `/api/ota/install` | yes | download and write it |
 | POST | `/api/ota/upload` | yes | body: an application image (the release `.bin`, not `-full`), sent as raw bytes; same checks as a download |
-| POST | `/api/ota/auto` | yes | `{enabled}`: permit the twelve-hourly check; or `{rc}`: offer release candidates too |
+| POST | `/api/ota/auto` | yes | `{enabled}`: permit the twelve-hourly check; or `{rc}`: run release candidates, installed automatically |
 | GET | `/api/ota/notes` | yes | the offered release's notes |
 | POST | `/api/battery` | yes | `{fitted, years, due}`, each optional: fitted date (kept by the board only for a UPS that has none), replace every N years, or a fixed replace-by date; `""` clears a date |
 | POST | `/api/reboot` | yes | restart the board |

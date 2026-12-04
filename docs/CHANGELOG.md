@@ -5,6 +5,7 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- Updates: the **offer release candidates** switch on the Board page is now **run release candidates**, and a board with it on installs each newer version by itself and restarts into it, the full release that follows a candidate included. A new version still runs on trial and the board goes back to the previous one by itself if it fails. Before, the candidate was only offered and waited for Install. A board with the switch off is unchanged and never installs by itself. With **check daily** off the board does not look for new versions, so nothing is installed.
 - UPS link: before the board pauses UPS traffic to write its own storage (an update, the history and outage logs), a request the UPS has not answered is now cancelled and taken back first, so nothing is in flight while it writes. A UPS that leaves requests unanswered could make the board restart while an update downloaded.
 - Crash reports: after a crash in the USB stack, the next boot logs the stack's last 32 events, and a board that sends diagnostic logs includes them, so a rare USB crash can be traced from one report.
 

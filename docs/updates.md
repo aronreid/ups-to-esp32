@@ -72,7 +72,7 @@ board that has never checked in is on `production`.
 
 | Channel | Offers | Installs |
 |---|---|---|
-| `production` | full releases only, plus release candidates if you turn on **offer release candidates** | when you press Install |
+| `production` | full releases only, plus release candidates if you turn on **run release candidates** | when you press Install; by itself with **run release candidates** on |
 | `debug` | the release named for that board, otherwise the latest full release | by itself |
 | `dev` | the newest release of any kind, including release candidates | by itself |
 
@@ -82,8 +82,9 @@ only on purpose, so release candidates run on real hardware before a release.
 ## Release candidates
 
 A release candidate (`vX.Y-rcN`) is a pre-release. A production board is
-offered one only if its owner turns on **offer release candidates** on the
-Board page, and it still waits for Install. Candidates are removed from the
+offered one only if its owner turns on **run release candidates** on the
+Board page. With it on, the board installs each newer version by itself, the
+full release that follows included, and restarts into it. Candidates are removed from the
 release list once their release is published.
 
 ## Flashing over USB

@@ -1576,13 +1576,13 @@ function ota(s){
   // switch that says "turn this off to go back" has to be somewhere.
   const fwSwitches=`<label title="${testBoard
           ?'Contacts github.com. This is a project test board, so what it finds installs by itself.'
-          :'Contacts github.com. Never installs anything by itself.'}">
+          :'Contacts github.com. Installs nothing by itself unless release candidates are turned on.'}">
           <input type="checkbox" id="fw-auto"${o.auto?' checked':''}> check daily
         </label>
-        ${testBoard?'':`<label title="Also offer release candidates: test versions published before a full release. They are signed like every release and still wait for you to press Install. Turn this off to go back to full releases only.">
-          <input type="checkbox" id="fw-rc"${o.rc?' checked':''}> offer release candidates
+        ${testBoard?'':`<label title="Run release candidates: test versions published before a full release. They are signed like every release. With this on, the board installs each new version by itself and restarts into it, and goes back to the previous version by itself if the new one fails. Turn this off to go back to full releases only, installed when you press Install.">
+          <input type="checkbox" id="fw-rc"${o.rc?' checked':''}> run release candidates
         </label>
-        <div class="sub" id="fw-rc-note">Release candidates send diagnostic logs to help fix bugs.</div>`}`;
+        <div class="sub" id="fw-rc-note">Release candidates install by themselves and send diagnostic logs to help fix bugs.</div>`}`;
 
   const loud=(bg,icon,title,body,buttons='')=>
     `<div class="hero-card loud" style="--fwbg:${bg}">
@@ -1686,7 +1686,7 @@ function ota(s){
   };
   if($('fw-rc'))     $('fw-rc').onchange=async e=>{
     const r=await api('/api/ota/auto',{rc:e.target.checked});
-    toast(r.ok?(e.target.checked?'Release candidates will be offered: checking…'
+    toast(r.ok?(e.target.checked?'Release candidates will install by themselves: checking…'
                                 :'Full releases only: checking…'):'failed');
     otaBuilt=null; poll();
   };

@@ -350,8 +350,8 @@ static esp_err_t fetch_latest(char *tag, size_t tag_cap, char *url, size_t url_c
     xSemaphoreGive(s_lock);
 
     /* production: the latest full release, or with the owner's "offer release
-     * candidates" the newest of any kind when it is newer (still only
-     * offered). debug: the named release, or the latest full one if none is
+     * candidates" the newest of any kind when it is newer (installed by
+     * maybe_auto_install). debug: the named release, or the latest full one if none is
      * named yet. dev: the named release, or the newest of any kind. */
     char api[160];
     if (ch != OTA_CH_PRODUCTION && target[0]) {
@@ -394,20 +394,33 @@ static bool is_release_version(const char *v)
     return !strstr(v, "-g") && !strstr(v, "dirty");
 }
 
-/* Dev and debug boards take what their channel offers without waiting for a
- * person. Not over a local build (a board being tested by hand), not
+/* Dev and debug boards, and a production board whose owner turned on release
+ * candidates, take what they are offered without waiting for a person. Not
+ * over a local build (a board being tested by hand), not
  * while a fresh image is still on trial, and at most AUTO_TRIES_MAX times for
  * one release: an image that rolled back, or will not download, is left
  * offered on the page rather than retried forever. */
 static void maybe_auto_install(const char *tag)
 {
-    bool go, named;
+    bool go, named, own;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    go = s_st.auto_install && s_st.channel != OTA_CH_PRODUCTION &&
+    /* The owner's own "release candidates" switch on a production board: they
+     * put the board on test versions themselves, so it takes them (and the
+     * full release that follows) without waiting, like a project test board.
+     * A production board without the switch still never installs by itself. */
+    own = s_st.channel == OTA_CH_PRODUCTION && s_st.rc_opt;
+    go = (own || (s_st.auto_install && s_st.channel != OTA_CH_PRODUCTION)) &&
          !s_st.dev_build && !s_st.pending_verify;
     named = s_st.target[0] != '\0';
     xSemaphoreGive(s_lock);
     if (!go) return;
+    /* The owner's switch only ever moves a board forward. It is stored on the
+     * board, so the fleet server has nothing to confirm. */
+    if (own && !ota_tag_newer(tag, s_st.running)) {
+        ESP_LOGW(TAG, "%s offered, not installed automatically: not provably newer than %s",
+                 tag, s_st.running);
+        return;
+    }
     /* A release the fleet server names installs by itself only if it is
      * provably newer than what is running, so a bad directive cannot walk
      * boards backwards. The dev channel's newest-by-date pick is not named,
@@ -421,8 +434,8 @@ static void maybe_auto_install(const char *tag)
         xSemaphoreGive(s_lock);
         return;
     }
-    if (s_channel_heard_us < 0 ||
-        esp_timer_get_time() - s_channel_heard_us > CHANNEL_FRESH_US) {
+    if (!own && (s_channel_heard_us < 0 ||
+        esp_timer_get_time() - s_channel_heard_us > CHANNEL_FRESH_US)) {
         ESP_LOGW(TAG, "%s offered, not installed: the fleet server has not confirmed "
                       "this board's channel recently", tag);
         return;
@@ -446,8 +459,8 @@ static void maybe_auto_install(const char *tag)
     nvs_commit(h);
     nvs_close(h);
 
-    ESP_LOGW(TAG, "installing %s automatically (%s channel, attempt %u)",
-             tag, ota_channel_name(s_st.channel), tries + 1);
+    ESP_LOGW(TAG, "installing %s automatically (%s, attempt %u)", tag,
+             own ? "release candidates switch" : ota_channel_name(s_st.channel), tries + 1);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_install_automatic = true;
     xSemaphoreGive(s_lock);

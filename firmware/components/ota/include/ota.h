@@ -47,14 +47,18 @@ typedef enum {
  *             the status page says plainly that it contacts github.com -- a
  *             device on a private network reaching the internet on a timer is
  *             the owner's decision, not ours.
- *   INSTALLING  never happens automatically. Ever. It writes flash and reboots
- *             a device that something in the house may be depending on, and no
- *             amount of confidence in a release justifies doing that unasked.
+ *   INSTALLING  never happens automatically unless the owner asked for it. It
+ *             writes flash and reboots a device that something in the house
+ *             may be depending on, and no amount of confidence in a release
+ *             justifies doing that unasked. The one way to ask is the
+ *             "release candidates" switch on the page (rc_opt below).
  *
- * So the most this can do by itself is notice, and say so.
+ * So without that switch the most this can do by itself is notice, and say so.
  */
 /* Which releases a board follows, set by the fleet server's heartbeat reply:
- *   PRODUCTION  full releases, offered; the owner presses Install.
+ *   PRODUCTION  full releases, offered; the owner presses Install. With the
+ *               owner's release candidates switch on, candidates too, and
+ *               whatever is newer is installed automatically.
  *   DEBUG       the one release the project names as stable enough (target),
  *               normally a release candidate; installed automatically.
  *   DEV         the newest build of any kind (-dev, -rc, release), or the
@@ -91,10 +95,10 @@ typedef struct {
      * debug boards, which are the project's own. Never over a local build,
      * never twice for a release that failed to take. */
     bool  auto_install;
-    /* The owner's own choice, from the page: on a production board, offer
+    /* The owner's own choice, from the page: on a production board, take
      * release candidates as well as full releases (GitHub #23). Separate from
-     * the fleet's channel, which never changes it, and it never installs
-     * anything by itself: the owner still presses Install. */
+     * the fleet's channel, which never changes it. With it on, a release
+     * newer than the running one is installed without waiting for Install. */
     bool  rc_opt;
 } ota_status_t;
 
@@ -137,12 +141,11 @@ esp_err_t ota_upload_write(const void *data, size_t len, char *why, size_t why_c
 esp_err_t ota_upload_end(bool complete, char *why, size_t why_cap);
 
 /* Permit or forbid the periodic check. Stored in NVS, so it survives a reboot
- * and an update. Installing still needs a person either way. */
+ * and an update. With it off nothing is installed automatically either. */
 esp_err_t ota_set_auto_check(bool enabled);
 
-/* Offer release candidates on a production board (rc_opt above). Stored in
- * NVS; a change triggers a check. Does not make the board a project test
- * board: it sends no diagnostics and installs nothing by itself. */
+/* Release candidates on a production board (rc_opt above). Stored in NVS; a
+ * change triggers a check, and a newer release found is installed. */
 esp_err_t ota_set_rc_opt(bool enabled);
 
 /* From the fleet heartbeat. Persisted, so a board keeps its channel when the

@@ -31,7 +31,7 @@ With the check-in off, nothing is sent unprompted.
 
 ## Release candidates send diagnostic logs
 
-A board set to offer release candidates sends its recent diagnostic log to the server,
+A board set to run release candidates sends its recent diagnostic log to the server,
 so a bug in a test version can be found without you copying logs. The page says so next
 to the checkbox, and the Debug card shows whether logs are being sent and when the last
 one went.
@@ -43,7 +43,7 @@ doing just before. Passwords, keys and other credentials, and every internet add
 a crash restart, when the UPS fails to connect over USB, once a day, and when the
 project asks, at most twelve a day. The server keeps logs for 30 days.
 
-Untick "offer release candidates", or turn the check-in off, and no log is sent. A board
+Untick "run release candidates", or turn the check-in off, and no log is sent. A board
 on full releases only never sends one.
 
 ## Anonymous stats
