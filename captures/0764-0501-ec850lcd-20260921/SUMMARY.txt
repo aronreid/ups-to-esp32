@@ -1,8 +1,8 @@
 CyberPower EC850LCD read by the ESP32-S3
 
 Date   : 2026-09-21
-Target : Freenove ESP32-S3-WROOM devkit, USB host on GPIO19/20,
-         firmware v0.04 (ups-adaptor-freenove)
+Target : ESP32-S3-WROOM dev board, USB host on GPIO19/20,
+         firmware v0.04
 Device : 0764:0501  CPS  EC850LCD
 Result : report descriptor 496 bytes, 36 power/battery fields
 Parser : generic path, no vendor quirk applied
@@ -47,6 +47,6 @@ needed and none was applied.
 FILES
   report-descriptor.bin   as the device returned it, via /api/descriptor
   report-descriptor.hex   the same bytes, readable
-  decoded.txt             tools/decode-hid.py output, 36 fields
+  decoded.txt             decoded descriptor, 36 fields
   values.txt              /api/status ups object at capture time
   nut-session.txt         LIST VAR / LIST CMD / LIST RW over TCP 3493

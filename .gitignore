@@ -12,84 +12,29 @@ hardware/kicad/*.kicad_prl
 hardware/kicad/fp-info-cache
 hardware/kicad/*.net
 hardware/kicad/*.bak
+hardware/kicad/*.dsn
+hardware/kicad/*.ses
+hardware/kicad/~*.lck
 
-# Generated manufacturing output is committed deliberately (hardware/bom/),
-# but fabrication zips are not.
+# Manufacturing: hardware/fab/ and hardware/bom/ are committed; zips and the
+# raw KiCad position file are not (use hardware/bom/cpl.csv).
 hardware/bom/*.zip
 hardware/gerbers/
+hardware/fab/ups-adaptor-cpl.csv
 
-# UPS captures are committed as reference data, but not the system-wide USB
-# dumps: those enumerate every attached device, including serial numbers of
-# unrelated hardware. The UPS-specific files are what matter.
+# USB dumps list every attached device; only the UPS files are kept.
 captures/**/ioreg-usb.txt
 captures/**/ioreg-hid.txt
 captures/**/system_profiler-usb.txt
 captures/**/report-descriptor-raw.txt
 
+# Keys never belong in the repository (the CA bundle is public certificates).
+*.pem
+!firmware/certs/cacrt_bundle.pem
+
+# Editors and tools
 __pycache__/
 *.pyc
-
 .DS_Store
-tools/host-test/build/
-hardware/kicad/*-backups/
-
-# Specctra round-trip intermediates
-hardware/kicad/*.dsn
-hardware/kicad/*.ses
-
-# KiCad's editor lock files. These got committed once and then showed up as
-# spurious deletions on every machine that opened the board.
-hardware/kicad/~*.lck
-
-# hardware/fab/ IS committed, deliberately, and this comment is the argument
-# for why that is safe here.
-#
-# The generic rule is to keep generated artifacts out of git, because a stale
-# one passes every gate that never looks at it. This repo would rather have the
-# order files reachable from any machine without KiCad
-# installed, since uploading them is the whole point of the board. The staleness
-# risk is handled instead of avoided: tools/pack-fab.sh writes the SHA-256 of
-# the .kicad_pcb it plotted from to hardware/fab/SOURCE.sha256, and
-# tools/test/test_fab.py fails the harness if the board no longer hashes to it.
-# A timestamp would not survive a clone; a hash does.
-#
-# Loose gerbers under hardware/fab/gerber/ are committed too, so a diff shows
-# what actually changed on a layer rather than "the zip is different".
-#
-# The ONE exception is KiCad's raw position export. It is an intermediate that
-# gen-bom.py reads and rewrites into hardware/bom/cpl.csv, and it carries RAW
-# KICAD ANGLES -- uploading it instead of the real CPL fits eight parts the
-# wrong way round. It is not kept where someone can pick it by mistake;
-# pack-fab.sh regenerates it every run.
-hardware/fab/ups-adaptor-cpl.csv
-
-# VS Code Local History extension
 .history/
-**/.history/
-
-# Freerouting is a ~67MB binary, fetched not committed.
-tools/freerouting.jar
-hardware/tools/freerouting.jar
-
-# OLED cover: tracked for Rev B, whose display works. Rev A's
-# board's cover is untested, so theirs are built but not tracked. Window
-# coupons (gen-case.py --coupon / --coupons) are test prints, never tracked.
-hardware/enclosure/reva/*-cover-oled*
-hardware/enclosure/*/*-coupon*
-hardware/enclosure/*/*/*-coupon*
-
-
-
-# Tool output: Freerouting's log and the slicer's CLI result.
 logs/
-result.json
-
-# Signing keys never enter the repository. The update key lives at
-# ~/.config/ups-driver/ota-signing-key.pem on the release signer's machine only;
-# tools/signing.py also refuses a key that sits inside a git tree.
-*.pem
-# ...except the HTTPS root certificates the firmware trusts: public
-# certificates, no key (tools/test/test_crt_bundle.py).
-!firmware/certs/cacrt_bundle.pem
-ota-signing-key*
-secure_boot_signing_key*
