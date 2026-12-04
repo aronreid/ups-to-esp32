@@ -67,11 +67,11 @@ hardware/fab/ups-adaptor-cpl.csv
 .history/
 **/.history/
 
-# Freerouting is a ~67MB binary, fetched not committed. See docs/TOOLCHAIN.md.
+# Freerouting is a ~67MB binary, fetched not committed.
 tools/freerouting.jar
 hardware/tools/freerouting.jar
 
-# OLED cover: tracked for Rev B, whose display works (2026-11-02). Rev A's
+# OLED cover: tracked for Rev B, whose display works. Rev A's
 # board's cover is untested, so theirs are built but not tracked. Window
 # coupons (gen-case.py --coupon / --coupons) are test prints, never tracked.
 hardware/enclosure/reva/*-cover-oled*
@@ -85,7 +85,7 @@ logs/
 result.json
 
 # Signing keys never enter the repository. The update key lives at
-# ~/.config/ups-driver/ota-signing-key.pem on the owner's computer only;
+# ~/.config/ups-driver/ota-signing-key.pem on the release signer's machine only;
 # tools/signing.py also refuses a key that sits inside a git tree.
 *.pem
 # ...except the HTTPS root certificates the firmware trusts: public

@@ -46,8 +46,8 @@ typedef enum {
  * Both come from NUT's usbhid-ups, which is the interoperable definition --
  * verified against the shipped driver binary rather than inferred from the HID
  * spec, because inferring it got this wrong. Read value 6 is "no test
- * initiated"; under the spec-shaped guess it looked like "error", and the
- * bench APC returns exactly 6 at rest. A status page that calls a healthy
+ * initiated"; under the spec-shaped guess it looked like "error", and an
+ * APC returns exactly 6 at rest. A status page that calls a healthy
  * battery FAILED is worse than one that says nothing. */
 typedef enum {                  /* written, to start or stop a test */
     UPS_TEST_CMD_NONE   = 0,

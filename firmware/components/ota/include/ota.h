@@ -75,7 +75,7 @@ typedef struct {
      * commit hash rather than a tag. Every published release then "differs",
      * so one is offered as an update -- usually an OLDER one, which would
      * throw away whatever is being tested. The offer stands, because
-     * returning a bench board to a release is legitimate, but the page makes
+     * returning a test board to a release is legitimate, but the page makes
      * it quiet rather than a red alert. */
     bool  dev_build;
     /* A tag this board downloaded and then refused on identity, "" if none.

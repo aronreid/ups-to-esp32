@@ -3,7 +3,7 @@
 #   idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.signed" ...
 #   idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.tailscale;sdkconfig.defaults.signed" ...
 #
-# Releases and the owner's bench builds use this file. A build from source
+# Release builds use this file. A build from source
 # without it is unchanged: no signature check, updates accepted by image name
 # only. ESP-IDF loads it only when it is named; it is not a target name, so it
 # is never picked up by itself.

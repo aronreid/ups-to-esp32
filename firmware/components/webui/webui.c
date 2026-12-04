@@ -1208,7 +1208,7 @@ static esp_err_t get_descriptor(httpd_req_t *req)
 /* What the board and an APC Smart-UPS said to each other over Modbus
  * (ups_hid_modbus_json), as a file a tester can send back:
  *     curl -o modbus.json http://ups-esp32-XXXX.local/api/modbus
- * No Smart-UPS with Modbus has been on the bench, so this is how its raw
+ * No Smart-UPS with Modbus has been tested here, so this is how its raw
  * registers get checked against NUT's reading of the same unit. */
 #define MODBUS_JSON_MAX 8192
 static esp_err_t get_modbus(httpd_req_t *req)
@@ -2376,8 +2376,8 @@ static void register_routes(httpd_handle_t server)
 
 #if CONFIG_UPSA_TLS
 /* The HTTPS server's task stack. Internal RAM, as the plain server's is:
- * handlers write NVS, which a PSRAM stack may not. Measured on the first
- * Rev B board (2026-10-10) at 9 KB: 3.9 KB used at the deepest, through
+ * handlers write NVS, which a PSRAM stack may not. Measured on Rev B
+ * at 9 KB: 3.9 KB used at the deepest, through
  * handshakes, /api/scan and every page route; the plain server's deepest is
  * 3.3 KB of its 6.5. 7 KB keeps the same 3 KB of margin. /api/debug's
  * stack_left, asked over HTTPS, reads it. */

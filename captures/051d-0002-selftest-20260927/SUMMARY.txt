@@ -1,5 +1,5 @@
 APC Back-UPS RS 1000G (051d:0002) -- what its self-test commands actually do
-2026-09-27, Rev A bench board, firmware a90cadd+ (v0.10-rc8 line),
+2026-09-27, Rev A board, firmware a90cadd+ (v0.10-rc8 line),
 charge 100%, runtime estimate ~2660-2808 s.
 
 The descriptor has one standard Test control: report 33, usage Power Device
@@ -41,7 +41,7 @@ Deep test, corrected (same day)
   The deep test sent at 16:49:01 DID start. For ~15 minutes the UPS's USB
   reports stayed frozen at "OL, 100%, result 6 No test initiated" -- the board
   polled them fresh (GET_REPORT) every cycle and got the same stale answers.
-  The owner then power-cycled the UPS's USB from the web page (the VBUS
+  The author then power-cycled the UPS's USB from the web page (the VBUS
   switch); on re-enumeration it read OL DISCHRG, result 5 "In progress",
   charge 83%, battery 24.5 V. Logged every 10 s from there
   (deep-test-after-usb-cycle.log):

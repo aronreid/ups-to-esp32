@@ -6,9 +6,9 @@
 # Kept as a copy rather than fetched so an order never depends on a URL being
 # up, and so a change upstream shows as a diff.
 #
-# NOTE: this project no longer APPLIES this table. See docs/jlcpcb.md -- JLC's
-# own assembly preview showed it rotating a SOT-23 ninety degrees the wrong
-# way. It is retained for reference and for the audit in test_rotation.py.
+# NOTE: this project does not APPLY this table (see docs/BOM.md, "Placement"):
+# JLC's own assembly preview showed it rotating a SOT-23 ninety degrees the
+# wrong way. It is retained for reference and for the audit in test_rotation.py.
 "Footprint pattern","Rotation","Offset X", "Offset Y"
 "^R_Array_Convex_",90
 "^R_Array_Concave_",90

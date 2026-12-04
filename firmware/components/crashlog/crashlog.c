@@ -56,8 +56,8 @@ typedef struct {
 } crash_note_t;
 static RTC_NOINIT_ATTR crash_note_t s_note;
 
-/* The USB stack's last events before a crash (hcd_dwc.c _trace(), 
- * ): a ring in RTC memory, so the next boot can log it. Slot numbers come
+/* The USB stack's last events before a crash (hcd_dwc.c _trace()): a
+ * ring in RTC memory, so the next boot can log it. Slot numbers come
  * from a counter in ordinary RAM (atomic instructions do not work on RTC
  * memory); the RTC copy of the counter is only for reading back. 512 bytes of
  * RTC slow memory; nothing in DRAM unless a crash left a trace to print. */

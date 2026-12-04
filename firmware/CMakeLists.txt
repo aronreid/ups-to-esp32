@@ -2,11 +2,11 @@
 cmake_minimum_required(VERSION 3.16)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
-# Every board builds and ships on ESP-IDF 5.5.6 (CI, releases and the bench):
+# Every board builds and ships on ESP-IDF 5.5.6 (CI and releases):
 # the 5.5 line is the newest before 6.0's breaking changes (mbedTLS 4 and the
 # PSA crypto API, which tlscert and the vendored MicroLink call directly;
 # picolibc). One version, so
-# the image tested on the bench is the image released. Moving to 6.x is its
+# the image tested is the image released. Moving to 6.x is its
 # own piece of work: change this check with it, not before. This check admits
 # any 5.5.x so the message below is the one a wrong line sees; the vendored
 # components/usb then refuses anything but 5.5.6 (firmware/patches/README.md).

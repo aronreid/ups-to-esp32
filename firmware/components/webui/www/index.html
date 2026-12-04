@@ -1595,7 +1595,7 @@ function ota(s){
     // A local build, stamped with a commit rather than a tag. Every release
     // "differs" from it, and the one offered is usually OLDER -- installing it
     // throws away whatever is being tested. Still offered, since putting a
-    // bench board back on a release is legitimate, but not as an alert.
+    // test board back on a release is legitimate, but not as an alert.
     html=`<div class="calm">
         <span>Dev build <b>${esc(running)}</b> · release <b>${esc(o.latest)}</b> is published</span>
         <button id="fw-install">install ${esc(o.latest)}</button>

@@ -2,7 +2,7 @@
  *
  * Board abstraction for My UPS Pal.
  *
- * Rev A is the board that is made; Rev B (docs/rev-b.md) is its respin. Rev A
+ * Rev A is the board that is made; Rev B is its respin. Rev A
  * OLED is a second firmware IDENTITY on the same PCB, for a VCC-first display
  * module; it is not a second board. The two DEV_S3 targets are generic
  * ESP32-S3 boards people flash themselves (docs/dev-board.md): build from

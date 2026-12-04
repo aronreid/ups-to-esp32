@@ -168,7 +168,7 @@ static void offline_watchdog_cb(void *arg)
     /* Still online: the offline clock starts from now, not from the last
      * GOT_IP. Without this, a board up longer than OFFLINE_REBOOT_US
      * restarted on the first tick after any drop, a router reboot included
-     * (rig, 2026-10-11: "off the network for 18657s" 32 s into a drop). The
+     * ("off the network for 18657s" 32 s into a drop). The
      * cost is up to one WATCHDOG_PERIOD_US of slack: 15-16 minutes. */
     if (s_state == NETMGR_STA_CONNECTED) {
         s_last_online_us = esp_timer_get_time();

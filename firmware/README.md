@@ -1,8 +1,7 @@
 # Building the firmware
 
-The firmware builds with **ESP-IDF 5.5.6** for both boards. `CMakeLists.txt`
-refuses any other ESP-IDF line, so a build on 5.4 or 6.x stops at configure
-with a message rather than producing an image that differs from a release.
+The firmware builds with **ESP-IDF 5.5.6**. `CMakeLists.txt` refuses any other
+ESP-IDF line, so a build on 5.4 or 6.x stops at configure.
 
 ## Install ESP-IDF
 
@@ -13,16 +12,15 @@ git clone --branch v5.5.6 --depth 1 --recursive --shallow-submodules \
 . ~/esp/esp-idf/export.sh        # in every shell, before idf.py
 ```
 
-`export.sh` uses whichever `python3` is first on `PATH`, and expects the
-version `install.sh` ran with. If it reports that its virtual environment is
-not found, put that Python version first on `PATH` and run it again.
+`export.sh` expects the `python3` first on `PATH` to be the version
+`install.sh` ran with. If it cannot find its virtual environment, put that
+Python first on `PATH` and run it again.
 
 ## Choose a board
 
-The board is a build-time choice made with `SDKCONFIG_DEFAULTS`. Each target
-gets its own build directory, because ESP-IDF reads the defaults only when it
-first generates `sdkconfig`; reusing one directory for two boards builds the
-second with the first board's settings.
+The board is chosen at build time with `SDKCONFIG_DEFAULTS`. Give each target
+its own build directory: ESP-IDF reads the defaults only when it first
+generates `sdkconfig`, so a reused directory keeps the first board's settings.
 
 | Board | `SDKCONFIG_DEFAULTS` | Image name |
 |---|---|---|
@@ -32,8 +30,8 @@ second with the first board's settings.
 | ESP32-S3 dev board | `sdkconfig.defaults;sdkconfig.defaults.dev-s3` | `ups-adaptor-dev-s3` |
 | ESP32-S3 dev board, N16R8 | `sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.dev-s3-psram;sdkconfig.defaults.tailscale` | `ups-adaptor-dev-s3-psram` |
 
-The two dev board builds are built from source only and get no updates over the
-air; see [`../docs/dev-board.md`](../docs/dev-board.md).
+The dev board builds get no updates over the air; see
+[`../docs/dev-board.md`](../docs/dev-board.md).
 
 ```sh
 cd firmware
@@ -49,43 +47,40 @@ idf.py -B build-revb -DSDKCONFIG=build-revb/sdkconfig \
     -DUPSA_IMAGE_NAME=ups-adaptor-revb build
 ```
 
-`UPSA_IMAGE_NAME` is written into the image header. A board installs an
-update only if that name matches its own, so a Rev A board never takes a Rev B
-image. The pin map and everything else that differs between the boards lives
-in `components/board`; application code contains no GPIO numbers.
+`UPSA_IMAGE_NAME` goes into the image header, and a board installs an update
+only if it matches its own. Pin maps and other board differences live in
+`components/board`; application code contains no GPIO numbers.
 
-Two more overlays exist:
+Two more overlays:
 
-- `sdkconfig.defaults.signed` compiles in the signed-update check that release
-  images carry. A build with it refuses updates that are not signed with the
-  same key it was signed with, and an image built with it must itself be signed
-  before it runs. Leave it out for your own builds unless you manage your own
-  key; see [`../docs/updates.md`](../docs/updates.md).
-- `sdkconfig.defaults.tailscale` adds Tailscale. It is part of every Rev B
-  build and does not fit on Rev A.
+- `sdkconfig.defaults.signed` adds the signed-update check that release images
+  carry. A build with it refuses updates not signed with its own key, and must
+  itself be signed before it runs. Leave it out unless you manage your own key;
+  see [`../docs/updates.md`](../docs/updates.md).
+- `sdkconfig.defaults.tailscale` adds Tailscale. It is in every Rev B build and
+  does not fit on Rev A.
 
 ## Flash and watch the console
 
-Over the board's USB-C port. The serial adapter's auto-reset enters the
-bootloader by itself, so no button is needed:
+Over the board's USB-C port; auto-reset enters the bootloader, so no button is
+needed:
 
 ```sh
 idf.py -B build-reva -p /dev/cu.wchusbserial-XXXX -b 460800 flash monitor
 ```
 
-To update a board that is already set up without losing its Wi-Fi details and
-login, write only the application:
+To keep a set-up board's Wi-Fi details and login, write only the application:
 
 ```sh
 esptool.py --chip esp32s3 -p /dev/cu.wchusbserial-XXXX -b 460800 \
     write_flash 0x20000 build-reva/ups-adaptor-reva.bin
 ```
 
-The console runs at 115200 baud. Opening the port does not reset the board;
-to see the log from power-on, pulse RTS (EN) low and high.
+The console runs at 115200 baud. Opening the port does not reset the board; to
+see the log from power-on, pulse RTS (EN) low and high.
 
-After the first flash, everything else is set up in a browser: join the
-`ups-esp32-XXXX` access point and open `http://192.168.4.1/`.
+After the first flash, join the `ups-esp32-XXXX` access point and open
+`http://192.168.4.1/` to set up the rest.
 
 ## Where things are
 
@@ -106,5 +101,4 @@ After the first flash, everything else is set up in a browser: join the
 | `components/fleet` | the check-in |
 | `components/crashlog` | what is kept about a crash for the next check-in |
 
-Architecture and behaviour are described in
-[`../docs/firmware.md`](../docs/firmware.md).
+Architecture and behaviour: [`../docs/firmware.md`](../docs/firmware.md).

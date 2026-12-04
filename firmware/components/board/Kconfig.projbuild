@@ -8,8 +8,8 @@ choice UPSA_BOARD
 
         Rev A is the board that exists and ships. Rev A OLED is the same PCB,
         built as a separate identity for a module labelled VCC, GND, SCL, SDA
-        seated in J3; see docs/hardware.md, "OLED module compatibility". Rev B
-        (docs/rev-b.md) has the same pin map on an N16R8 module -- 16 MB
+        seated in J3; see docs/hardware.md, "OLED header J3". Rev B
+        has the same pin map on an N16R8 module -- 16 MB
         flash, 8 MB octal PSRAM -- and an OLED header in the standard module
         order. Its build must also load sdkconfig.defaults.revb, which sets
         the flash size, the partition table and PSRAM; see that file.
@@ -32,7 +32,7 @@ config UPSA_BOARD_REVA_OLED
     help
         Same PCB as the plain Rev A choice above. A separate board IDENTITY,
         not a separate board: that is what makes it safe to give this build
-        to someone who is not sitting at a bench. A plain Rev A board can
+        to someone else. A plain Rev A board can
         never be offered this image, and a board already running it can
         never be silently offered a plain Rev A release that would leave its
         screen dark, because the two carry different BOARD_OTA_TARGET /
@@ -88,8 +88,7 @@ config UPSA_NET_ETHERNET
 #
 # NOT plain Rev A. Its OLED header reads 3V3, GND, SDA, SCL from pin 1; the
 # modules people buy read GND, VCC, SCL, SDA, so one seated in it is powered
-# backwards. That happened to the first Rev A board on 2026-09-25: the board
-# got hot and the module died. Offering a display build for plain Rev A
+# backwards: the board gets hot and the module dies. Offering a display build for plain Rev A
 # invites a repeat -- UPSA_BOARD_REVA_OLED above is the one Rev A choice that
 # carries it, because that choice means the VCC-first module is fitted. Rev
 # B's J3 reads GND, 3V3, SCL, SDA, the modules' own order, so it needs none
@@ -100,11 +99,9 @@ config UPSA_BOARD_OLED_OK
     default y if UPSA_BOARD_REVA_OLED
 
 # Internal, and not independently settable: pulled in by UPSA_BOARD_REVA_OLED
-# above, never set on its own. It used to be a standalone "bench only" toggle
-# that could sit on top of plain Rev A, which meant a build could carry the
-# VCC-first pin swap without any OTA identity saying so -- exactly the gap
-# that made the swap unsafe to hand to anyone off the bench. Tying it to the
-# board choice instead means the pin swap and the identity that advertises it
+# above, never set on its own. As a standalone toggle on top of plain Rev A,
+# a build could carry the VCC-first pin swap without any OTA identity saying
+# so. Tying it to the board choice means the pin swap and the identity that advertises it
 # can never drift apart.
 config UPSA_REVA_OLED_VCC_FIRST
     bool

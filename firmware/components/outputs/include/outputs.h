@@ -54,7 +54,7 @@ bool outputs_is_on(int i);
 
 /* The four pins' levels now, and as found at start-up before anything was
  * driven (a pin held through the restart reads its held level), as a bitmask,
- * bit i = output i. For the Debug card and the bench: with a jumper from one
+ * bit i = output i. For the Debug card and testing: with a jumper from one
  * pin to another, the second shows what the first did through a restart. */
 uint8_t outputs_levels(void);
 uint8_t outputs_boot_levels(void);

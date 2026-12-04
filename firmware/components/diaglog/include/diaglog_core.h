@@ -20,9 +20,8 @@
  * Capture and upload are allowed only when the owner chose "offer release
  * candidates", or the fleet server names this board a project test board.
  * A full-release board with neither runs none of this. */
-/* Owner, 2026-11-26: the "offer release candidates" checkbox alone. The
- * fleet's dev tier does not open it (a family board sits on that tier); the
- * project's bench boards tick the checkbox like anyone else. */
+/* The "offer release candidates" checkbox alone. The fleet's dev tier does
+ * not open it; test boards tick the checkbox like anyone else. */
 static inline bool dl_gate(bool rc_opt)
 {
     return rc_opt;
@@ -84,7 +83,7 @@ static inline size_t dl_ring_read(const dl_ring_t *r, char *out, size_t out_cap)
 /* ---- what goes into the ring -------------------------------------------------
  * ups_hid logs a status line ("ups_hid: batt ... | OL") every poll, about
  * every 2 s. Stored as is, it filled Rev A's 6 KB ring in ~2.5 minutes and
- * pushed out everything that mattered (bench, 2026-11-26). Keep one a minute,
+ * pushed out everything that mattered. Keep one a minute,
  * plus any whose status (the text after the last '|') changed. The report
  * descriptor hex ups_hid prints at every attach (~45 lines, ~2.3 KB) is
  * dropped between its two marker lines, which are kept: the descriptor
@@ -157,8 +156,8 @@ static inline bool dl__has(const char *s, size_t n, const char *lit)
 
 static inline bool dl_keep_line(dl_filter_t *f, const char *s, size_t n, int64_t now_s)
 {
-    /* Tailscale's routine chatter filled 170 of 200 uploaded lines on Rev B
-     * (bench, 2026-11-26): its INFO lines (relay map, map requests, STUN
+    /* Tailscale's routine chatter filled 170 of 200 uploaded lines on Rev B:
+     * its INFO lines (relay map, map requests, STUN
      * probes, peers) are left out; its warnings and errors stay. */
     if (n > 3 && s[0] == 'I' && (dl__has(s, n, ") ml_") || dl__has(s, n, ") wg: "))) {
         return false;

@@ -51,10 +51,10 @@ typedef struct { int sock; uint32_t peer; } nut_accepted_t;
  * made the first time that many clients are connected at once and is never
  * deleted; the pool is also the cap, and a client beyond it is refused.
  *
- * Why not a task per client, as Rev A had: measured on Rev B (2026-10-11), a
+ * Why not a task per client: measured on Rev B, a
  * task per client cost about 12 KB of internal RAM per STARTTLS client (a
  * 5 KB stack, then a 6 KB one for TLS, and the reply buffers). Ten clients
- * took a single-UPS board to 4.6 KB free; on the three-UPS Tailscale bench
+ * took a single-UPS board to 4.6 KB free; on a three-UPS Tailscale
  * build the third STARTTLS client found no 6 KB block at all ("no memory for
  * a TLS client"). Anyone on the LAN can open connections, so with no cap that
  * was also a way to starve the board. And a task with a PSRAM stack that
@@ -68,10 +68,8 @@ typedef struct { int sock; uint32_t peer; } nut_accepted_t;
  * hash, INSTCMD and SET VAR are queued to ups_task (ups_hid_command ->
  * call_task), readings come from ups_hid's in-RAM snapshot, the certificate
  * is read from RAM (tlscert_get), and OTA only counts the request
- * (ota_note_request_served). That list was wrong once: battdate_get() read
- * its record from NVS on a miss, and a client listing variables restarted
- * the board (2026-11-23). It answers from RAM here now (battdate.c,
- * may_read_flash). Anything new a client can reach that keeps settings must
+ * (ota_note_request_served). battdate_get() answers from RAM
+ * on this path for the same reason (battdate.c, may_read_flash). Anything new a client can reach that keeps settings must
  * do the same; creating a flash mapping counts as a flash operation too.
  * tools/test/test_psram_stack_flash.py checks this file. Without PSRAM (Rev A) there are fewer workers,
  * in internal RAM, made only as clients arrive. */
@@ -86,7 +84,7 @@ _Static_assert(NUT_WORKERS <= sizeof(s_peer_addr) / sizeof(s_peer_addr[0]),
                "s_peer_addr needs a slot per worker");
 #if CONFIG_UPSA_TLS
 /* A TLS session runs on top of the plain one on the same worker: measured
- * on the first Rev B board (2026-10-10), 3.2 KB used through the handshake
+ * on Rev B, 3.2 KB used through the handshake
  * and LIST VAR, LIST CMD, on top of the plain path's frames. The disconnect
  * line logs what is left. */
 #define NUT_WORKER_STACK 8192

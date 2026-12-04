@@ -5,7 +5,7 @@ diff -ruN a/usb/hcd_dwc.c b/usb/hcd_dwc.c
      return s_stray_chan_events;
  }
  
-+/* My UPS Pal patch (firmware/patches/usb-crash-note.patch). a
++/* My UPS Pal patch (firmware/patches/usb-crash-note.patch). A
 + * buffer with no URB reached _buffer_parse()/_buffer_exec() on field boards,
 + * through paths the stray guard above does not cover, and the backtrace alone
 + * cannot say which pipe or what state its buffers were in. Just before those

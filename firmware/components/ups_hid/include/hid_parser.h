@@ -2,7 +2,7 @@
  *
  * Minimal HID report descriptor parser, scoped to the Power Device page.
  *
- * This stays generic on purpose. The EC850LCD is the unit on the bench, but
+ * This stays generic on purpose. The EC850LCD is the reference unit, but
  * hardcoding its report IDs would break every other UPS. We walk the
  * descriptor, find the usages we care about, and record where they live.
  */

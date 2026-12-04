@@ -1,14 +1,10 @@
 # Rev A schematic, net by net
 
-Every net and pin of the Rev A board, as built. Connections are given by
-**pin function name** as well as pin number, because that is how KiCad
-symbols are wired. Physical pin numbers were verified against the part
-datasheets and against the KiCad symbols the schematic uses; the per-part
-tables record both. The schematic itself is [`schematic.pdf`](schematic.pdf).
-
-Companion to [`hardware.md`](hardware.md), which holds the pin map, power
-tree, layout constraints and the OLED header warning, and
-[`BOM.md`](BOM.md), which holds the parts.
+Every net and pin of the Rev A board, as built, by **pin function name** and
+pin number. Pin numbers are verified against the part datasheets and the
+KiCad symbols the schematic uses. The schematic itself is
+[`schematic.pdf`](schematic.pdf); the board overview is
+[`hardware.md`](hardware.md) and the parts are in [`BOM.md`](BOM.md).
 
 ---
 
@@ -41,8 +37,8 @@ tree, layout constraints and the OLED header warning, and
 | `EXP_IO10` to `EXP_IO13` | module `IO10` to `IO13`; J5 pins 4 to 7 |
 | `CC1`, `CC2` | USB-C `CC1`, `CC2`; R9, R10 5.1k to GND, each its own net |
 
-`CC1` and `CC2` each get their own 5.1k to GND and go nowhere else. They are
-what make the connector a sink; without them no charger supplies 5 V.
+`CC1` and `CC2` go nowhere else. They make the connector a sink; without
+them no charger supplies 5 V.
 
 ---
 
@@ -60,9 +56,8 @@ USB-C VBUS ── polyfuse 2A hold ──┬── AP2114H-3.3 ── 3V3 ──
 Worst case on `5V` is about 500 mA: S3 350 mA transmit peak, CH340C 20 mA,
 OLED 20 mA when fitted, LEDs 10 mA, UPS interface under 100 mA.
 
-There is no separate 5 V input header. J5 pins 2 and 3 carry 5 V and GND; a
-bare header paralleling USB-C VBUS with no ORing diode would let one 5 V
-supply be pushed into another, so none is fitted.
+There is no separate 5 V input header. J5 pins 2 and 3 carry 5 V and GND,
+in parallel with USB-C VBUS and no ORing diode.
 
 No reverse-polarity or backfeed Schottky: a series diode costs 0.3 to 0.4 V
 off the 5 V rail, and the AP2171W blocks reverse current itself.
@@ -151,10 +146,9 @@ Verified against KiCad's `Transistor_BJT:MMBT3904` (parent `Q_NPN_BEC`):
 | Q1 | `DTR` via R1 1k | `RTS` | `EN` |
 | Q2 | `RTS` via R2 1k | `DTR` | `IO0` |
 
-The cross-coupled emitters are the whole trick: both transistors stay off
-when DTR and RTS are at the same level, so a normal serial session never
-resets the board. Only the opposing-level sequence esptool drives pulls `EN`
-or `IO0` low. The CH340C drives each base through 1 kΩ, about 2.6 mA, far
+With cross-coupled emitters, both transistors stay off when DTR and RTS are
+at the same level, so a normal serial session never resets the board. Only
+the opposing-level sequence esptool drives pulls `EN` or `IO0` low. The CH340C drives each base through 1 kΩ, about 2.6 mA, far
 more than the collectors' 0.3 mA needs to saturate.
 
 ### AP2114H-3.3 (U3, SOT-223)
@@ -175,7 +169,7 @@ of pour, and the pour is on the *output* rail.
 **1 = VIN, 2 = GND, 3 = VOUT**: fitting it puts the input rail onto ground.
 Both are stocked at LCSC. The AP2114H is also chosen over the AMS1117, which
 shares the package and pinout, for dropout: 450 mV against 1200 mV. See
-[`BOM.md`](BOM.md), *Parts that must not be substituted*.
+[`BOM.md`](BOM.md#parts-that-must-not-be-substituted).
 
 ### AP2171W (U4, SOT-23-5)
 
@@ -257,14 +251,12 @@ J3 and J5 are through-hole and are not in the placement file.
 | CH340C `VCC` | C6 100 nF |
 | `EN` | C1 1 µF to GND (with the 10k pull-up) |
 
-Bulk capacitance at the module's 3V3 pin is the single most important passive
-on the board. Wi-Fi transmit bursts are why ESP32 designs brown out.
+Bulk capacitance at the module's 3V3 pin matters most: Wi-Fi transmit bursts
+are why ESP32 designs brown out.
 
-**Every capacitance here is a nominal that has to be derated before it means
-anything.** Class-II ceramics lose capacitance under DC bias, worst near
-their rating: C7's 100 µF 6.3 V part measures nearer 38 µF on a 5 V rail.
-Voltage ratings are part of the value in the schematic for exactly this
-reason. See [`BOM.md`](BOM.md), *Capacitor voltage ratings*.
+Every capacitance here is a nominal. Class-II ceramics lose capacitance under
+DC bias: C7's 100 µF 6.3 V part is nearer 38 µF on a 5 V rail. See
+[`BOM.md`](BOM.md#capacitor-voltage-ratings).
 
 ---
 
@@ -286,7 +278,7 @@ Pinouts, verified against primary datasheets as well as the KiCad symbols:
 Needs a human with a browser, every order:
 
 - **Placement rotation** against JLC's assembly preview; the preview is the
-  only authority. See [`jlcpcb.md`](jlcpcb.md).
+  only authority. See [`BOM.md`](BOM.md#placement-centroids-and-rotations).
 - **D1 to D4 polarity** against the render. Pin 1 is the cathode; D3 and D4
   carry a bar across the cathode end on silk.
 - **Basic vs Extended** per BOM line.
@@ -295,7 +287,4 @@ ERC flags the intentionally unconnected pins (`IO3`, `IO45`, `IO46`, the
 CH340C's unused modem lines, `SBU1`/`SBU2`). They carry no-connect flags
 rather than a suppressed rule, so a forgotten net still shows up.
 
-Layout, from [`hardware.md`](hardware.md): antenna keep-out with the module at
-a board edge and no copper beneath it, D+/D- as tight matched pairs over
-continuous ground, at least 100 mm² of copper on the regulator tab, and no
-mounting holes: the enclosure holds the 36 x 58 mm board by its edges.
+Layout constraints are in [`hardware.md`](hardware.md#layout-constraints).

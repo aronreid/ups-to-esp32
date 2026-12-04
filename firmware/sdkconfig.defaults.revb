@@ -10,17 +10,16 @@ CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-revb.csv"
 
 # Octal PSRAM takes GPIO35-37; Rev B's pin map uses none of them. Rated to
-# 65 C against the N4's 85 C (docs/rev-b.md).
+# 65 C against the N4's 85 C.
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 # Mapped into the heap, but small allocations stay internal: DMA buffers and
 # the Wi-Fi driver's hot paths want internal RAM.
 #
-# 4 KB, not the 16 KB this started at, and TLS in PSRAM: measured on the
-# first board, 2026-10-09, the three-UPS hub build with Tailscale left 5-20 KB
-# of internal RAM free and once 100 bytes; without Tailscale, 95 KB. The
-# board has 8 MB of PSRAM doing nothing. mbedTLS's buffers (an update check,
+# 4 KB rather than 16 KB, and TLS in PSRAM: with a larger threshold and
+# Tailscale running, internal RAM fell to 5-20 KB free (once 100 bytes);
+# without Tailscale it sat near 95 KB. The board has 8 MB of PSRAM doing nothing. mbedTLS's buffers (an update check,
 # the fleet check-in, Tailscale's control plane, and HTTPS on the page) are
 # tens of KB each and do not need internal RAM.
 CONFIG_SPIRAM_USE_MALLOC=y
@@ -33,16 +32,15 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_UPSA_HAVE_OLED=y
 
 # A UPS behind a USB hub. ONE UPS: the board still reads a single one (the
-# first that is a HID Power Device), so this is not the hub branch's
-# multi-UPS bench build. Without it a hub enumerates as a device with no HID
+# first that is a HID Power Device), so this is not a
+# multi-UPS build. Without it a hub enumerates as a device with no HID
 # interface and the UPS behind it is never seen.
 CONFIG_USB_HOST_HUBS_SUPPORTED=y
 CONFIG_USB_HOST_HUB_MULTI_LEVEL=n
 
 # Wi-Fi and lwIP buffers in PSRAM too. Their receive buffers alone are up to
 # 32 x 1.6 KB, and with TLS moved out they were what still took internal RAM
-# down to 2 KB when Tailscale and the UPS traffic burst together (first
-# board, 2026-10-09). PSRAM is slower, which a few hundred bytes of NUT every
+# down to 2 KB when Tailscale and the UPS traffic burst together. PSRAM is slower, which a few hundred bytes of NUT every
 # few seconds never notices.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 

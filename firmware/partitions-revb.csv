@@ -2,7 +2,7 @@
 # 16MB flash (ESP32-S3-WROOM-1-N16R8), Rev B.
 #
 # A partition table cannot change over the air, so it is sized now for the
-# features Rev B exists for (docs/rev-b.md), not for today's 1.05MB image.
+# features Rev B exists for, not for today's 1.05MB image.
 # Two 3MB app slots: TLS, Tailscale and a longer history all grow the binary,
 # and 3MB leaves 65% of a slot free, where Rev A's 1.94MB leaves about 45%.
 #

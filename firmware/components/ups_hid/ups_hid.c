@@ -48,7 +48,7 @@ static int64_t s_live_until_us;
 
 /* How long to hold the last known status through an all-zero reading before
  * giving up and forcing a VBUS recovery. A CyberPower EC850LCD reported no
- * status bits for ~2 minutes after a test (2026-09-27, docs/rev-b.md); this
+ * status bits for ~2 minutes after a test; this
  * is comfortably longer than that observed glitch, short enough that a UPS
  * genuinely gone quiet still gets recovered well inside a shutdown script's
  * patience. */
@@ -786,7 +786,7 @@ static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
         /* Heap is logged on every attach and detach so a leak across
          * plug cycles is VISIBLE. Repeated enumeration is where USB stacks
          * leak handles, and it will not show up as a failure for hundreds of
-         * cycles -- by which time it is a field fault, not a bench one.
+         * cycles -- by which time it is a field fault.
          * The board must survive replugging indefinitely. */
         ESP_LOGW(TAG, "USB device disconnected (heap %u free, %u low-water)",
                  (unsigned)esp_get_free_heap_size(),
@@ -1281,16 +1281,15 @@ static bool ipipe_stop(void)
 }
 
 /* How long going quiet waits for a parked control transfer it cancelled. A
- * cancel comes back within about 0.1 s on the bench and 3 s at most in the
+ * cancel comes back within about 0.1 s normally and 3 s at most in
  * field logs (GitHub #5); past this the spell starts anyway, as before. */
 #define QUIET_RECLAIM_MS 3000
 
 /* A control transfer parked when a quiet spell begins (the UPS never
  * answered it) would otherwise stay on the wire through the whole spell, and
  * an update's spell lasts minutes, then be cancelled the moment it ended.
- * The one field board with this USB crash on v0.20.6-rc3 and rc5
- * parks a transfer every few minutes, and both rc5 crashes came while the
- * v0.20.6 update downloaded. So cancel it and take it back first, while the
+ * A UPS that parks a transfer every few minutes hit the USB crash this
+ * guards against while an update downloaded. So cancel it and take it back first, while the
  * USB stack is otherwise idle, and write flash with nothing in flight. */
 static void ctrl_settle_for_quiet(void)
 {
@@ -1921,7 +1920,7 @@ static const status_bind_t s_flags[] = {
  * the poll loop does no searching. A UPS puts its values across many reports --
  * the captured APC spreads them over 44 IDs -- and fetching all of them every
  * two seconds would be pointless traffic. */
-/* Nine reports carry the readings on the bench APC, and the four controls
+/* Nine reports carry the readings on the captured APC, and the four controls
  * add up to four more. */
 #define MAX_POLL_REPORTS 16
 /* Payload bytes one feature read carries: a 64-byte packet less the ID. */
@@ -2100,7 +2099,7 @@ static apcmb_var_t     s_mb_vars[APCMB_MAX_VARS];
 static size_t          s_mb_nvars;
 
 /* What went over the wire, for /api/modbus: no Smart-UPS with Modbus has been
- * on the bench, so a tester's capture is how its replies get checked against
+ * tested here, so a tester's capture is how its replies get checked against
  * NUT's. The last MB_TRACE exchanges with their raw reply frames, the last
  * raw registers, and counters since attach. Written by ups_task under s_lock. */
 #define MB_TRACE 16
@@ -2983,8 +2982,8 @@ static uint32_t discover_caps(void)
     uint32_t caps = 0;
     /* The BATTERY's date: ManufacturerDate inside the Battery collection,
      * which is where NUT's apc-hid.c reads battery.mfr.date. Taking the first
-     * one anywhere picked an APC's PowerSummary date, the UPS's own: the
-     * bench RS 1000G reported its 2013 build date as the battery's (2014),
+     * one anywhere picked an APC's PowerSummary date, the UPS's own: an
+     * RS 1000G reported its 2013 build date as the battery's (2014),
      * and "set battery date" wrote over the UPS's date. A UPS with no Battery
      * collection keeps the one it has, as NUT does for CyberPower. */
     s_date_field = pick(HID_PAGE_BATTERY_SYSTEM, 0x85, HID_COLL_BATTERY);
@@ -3279,8 +3278,8 @@ static void task_beat(void)
  * does looks like one not plugged in (GitHub #24). Into the link log, and on
  * release-candidate boards a log upload (diaglog; weak, so this builds
  * without it) -- but only if the failure sticks: enum_fail_upload.h holds it
- * back 30 s and drops it if the UPS attached and didn't fail again
- * . ups_task only. */
+ * back 30 s and drops it if the UPS attached and didn't fail again.
+ * ups_task only. */
 void diaglog_request_upload(const char *reason) __attribute__((weak));
 static void enum_report_check(void)
 {
@@ -3353,7 +3352,7 @@ static void ups_task(void *arg)
                                         : ESP_ERR_INVALID_STATE;
             /* A UPS's report cache has been seen to wedge during a test (an
              * APC RS 1000G reported "on mains, 100%" for 15 minutes of a real
-             * outage mid-deep-test, 2026-09-27). VBUS only powers the UPS's
+             * outage mid-deep-test). VBUS only powers the UPS's
              * USB interface chip, not the test itself, which its own
              * controller runs regardless -- cycling it does not interrupt
              * the test, only the USB link, forcing a fresh read after the
@@ -3755,7 +3754,7 @@ esp_err_t ups_hid_start(void)
     /* 3 KB. 2 KB held for a UPS plugged in directly (~1 KB deepest, v0.08
      * memdiag), but overflowed on every boot of the hub build: enumerating a
      * hub and low-speed devices behind it runs deeper on this task
-     * (2026-10-11, rig board, "stack overflow in task usb_lib"). Rev B
+     * ("stack overflow in task usb_lib"). Rev B
      * supports a UPS behind a hub too, so every board keeps 3 KB. */
     if (xTaskCreate(usb_lib_task, "usb_lib", 3072, NULL, 6, NULL) != pdPASS) {
         return ESP_ERR_NO_MEM;
@@ -4014,7 +4013,7 @@ static bool port_cycle_start(void)
      * parked (see s_ctrl_parked), retried by the hardware for as long as the
      * UPS keeps NAKing. ESP-IDF's own power-off tests never do this at low
      * speed. A healthy UPS finishes its transfers in milliseconds, which is
-     * why 31 forced cycles on the bench never crashed.
+     * why 31 forced cycles in testing never crashed.
      *
      * So the standing interrupt transfer is cancelled first, while the port
      * can still halt its channel properly, and a parked control transfer must
@@ -4134,10 +4133,8 @@ static esp_err_t do_recover_body(bool port_cycle)
      * supply, so dropping VBUS does not disconnect it: no DEV_GONE, no
      * NEW_DEV. The map was then wiped below and nothing ever rebuilt it,
      * because only enumeration does -- the UPS stayed attached and was never
-     * polled again, until someone replugged it by hand. The first Rev A board
-     * did this to an APC Back-UPS RS 1000G on 2026-09-25, from both the
-     * page's button and the automatic recovery; the devkit has no load switch
-     * and could never have shown it.
+     * polled again, until someone replugged it by hand. An APC Back-UPS RS 1000G does
+     * this, from both the page's button and the automatic recovery.
      *
      * So if it is still here, close it and enumerate it again at the same
      * address: a fresh descriptor read, the map rebuilt, and whatever state
@@ -4210,7 +4207,7 @@ static int s_quiet_depth;            /* under s_quiet_lock */
  * is taken to be hung. Generous: a poll in progress can legitimately run 16
  * reports at CTRL_TIMEOUT_MS each, per UPS, before the queue is read.
  *
- * Hung is not hypothetical. On the rig (2026-10-11) ups_task logged "quiet:
+ * Hung is not hypothetical: ups_task has logged "quiet:
  * UPS USB traffic paused" and never ran again: ipipe_stop()'s
  * usb_host_endpoint_halt() waits in ESP-IDF's hcd_dwc.c with portMAX_DELAY
  * for a channel-halted interrupt, and that one never came. Every UPS went

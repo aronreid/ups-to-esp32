@@ -8,7 +8,7 @@
  * microlink_stop() blocks for up to fifteen seconds while its tasks wind
  * down, and doing that inside the default event loop would stall netmgr's own
  * reconnect handling -- the one thing on this board that must never stall.
- * (Up to 25 s see microlink_stop().)
+ * (Up to 25 s; see microlink_stop().)
  */
 #include "tailnet.h"
 #include "netmgr.h"
@@ -215,7 +215,7 @@ void tailnet_get(tailnet_status_t *out)
         if (ip) microlink_ip_to_str(ip, out->ip);
         out->peers = microlink_get_peer_count(s_ml);
     }
-    /* the node key's expiry from the netmap, so the page can
+    /* The node key's expiry from the netmap, so the page can
      * warn before the board drops off the tailnet. */
     if (s_ml) out->key_expiry = (long long)microlink_get_key_expiry(s_ml);
     xSemaphoreGive(s_lock);

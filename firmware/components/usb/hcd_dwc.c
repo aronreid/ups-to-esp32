@@ -281,7 +281,7 @@ uint32_t hcd_stray_chan_events(void)
     return s_stray_chan_events;
 }
 
-/* My UPS Pal patch (firmware/patches/usb-crash-note.patch). a
+/* My UPS Pal patch (firmware/patches/usb-crash-note.patch). A
  * buffer with no URB reached _buffer_parse()/_buffer_exec() on field boards,
  * through paths the stray guard above does not cover, and the backtrace alone
  * cannot say which pipe or what state its buffers were in. Just before those
@@ -318,7 +318,7 @@ static void IRAM_ATTR _crash_note(pipe_t *pipe, uint8_t site)
     crashlog_note_words(w);
 }
 
-/* My UPS Pal patch (firmware/patches/usb-trace.patch). on one
+/* My UPS Pal patch (firmware/patches/usb-trace.patch). On one
  * field board a buffer's URB was present when _buffer_parse() first looked
  * and gone a few instructions later, so the note above was never written.
  * Only _buffer_parse() clears it, and it runs under hcd_lock. To see what ran

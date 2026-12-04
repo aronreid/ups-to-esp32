@@ -395,7 +395,7 @@ static bool is_release_version(const char *v)
 }
 
 /* Dev and debug boards take what their channel offers without waiting for a
- * person. Not over a local build (a bench board being tested by hand), not
+ * person. Not over a local build (a board being tested by hand), not
  * while a fresh image is still on trial, and at most AUTO_TRIES_MAX times for
  * one release: an image that rolled back, or will not download, is left
  * offered on the page rather than retried forever. */

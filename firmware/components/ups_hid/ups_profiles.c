@@ -27,7 +27,7 @@ static void cps_fixup(hid_report_map_t *map)
 /*
  * Ported from Network UPS Tools' drivers/tripplite-hid.c (GPL-2.0-or-later),
  * which carries these per-product corrections from real units. NOT YET
- * MEASURED HERE: no Tripp Lite has been on this bench. The factors apply
+ * MEASURED HERE on a Tripp Lite unit. The factors apply
  * unchanged because NUT and this parser scale raw values the same way -- by
  * 10^(exponent - 7) for volts, VA and watts, 10^exponent for amps and hertz
  * (libhid.c's HIDUnits table against hid_unit_decimal_offset()) -- so a NUT
@@ -161,7 +161,7 @@ static void minuteman_a0a0(hid_report_map_t *map)
 }
 
 #define TL(pid_, fix_) { .vid = 0x09AE, .pid = (pid_), .name = "Tripp Lite", \
-    .note = "NUT tripplite-hid.c correction, not yet measured on this bench", .fixup = (fix_) }
+    .note = "NUT tripplite-hid.c correction, not yet measured here", .fixup = (fix_) }
 
 /* ---- Table ------------------------------------------------------------ */
 

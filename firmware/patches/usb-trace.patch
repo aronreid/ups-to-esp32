@@ -24,7 +24,7 @@ diff -ruN a/usb/hcd_dwc.c b/usb/hcd_dwc.c
      crashlog_note_words(w);
 +}
 +
-+/* My UPS Pal patch (firmware/patches/usb-trace.patch). on one
++/* My UPS Pal patch (firmware/patches/usb-trace.patch). On one
 + * field board a buffer's URB was present when _buffer_parse() first looked
 + * and gone a few instructions later, so the note above was never written.
 + * Only _buffer_parse() clears it, and it runs under hcd_lock. To see what ran

@@ -80,7 +80,7 @@ static void cache_put(uint32_t key, const rec_t *r)
  * (cache_utils.c, esp_task_stack_is_sane_cache_disabled). On Rev B the NUT
  * workers have such stacks, and a NUT client listing variables for a UPS
  * whose record was not cached yet restarted the board, over and over while
- * the client kept asking (Pi Rig, 2026-11-23). */
+ * the client kept asking. */
 static bool may_read_flash(void)
 {
     return esp_ptr_in_dram(esp_cpu_get_sp());

@@ -464,7 +464,7 @@ microlink_t *microlink_init(const microlink_config_t *config) {
 }
 
 /* upsa: task stacks in PSRAM (Rev B). The board's internal RAM ran out
- * with three UPSes and Tailscale (2026-10-09: "Failed to create coord task",
+ * with three UPSes and Tailscale ("Failed to create coord task",
  * no 12 KB block left). net_io, derp_tx, derp_rx and coord never write
  * flash -- a task whose stack is in PSRAM must not, as the cache is off
  * while flash is written -- so theirs go to PSRAM; wg_mgr saves peers to

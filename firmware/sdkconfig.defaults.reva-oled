@@ -3,7 +3,7 @@
 # fitted in J3, loaded AFTER sdkconfig.defaults, whose values it overrides:
 #   idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.reva-oled" ...
 #
-# This is a real, distributable target, not a bench-only flag on top of a
+# This is a real, distributable target, not a local-only flag on top of a
 # plain Rev A build. It carries its own BOARD_OTA_TARGET/BOARD_IMAGE_NAME
 # (board.h), so a plain Rev A board can never be offered it and a board
 # running it can never be silently offered a plain Rev A release that would

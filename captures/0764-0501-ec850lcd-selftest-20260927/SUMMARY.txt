@@ -25,13 +25,13 @@ test.battery.start.deep    (Test = 2)
 
 Conclusion: the EC850LCD accepts "deep" and runs its ordinary 10-second-class
 self-test. It has no runtime calibration reachable over USB. An earlier deep
-test by the owner the same day behaved the same way ("goes back on mains").
+test by hand the same day behaved the same way ("goes back on mains").
 
 Re-checked 17:20-17:25 (deep-test-usb-cycled.log), because the APC's reports
 were found to freeze during its deep test the same day. Deep sent; the UPS
 reported in progress for ~4.5 s, then passed, charge 100 -> 99 -> 100 within
 50 s. The UPS's USB was then power-cycled at 1 min and 3 min to force fresh
-reads: both times it came back OL, not discharging, at 100%. The owner also
+reads: both times it came back OL, not discharging, at 100%. The author also
 watched it return to mains within seconds. A hidden run-down would have shown
 here, as the APC's did (83% and discharging after 15 min).
 
@@ -41,7 +41,7 @@ Calibration" appears only in PowerPanel Business Edition.
 
 Second unit (at another site, Rev A board, v0.10-rc8,
 load 0%), deep test started from the web page at about 17:35 local, read
-from the owner's copies of the page:
+from the author's copies of the page:
   first copy   OL DISCHRG, "Battery test running", charge 99%, runtime 138 min
   ~2 min later OL, "Battery is charged and ready", 100%, last result "passed"
 Same short self-test. It ran long enough to be caught on the page, which

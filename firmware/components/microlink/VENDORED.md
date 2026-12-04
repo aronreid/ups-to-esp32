@@ -173,7 +173,8 @@ Control plane:
   TLS record boundary inside a header causes. A close part way through a
   payload is now an error (it was reported as "no data"). Host test:
   `tools/test/test_ml_read_full.py`.
-- `src/microlink.c`, `src/ml_coord.c`, `src/ml_derp.c`, `include/microlink.h`: the control and relay TCP connects go through
+- `src/microlink.c`, `src/ml_coord.c`, `src/ml_derp.c`, `include/microlink.h`:
+  the control and relay TCP connects go through
   `ml_connect_abortable()` (non-blocking, `select()` every 250 ms, leaves on
   `ML_EVT_SHUTDOWN_REQUEST`, 20 s limit); coord's wait for the relay also ends
   on the shutdown bit; `microlink_stop()` waits 25 s, was 15. When a task

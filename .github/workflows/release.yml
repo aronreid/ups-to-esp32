@@ -19,10 +19,10 @@
 # Signed updates. Every image is built with firmware/sdkconfig.defaults.signed,
 # so a board running it checks the signature of the next update against the
 # key its own image was signed with. This workflow has NO signing key and
-# refers to no secret for one: the key is on the owner's computer only. So the
+# refers to no secret for one: the key is kept offline. So the
 # images built here are UNSIGNED, and an unsigned app with the check compiled
 # in aborts at startup. The release is therefore made as a DRAFT, which no
-# board can see, and published only after the owner signs the images locally
+# board can see, and published only after the images are signed locally
 # and replaces them in the draft.
 name: release
 
@@ -95,7 +95,7 @@ jobs:
       # board identity for a VCC-first display module fitted in J3. Its own
       # build directory and sdkconfig, for the reason above. This is what
       # makes it safe to give this build to someone else instead of hand-
-      # flashing every board at a bench: a plain Rev A board can never be
+      # flashing every board: a plain Rev A board can never be
       # offered it, and it can never be silently downgraded to a plain Rev A
       # release that would leave its screen dark, because the OTA client
       # only ever compares an image against its own board identity.
@@ -120,7 +120,7 @@ jobs:
 
       # Rev B: the same tree with sdkconfig.defaults.revb layered on -- 16 MB
       # flash, octal PSRAM, its own partition table -- and Tailscale, which every
-      # Rev B release includes (owner, 2026-10-11; off on a board until a key is
+      # Rev B release includes (off on a board until a key is
       # entered on its page). Its own build directory and sdkconfig, for the
       # reason above. board.h refuses a Rev B build that did not load the overlay.
       - name: build Rev B
@@ -205,7 +205,7 @@ jobs:
             echo "::error::a release image has the Rev A OLED display option set outside the reva-oled target"
             exit 1
           fi
-          # A hub build reads several UPSes through a USB hub. It is a bench and
+          # A hub build reads several UPSes through a USB hub. It is an
           # internal test build ONLY (the hub build is never a
           # release): on the ESP32-S3 it needs a USB-host workaround and has
           # had very little testing. A release image reads exactly one UPS.
@@ -309,7 +309,7 @@ jobs:
       # A tag containing -rc is published as a PRERELEASE. GitHub's
       # /releases/latest excludes prereleases, and that is the endpoint every
       # device asks -- so a release candidate is invisible to the fleet by
-      # construction, and can be flashed to a bench board by hand without any
+      # construction, and can be flashed to a test board by hand without any
       # risk of a field device taking it.
       - name: is this a release candidate?
         id: rc
