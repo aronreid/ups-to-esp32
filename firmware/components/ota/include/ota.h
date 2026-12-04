@@ -9,8 +9,8 @@
  *
  * WHICH BINARY. Assets are named ups-adaptor-<target>.bin, and the target
  * comes from BOARD_OTA_TARGET. The two boards have different pin maps: a Rev A
- * image on a devkit drives GPIO4 as a VBUS enable that is not there, and a
- * devkit image on Rev A never raises VBUS at all, so the UPS never enumerates.
+ * image on a dev board drives GPIO4 as a VBUS enable that is not there, and a
+ * dev board image on Rev A never raises VBUS at all, so the UPS never enumerates.
  * An asset for this device's target must exist or nothing is installed.
  *
  * ROLLBACK. The new image is written to the unused slot and booted. It must

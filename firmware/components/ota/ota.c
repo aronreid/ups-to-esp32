@@ -586,13 +586,11 @@ static void do_install_gated(void)
     /* THE GATE THAT MATTERS. Read what the incoming image calls itself and
      * refuse anything that is not built for this board.
      *
-     * The asset filename is only a label. A release once carried a Rev A build
-     * under the devkit's filename -- the release workflow reused the first
-     * target's sdkconfig for the second -- and a devkit installed it and came
-     * up believing it had a load switch on GPIO4. Nothing downstream noticed,
-     * because every layer trusted the name. The image's own descriptor cannot
-     * be got wrong by a naming mistake, so that is what is checked, before a
-     * single byte is committed to the other slot. */
+     * The asset filename is only a label: an image built for one board under
+     * another board's filename would install and come up with the wrong pin
+     * map, and every layer that trusted the name would miss it. The image's
+     * own descriptor cannot be got wrong by a naming mistake, so that is what
+     * is checked, before a single byte is committed to the other slot. */
     esp_app_desc_t incoming;
     if (esp_https_ota_get_img_desc(h, &incoming) != ESP_OK) {
         esp_https_ota_abort(h);

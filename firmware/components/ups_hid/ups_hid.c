@@ -3537,8 +3537,8 @@ static void ups_task(void *arg)
          *
          * Without this the counter climbed on every poll with nothing plugged
          * in, crossed FAILURES_BEFORE_RESET within seconds, and left the
-         * device permanently "recovering": on the devkit an error logged
-         * forever, and on Rev A a load switch cycling VBUS on an empty
+         * device permanently "recovering": on a board without a load switch an
+         * error logged forever, and on Rev A a load switch cycling VBUS on an empty
          * connector every few minutes for as long as it is powered. A board
          * with no UPS attached should sit quietly and wait for one. */
         const bool have_dev = (s_dev != NULL);
@@ -4092,9 +4092,9 @@ static bool port_cycle_start(void)
  * and the UPS sits there attached and permanently unreadable until someone
  * unplugs it by hand -- a recovery that causes the fault it exists to clear.
  *
- * Invisible on the Freenove devkit, which has no load switch: board_vbus_cycle()
- * returns ESP_ERR_NOT_SUPPORTED immediately, so there is no window and no
- * re-enumeration. This is a Rev A-only defect found by reading, not running. */
+ * A board with no load switch never sees this: board_vbus_cycle() returns
+ * ESP_ERR_NOT_SUPPORTED immediately, so there is no window and no
+ * re-enumeration. */
 static esp_err_t do_recover_body(bool port_cycle);
 
 /* A crash in here is charged to the recovery, not left as "unrelated":
