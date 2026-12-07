@@ -629,6 +629,23 @@ static void captive_dns_task(void *arg)
     }
 }
 
+/* Station settings shared by every place that points the radio at a network.
+ *
+ * The ESP-IDF default is a fast scan: the station stops at the first access
+ * point that answers with the right SSID, scanning channels in order. With
+ * several APs on one SSID (a mesh, or plain roaming APs) that is usually the
+ * AP on the lowest channel, not the nearest one, and the board stays on it
+ * for as long as the link holds. Scanning every channel and sorting by signal
+ * picks the strongest AP at each (re)connect. The cost is a scan of all
+ * channels, about two seconds, only when joining. */
+static void sta_config_fill(wifi_config_t *wc, const char *ssid, const char *pass)
+{
+    strlcpy((char *)wc->sta.ssid, ssid, sizeof(wc->sta.ssid));
+    strlcpy((char *)wc->sta.password, pass, sizeof(wc->sta.password));
+    wc->sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    wc->sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+}
+
 /* The station interface, as IDF's default STA constructor makes it,
  * but with SLAAC left on only for the LAN with IPv6 turned on (lan false: the
  * setup AP's scan-and-join station never gets IPv6). */
@@ -770,8 +787,7 @@ esp_err_t netmgr_start(void)
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
     wifi_config_t wc = {0};
-    strlcpy((char *)wc.sta.ssid, ssid, sizeof(wc.sta.ssid));
-    strlcpy((char *)wc.sta.password, pass, sizeof(wc.sta.password));
+    sta_config_fill(&wc, ssid, pass);
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
@@ -840,8 +856,7 @@ esp_err_t netmgr_provision(const char *ssid, const char *pass, const netmgr_ipcf
         if (s_join == NETMGR_JOIN_TRYING || s_join == NETMGR_JOIN_OK) return ESP_ERR_INVALID_STATE;
 
         wifi_config_t wc = {0};
-        strlcpy((char *)wc.sta.ssid, ssid, sizeof(wc.sta.ssid));
-        strlcpy((char *)wc.sta.password, pass, sizeof(wc.sta.password));
+        sta_config_fill(&wc, ssid, pass);
         /* No disconnect first: in setup the station is never associated
          * except during a join, and a failed join has already let go. A
          * disconnect here would post an event that lands mid-attempt. */
