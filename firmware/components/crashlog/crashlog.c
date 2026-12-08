@@ -73,7 +73,7 @@ typedef struct {
  * vanish: the older image finds no record where it looks. So the offsets
  * and the size are pinned below, and the ring can never grow. The other
  * components' RTC variables come after this block; the firmware build checks
- * every RTC address (tools/test/check_rtc_layout.py). New crash data needs a
+ * every RTC address (.github/check_rtc_layout.py). New crash data needs a
  * new design, such as a second block with its own magic placed after all of
  * the existing ones. */
 typedef struct {

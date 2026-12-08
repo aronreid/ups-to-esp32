@@ -107,7 +107,7 @@ jobs:
         shell: bash
         run: |
           . $IDF_PATH/export.sh
-          python3 tools/test/check_rtc_layout.py ups-adaptor-reva.elf ups-adaptor-reva-oled.elf ups-adaptor-revb.elf
+          python3 .github/check_rtc_layout.py ups-adaptor-reva.elf ups-adaptor-reva-oled.elf ups-adaptor-revb.elf
       - name: gate -- rollback must be compiled in
         shell: bash
         run: |
