@@ -103,6 +103,11 @@ jobs:
             0x20000 firmware/build-revb/ups-adaptor-revb.bin
 
       # Gates: each one fails the release.
+      - name: gate -- RTC variables stay where older images read them
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          python3 tools/test/check_rtc_layout.py ups-adaptor-reva.elf ups-adaptor-reva-oled.elf ups-adaptor-revb.elf
       - name: gate -- rollback must be compiled in
         shell: bash
         run: |

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "crashlog.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -35,7 +36,6 @@ typedef struct {
     char     reason[56];
     uint32_t pc[DEPTH];
 } crash_rec_t;
-static RTC_NOINIT_ATTR crash_rec_t s_rec;
 
 /* The version of the image that is running, written at every boot. It
  * survives the panic's reset, so the next boot knows which build the
@@ -46,7 +46,6 @@ typedef struct {
     uint32_t magic;
     char     ver[32];
 } boot_ver_t;
-static RTC_NOINIT_ATTR boot_ver_t s_boot_ver;
 
 /* A component's own detail about the crash, set just before it panics
  * (crashlog_note_words(); today only the USB stack). */
@@ -54,7 +53,6 @@ typedef struct {
     uint32_t magic;
     uint32_t w[4];
 } crash_note_t;
-static RTC_NOINIT_ATTR crash_note_t s_note;
 
 /* The USB stack's last events before a crash (hcd_dwc.c _trace()): a
  * ring in RTC memory, so the next boot can log it. Slot numbers come
@@ -67,7 +65,33 @@ typedef struct {
     uint32_t next;                  /* entries written; the newest is next - 1 */
     uint32_t e[USBT_N][4];
 } usb_trace_t;
-static RTC_NOINIT_ATTR usb_trace_t s_usbt;
+
+/* All of the above in one block, in a fixed order. This layout is an
+ * interface between firmware versions, not a private detail: an update that
+ * panics during its trial is rolled back, and the OLDER image then reads
+ * these records to report the crash. Moving any of them makes that report
+ * vanish: the older image finds no record where it looks. So the offsets
+ * and the size are pinned below, and the ring can never grow. The other
+ * components' RTC variables come after this block; the firmware build checks
+ * every RTC address (tools/test/check_rtc_layout.py). New crash data needs a
+ * new design, such as a second block with its own magic placed after all of
+ * the existing ones. */
+typedef struct {
+    usb_trace_t  usbt;      /* 0x000 */
+    crash_note_t note;      /* 0x308 */
+    boot_ver_t   boot_ver;  /* 0x31c */
+    crash_rec_t  rec;       /* 0x340 */
+} crash_rtc_t;
+_Static_assert(offsetof(crash_rtc_t, usbt) == 0x000, "RTC crash layout is pinned across versions");
+_Static_assert(offsetof(crash_rtc_t, note) == 0x308, "RTC crash layout is pinned across versions");
+_Static_assert(offsetof(crash_rtc_t, boot_ver) == 0x31c, "RTC crash layout is pinned across versions");
+_Static_assert(offsetof(crash_rtc_t, rec) == 0x340, "RTC crash layout is pinned across versions");
+_Static_assert(sizeof(crash_rtc_t) == 0x3a0, "RTC crash layout is pinned across versions");
+static RTC_NOINIT_ATTR crash_rtc_t s_crash_rtc;
+#define s_usbt     (s_crash_rtc.usbt)
+#define s_note     (s_crash_rtc.note)
+#define s_boot_ver (s_crash_rtc.boot_ver)
+#define s_rec      (s_crash_rtc.rec)
 static uint32_t s_usbt_next;
 static usb_trace_t *s_usbt_saved;   /* from the crashed boot, until printed */
 
@@ -177,6 +201,23 @@ void crashlog_init(void)
         } else {
             snprintf(s_last + n, sizeof(s_last) - n, " (%s)", known ? s_boot_ver.ver : now);
         }
+        ESP_LOGE(TAG, "last boot crashed: %s", s_last);
+        if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+            nvs_set_str(h, NVS_KEY, s_last);
+            nvs_commit(h);
+            nvs_close(h);
+        }
+    } else if (panicked) {
+        /* The last boot crashed but left no record this image can read:
+         * usually a different version crashed (an update on trial, then
+         * rolled back) with its records somewhere else. Say so, rather than
+         * keep reporting an older crash as the last one. */
+        const char *why = rr == ESP_RST_PANIC    ? "Panic"
+                        : rr == ESP_RST_INT_WDT  ? "Interrupt watchdog"
+                        : rr == ESP_RST_TASK_WDT ? "Task watchdog"
+                        :                          "Watchdog";
+        snprintf(s_last, sizeof(s_last), "%s, no crash record (written by another version?) (now on %s)",
+                 why, esp_app_get_description()->version);
         ESP_LOGE(TAG, "last boot crashed: %s", s_last);
         if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
             nvs_set_str(h, NVS_KEY, s_last);
