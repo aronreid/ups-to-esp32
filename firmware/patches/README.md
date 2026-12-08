@@ -8,7 +8,7 @@ apply again on a newer IDF.
   `firmware/components/usb`. The patches apply in this order:
   `usb-ep0-abort.patch`, then `usb-stray-chan-guard.patch`, then
   `usb-halt-error-wake.patch`, then `usb-enum-report.patch`, then
-  `usb-crash-note.patch`, then `usb-trace.patch`.
+  `usb-crash-note.patch`, then `usb-trace.patch`, then `usb-urb-snap.patch`.
 - lwIP, the network stack (`lwip-*.patch`, see *lwIP* at the end): only the two
   changed source files are carried, in `firmware/lwip-patched`.
 
@@ -79,7 +79,7 @@ the interrupt handler about to panic.
 
 ## usb-trace.patch
 
-Records the host controller driver's last 32 buffer and pipe events (fill,
+Records the host controller driver's last 48 buffer and pipe events (fill,
 execute, channel interrupt, parse, flush, halt, clear, a stray interrupt
 ignored, and a control transfer abandoned) in a ring that crashlog keeps in
 RTC memory across a panic. After a crash the next boot prints them as
@@ -88,7 +88,21 @@ with the sequence of events that led to it. It also reads a buffer's transfer
 pointer a second time before the parse assert: if it was present at the first
 read and gone at the second, the crash note says so (site 13). The hook is a
 weak function, so the stack does not depend on crashlog. Each event costs a
-few dozen instructions; the ring is 512 bytes of RTC memory.
+few dozen instructions; the ring is 768 bytes of RTC memory.
+
+## usb-urb-snap.patch
+
+A buffer's transfer pointer has been seen present on one read and gone on the
+next, two instructions later, inside the interrupt handler with the driver's
+lock held. Nothing in the driver writes it there. When the read the parse
+assert makes finds it gone, the driver now puts a raw snapshot into the trace
+ring before the assert fires (site 14, printed as hex): the buffer's address,
+the pointer seen before, one more read to see whether it came back, the CPU
+cycles between the reads, the 52 bytes around the buffer, the transfer it
+held and its first three descriptors. The crash note says site 14. A run of
+words overwritten in a transfer-like pattern points at a DMA write out of
+bounds; a single word that reads back correctly on the next read points at
+the hardware. Pointers are followed only into RAM, and it only copies.
 
 ## Checking the copy
 

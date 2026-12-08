@@ -1,0 +1,97 @@
+--- a/usb/hcd_dwc.c
++++ b/usb/hcd_dwc.c
+@@ -18,6 +18,7 @@
+ #include "esp_log.h"
+ #include "esp_timer.h"
+ #include "esp_cpu.h"
++#include "esp_memory_utils.h"   /* My UPS Pal patch (usb-urb-snap.patch) */
+ 
+ #include "soc/soc_caps.h"
+ #include "soc/usb_dwc_periph.h"
+@@ -353,8 +354,64 @@
+ void IRAM_ATTR hcd_trace_mark(uint8_t site)
+ {
+     _trace(NULL, site, 0);
++}
++
++/* My UPS Pal patch (usb-urb-snap.patch). The buffer's URB has been seen to
++ * read as set and then as NULL two instructions later, inside the interrupt
++ * handler with hcd_lock held. Before the assert fires, this puts raw words
++ * into the trace ring (site 14, printed as hex): where the block is, the URB
++ * seen before, a fourth read (did it come back?), the cycles between the
++ * reads, the memory around the block, the URB's transfer and the first
++ * descriptors. A word overwritten with a DMA-like pattern points at a
++ * transfer writing out of bounds; a lone word that reads back correctly
++ * points at the hardware. Only copies; a pointer is followed only if it
++ * points into RAM. Slots: raw02/raw03 (gone at read 2 or 3): block, URB seen,
++ * read 4; raw0f: cycles read 2 to 3, read 3 to 4, the pipe; raw0e: both
++ * buffers, the descriptor list; raw10-14: 16 bytes before the block, the
++ * block, 16 bytes after; raw20-21: the URB's data_buffer, data_buffer_size,
++ * num_bytes, actual_num_bytes, status, hcd_ptr; raw30-31: three QTDs. */
++static void IRAM_ATTR _raw(uint8_t idx, uint32_t a, uint32_t b, uint32_t c)
++{
++    crashlog_usb_trace(((uint32_t)14 << 24) | ((uint32_t)esp_cpu_get_core_id() << 15) | idx, a, b, c);
+ }
+ 
++static bool IRAM_ATTR _in_ram(const void *p)
++{
++    return p && ((uintptr_t)p & 3) == 0 && (esp_ptr_internal(p) || esp_ptr_external_ram(p));
++}
++
++static void IRAM_ATTR _raw_words(uint8_t idx, const uint32_t *p, int n)
++{
++    for (int i = 0; i < n; i += 3, idx++) {
++        _raw(idx, p[i], i + 1 < n ? p[i + 1] : 0, i + 2 < n ? p[i + 2] : 0);
++    }
++}
++
++static void IRAM_ATTR _urb_snap(pipe_t *pipe, dma_buffer_block_t *blk, urb_t *seen, uint8_t lost_at,
++                                uint32_t cc_seen, uint32_t cc_lost)
++{
++    urb_t *again = *(urb_t *volatile *)&blk->urb;   /* read 4 */
++    uint32_t cc_again = esp_cpu_get_cycle_count();
++    if (!crashlog_usb_trace) {
++        return;
++    }
++    _raw(0x00 | lost_at, (uint32_t)blk, (uint32_t)seen, (uint32_t)again);   /* raw02 or raw03 */
++    _raw(0x0f, cc_lost - cc_seen, cc_again - cc_lost, (uint32_t)pipe);
++    _raw(0x0e, (uint32_t)pipe->buffers[0], (uint32_t)pipe->buffers[1], (uint32_t)blk->xfer_desc_list);
++    /* 16 bytes before the block, the block, 16 bytes after: 13 words. */
++    if (_in_ram((const uint8_t *)blk - 16)) {
++        _raw_words(0x10, (const uint32_t *)((const uint8_t *)blk - 16), 4 + (int)(sizeof(*blk) / 4) + 4);
++    }
++    if (_in_ram(seen)) {
++        const usb_transfer_t *t = &seen->transfer;
++        _raw(0x20, (uint32_t)t->data_buffer, (uint32_t)t->data_buffer_size, (uint32_t)t->num_bytes);
++        _raw(0x21, (uint32_t)t->actual_num_bytes, (uint32_t)t->status, (uint32_t)seen->hcd_ptr);
++    }
++    if (_in_ram(blk->xfer_desc_list)) {
++        _raw_words(0x30, (const uint32_t *)blk->xfer_desc_list, 6);  /* three 8-byte QTDs */
++    }
++}
++
+ // ------------------------------------------------- Forward Declare ---------------------------------------------------
+ 
+ // --------------------- Cache sync ------------------------
+@@ -2678,10 +2735,20 @@
+     }
+     /* My UPS Pal patch (usb-trace.patch): read again, as the assert does. If
+      * it is gone now, something changed it under hcd_lock (site 13). */
+-    if (*(urb_t *volatile *)&buffer_to_parse->urb == NULL) {
++    uint32_t cc_seen = esp_cpu_get_cycle_count();   /* My UPS Pal patch (usb-urb-snap.patch) */
++    urb_t *seen = *(urb_t *volatile *)&buffer_to_parse->urb;
++    if (seen == NULL) {
+         _trace(pipe, 13, 0);
+         _crash_note(pipe, 13);
+     }
++    /* My UPS Pal patch (usb-urb-snap.patch): the read the assert makes, made
++     * explicit, and a snapshot if it finds nothing (site 14). */
++    urb_t *now = *(urb_t *volatile *)&buffer_to_parse->urb;
++    if (now == NULL) {
++        uint32_t cc_lost = esp_cpu_get_cycle_count();
++        _urb_snap(pipe, buffer_to_parse, seen, seen ? 3 : 2, cc_seen, cc_lost);
++        _crash_note(pipe, 14);
++    }
+     assert(buffer_to_parse->urb != NULL);
+     bool is_in = pipe->ep_char.bEndpointAddress & USB_B_ENDPOINT_ADDRESS_EP_DIR_MASK;
+     int mps = pipe->ep_char.mps;

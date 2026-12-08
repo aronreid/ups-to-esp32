@@ -59,9 +59,9 @@ static RTC_NOINIT_ATTR crash_note_t s_note;
 /* The USB stack's last events before a crash (hcd_dwc.c _trace()): a
  * ring in RTC memory, so the next boot can log it. Slot numbers come
  * from a counter in ordinary RAM (atomic instructions do not work on RTC
- * memory); the RTC copy of the counter is only for reading back. 512 bytes of
+ * memory); the RTC copy of the counter is only for reading back. 768 bytes of
  * RTC slow memory; nothing in DRAM unless a crash left a trace to print. */
-#define USBT_N 32
+#define USBT_N 48
 typedef struct {
     uint32_t magic;
     uint32_t next;                  /* entries written; the newest is next - 1 */
@@ -228,6 +228,14 @@ void crashlog_usb_trace_print(void)
     uint32_t prev_t = 0;
     for (uint32_t k = 0; k < n; k++) {
         const uint32_t *e = t->e[(t->next - n + k) % USBT_N];
+        if ((e[0] >> 24) == 14) {
+            /* Raw words the USB stack saved just before an assert
+             * (usb-urb-snap.patch): a slot number, then three words. */
+            ESP_LOGE(TAG, "usbtrace %02lu: s14 c%lu raw%02lx %08lx %08lx %08lx",
+                     (unsigned long)k, (unsigned long)((e[0] >> 15) & 1), (unsigned long)(e[0] & 0xFF),
+                     (unsigned long)e[1], (unsigned long)e[2], (unsigned long)e[3]);
+            continue;
+        }
         /* site, endpoint, core, pipe state, event; buffer control word; per
          * buffer (low half buffer 0): bit0 urb, bit1 executing, bit2 canceled,
          * bits 8-15 stop index; us since the previous line. Each line has its
