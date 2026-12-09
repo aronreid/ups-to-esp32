@@ -233,8 +233,32 @@ static bool format_inner(ups_vars_state_t *st, const ups_vartab_row_t *r, const 
         if (st->cps_scale) cps_freq_decide(st, v, o);
         return fmt_num(r->name, st->freq_scale[o] * v, 1, out, cap);
     }
+    case VCONV_TEMP_NOSENSOR:              /* vertiv_temperature_fun */
+        if (v >= 65534 || v <= 0) return false;
+        return fmt_num(r->name, v, 1, out, cap);
     case VCONV_STRINGID:
     default:
         return false;
     }
+}
+
+void ups_vars_split_model(uint16_t vid, const char *product, char *model, size_t model_cap,
+                          char *fw, size_t fw_cap)
+{
+    if (fw_cap) fw[0] = '\0';
+    if (!model_cap) return;
+    const char *at = vid == 0x051D ? strstr(product, "FW:") : NULL;
+    if (!at) {
+        snprintf(model, model_cap, "%s", product);
+        return;
+    }
+    size_t mlen = (size_t)(at - product);
+    while (mlen && product[mlen - 1] == ' ') mlen--;
+    snprintf(model, model_cap, "%.*s", (int)mlen, product);
+    const char *f = at + 3;
+    while (*f == ' ') f++;
+    const char *usb = strstr(f, "USB FW:");
+    size_t flen = usb ? (size_t)(usb - f) : strlen(f);
+    while (flen && f[flen - 1] == ' ') flen--;
+    if (fw_cap) snprintf(fw, fw_cap, "%.*s", (int)flen, f);
 }

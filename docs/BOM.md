@@ -9,7 +9,7 @@ quantity 10 and they move: treat them as an order of magnitude, not a quote.
 | Ref | Part | LCSC | Qty 10 | Ext |
 |---|---|---|---|---|
 | U1 | ESP32-S3-WROOM-1-**N4** | `C2913197` | $2.93 | $2.93 |
-| U2 | CH340C, WCH (`C7464026` is the same part under a newer listing if `C84681` shows as discontinued) | `C84681` | $0.50 | $0.50 |
+| U2 | CH340C, WCH (`C84681` is the same part under the older listing JLC calls discontinued) | `C7464026` | $0.50 | $0.50 |
 | U3 | **AP2114H**-3.3TRG1 SOT-223, 450 mV dropout | `C150716` | $0.062 | $0.06 |
 | U4 | **AP2171W**G-7 SOT-23-5, active-high enable | `C110466` | $0.092 | $0.09 |
 | D1, D2 | USBLC6-2SC6 SOT-23-6, ST | `C7519` | $0.176 | $0.35 |

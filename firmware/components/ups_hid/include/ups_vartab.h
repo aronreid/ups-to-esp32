@@ -35,6 +35,7 @@ typedef enum {
     VCONV_CPS_BATTCHARGE, /* clamped to 100 */
     VCONV_CPS_INFREQ,     /* x0.1 when it reads in tenths of a hertz */
     VCONV_CPS_OUTFREQ,
+    VCONV_TEMP_NOSENSOR,  /* vertiv-hid.c: 65534 and up, or 0 and below, is no reading */
 } ups_vconv_t;
 
 /* How often NUT reads it: every poll, now and then, or once at enumeration. */

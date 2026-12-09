@@ -20,6 +20,15 @@
  * strings (NULL if unknown): some of NUT's claims depend on them. */
 int  ups_vars_sub_for(uint16_t vid, uint16_t pid, const char *vendor, const char *product);
 
+/* An APC's USB product string carries its firmware after the model:
+ * "Back-UPS ES 650G1 FW:906.W1 .D", sometimes with "USB FW:..." after that.
+ * As NUT's apc-hid.c apc_format_model() does: the model is the part before
+ * " FW:", the firmware the part after it, up to " USB FW:". Only for APC
+ * (0x051D); anything else, or a string without "FW:", is copied unchanged
+ * with fw empty. */
+void ups_vars_split_model(uint16_t vid, const char *product, char *model, size_t model_cap,
+                          char *fw, size_t fw_cap);
+
 /* Is field `f` of `map` the one row `r` names: same usage, same full path? */
 bool ups_vars_row_matches(const hid_report_map_t *map, const hid_field_t *f,
                           const ups_vartab_row_t *r);

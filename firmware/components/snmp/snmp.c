@@ -217,7 +217,8 @@ static void build_view(snmp_view_t *v, const snmp_cfg_t *c)
     int64_t now = esp_timer_get_time();
     if (live) { s_seen_ups = true; s_stale_since_us = 0; }
     else if (!s_stale_since_us) s_stale_since_us = now ? now : 1;
-    ups_hid_var_find("ups.firmware", fw, sizeof(fw));
+    if (!ups_hid_var_find("ups.firmware", fw, sizeof(fw)))
+        snprintf(fw, sizeof(fw), "%s", d->firmware);   /* an APC's, from its product string */
     snmp_extra_t x = {
         .nut_status  = status,
         .stale       = !live,

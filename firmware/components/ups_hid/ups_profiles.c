@@ -160,6 +160,67 @@ static void minuteman_a0a0(hid_report_map_t *map)
     }
 }
 
+/* ---- Vertiv GXT5 and EcoFlow: runtime in minutes ---------------------- */
+/* RunTimeToEmpty is in seconds by the HID spec; these send minutes. NUT
+ * multiplies by 60 in vertiv-hid.c (vertiv_runtime_fun: a GXT5 at full
+ * charge and 9% load sends 36-38) and ecoflow-hid.c. Done here, as a
+ * physical scale, so the page and MQTT get seconds as well as NUT. */
+static void runtime_in_minutes(hid_report_map_t *map)
+{
+    for (size_t i = 0; i < map->count; i++) {
+        hid_field_t *f = &map->fields[i];
+        if (f->usage_page != BAT || f->usage != 0x68 || f->bit_size == 1) continue;
+        if (!f->has_phys) { f->has_phys = true; f->phys_scale = 1.0f; f->phys_offset = 0.0f; }
+        f->phys_scale *= 60.0f;
+        f->phys_offset *= 60.0f;
+    }
+}
+
+/* Vertiv GXT5 (10af:1000; NUT vertiv-hid.c vertiv_fix_report_desc). Some
+ * Volt-unit items carry Unit Exponent 5 where 7 gives volts: a 40 V battery
+ * read 0.4 and 239 V mains 2.39. Exponent 5 -> 7 is a decimal shift of +2.
+ * Gated on that exact declaration, so a corrected unit is untouched. */
+static void vertiv_gxt5(hid_report_map_t *map)
+{
+    runtime_in_minutes(map);
+    for (size_t i = 0; i < map->count; i++) {
+        hid_field_t *f = &map->fields[i];
+        if (f->bit_size > 1 && f->unit == 0x00F0D121u && f->unit_exponent == 5) {
+            f->decimal_shift = (int8_t)(f->decimal_shift + 2);
+            f->unit_exponent = 7;
+        }
+    }
+}
+
+/* ---- GoldenMate (iDowell) LiFePO4 packs -------------------------------- */
+/* Ported from NUT's drivers/idowell-hid.c, idowell_fix_status_usage(). Feature
+ * report 1 declares seven 1-bit PresentStatus flags, but selects the Battery
+ * System page for ACPresent and never switches back, so Good (0x84:0x61) and
+ * ShutdownImminent (0x84:0x69) are declared as 0x85:0x61 and 0x85:0x69,
+ * AtRateTimeToEmpty and AverageTimeToEmpty: run-time counters, meaningless as
+ * single bits, and ignored. Put them back on the Power Device page. Scoped as
+ * NUT scopes it: report 1, Feature, 1 bit, directly under PresentStatus, so a
+ * pack with corrected firmware, or any other device on the shared Phoenixtec
+ * ID, is left alone. Checked against
+ * captures/nut-issues/075d-0300-smart-battery-291b.hex. */
+#define HID_USAGE_PRESENT_STATUS ((uint32_t)HID_PAGE_POWER_DEVICE << 16 | 0x02)
+
+static void idowell_status_usage(hid_report_map_t *map)
+{
+    for (size_t i = 0; i < map->count; i++) {
+        hid_field_t *f = &map->fields[i];
+        if (f->report_id != 1 || f->item_type != HID_ITEM_FEATURE || f->bit_size != 1 ||
+            f->usage_page != BAT || (f->usage != 0x61 && f->usage != 0x69) ||
+            f->path >= map->path_count) {
+            continue;
+        }
+        const hid_path_t *p = &map->paths[f->path];
+        if (p->depth && p->node[p->depth - 1] == HID_USAGE_PRESENT_STATUS) {
+            f->usage_page = PWR;
+        }
+    }
+}
+
 #define TL(pid_, fix_) { .vid = 0x09AE, .pid = (pid_), .name = "Tripp Lite", \
     .note = "NUT tripplite-hid.c correction, not yet measured here", .fixup = (fix_) }
 
@@ -206,6 +267,37 @@ static const ups_profile_t s_profiles[] = {
         .note  = "NUT tripplite-hid.c minuteman_a0a0_fix_report_desc: volts, "
                  "hertz and amperes declared with exponent 1 but sent in tenths",
         .fixup = minuteman_a0a0,
+    },
+    {
+        .vid   = 0x10AF,
+        .pid   = 0x1000,
+        .name  = "Vertiv",
+        .note  = "NUT vertiv-hid.c: runtime in minutes, Volt exponent 5 for 7",
+        .fixup = vertiv_gxt5,
+    },
+    {
+        .vid   = 0x3746,
+        .pid   = 0xFFFF,
+        .name  = "EcoFlow",
+        .note  = "NUT ecoflow-hid.c: runtime in minutes",
+        .fixup = runtime_in_minutes,
+    },
+    /* GoldenMate packs: their own ID, and the Phoenixtec ID they share with
+     * other makers (the fixup checks the descriptor, not just the ID). */
+    {
+        .vid   = 0x075D,
+        .pid   = 0x0300,
+        .name  = "GoldenMate",
+        .note  = "NUT idowell-hid.c idowell_fix_status_usage: Good and "
+                 "ShutdownImminent declared on the Battery System page",
+        .fixup = idowell_status_usage,
+    },
+    {
+        .vid   = 0x06DA,
+        .pid   = 0xFFFF,
+        .name  = "Phoenixtec",
+        .note  = "GoldenMate status-page fix; does nothing on other units",
+        .fixup = idowell_status_usage,
     },
     /* Nothing for APC (0x051D). A Back-UPS RS 1000G was captured and parses
      * correctly on the generic path, which is the intended outcome. Same

@@ -106,8 +106,8 @@ static inline const char *nut_find_line(const char *text, const char *want)
 
 /* Split a command line into at most `max` words, in place, honouring
  * "quoted strings" (SET VAR carries values with spaces, and clients quote a
- * USERNAME or PASSWORD). Inside quotes a backslash escapes the next
- * character, as NUT writes them (nut_quote above): \" is a quote and \\ a
+ * USERNAME or PASSWORD). A backslash escapes the next character, inside
+ * quotes or not, as NUT writes them (nut_quote above): \" is a quote and \\ a
  * backslash. Unescaping in place is safe, the result is never longer. */
 static inline int nut_split(char *line, char *argv[], int max)
 {
@@ -127,9 +127,18 @@ static inline int nut_split(char *line, char *argv[], int max)
             *w = '\0';
             continue;
         }
-        argv[argc++] = p;
-        while (*p && *p != ' ' && *p != '\t') p++;
-        if (*p) *p++ = '\0';
+        /* Outside quotes a backslash still takes the next character as it
+         * is, as upsd reads a line (parseconf.c). Current NUT clients rely on
+         * it: they quote a USERNAME or PASSWORD only for a space or an "=",
+         * and otherwise send "p\#ss" for p#ss. */
+        char *w = p;
+        argv[argc++] = w;
+        while (*p && *p != ' ' && *p != '\t') {
+            if (*p == '\\' && p[1]) p++;
+            *w++ = *p++;
+        }
+        if (*p) p++;
+        *w = '\0';
     }
     return argc;
 }

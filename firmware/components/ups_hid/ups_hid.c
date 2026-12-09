@@ -23,6 +23,7 @@
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_rom_sys.h"
 #include "esp_heap_caps.h"
 #include "esp_attr.h"
 #include "esp_system.h"
@@ -153,6 +154,13 @@ static ups_stuck_req_t s_stuck[UPS_STUCK_N];
 static uint32_t        s_stuck_n;               /* entries written, ever */
 static uint32_t        s_ctrl_answered;         /* since the attach */
 static int64_t         s_ctrl_prev_us;          /* last control request sent */
+/* The least time from one control request's answer to the next request, 0
+ * for none. CyberPower 0764:0501 units can refuse a request sent within
+ * about 100 us of their previous answer, and after a run of refusals stop
+ * answering until a USB reset: NUT's cps-hid.c sets 100 us for them
+ * (usb_request_min_gap_us, NUT issue #3808). Set per attachment. */
+static uint32_t        s_ctrl_gap_us;
+static int64_t         s_ctrl_end_us;           /* last answer, 0 if none */
 static int64_t         s_stuck_sent_us;         /* the newest entry's send time */
 
 static ups_stuck_req_t *stuck_newest(void)
@@ -363,6 +371,7 @@ static void vars_clear(void);
 
 static void ctrl_cb(usb_transfer_t *xfer)
 {
+    s_ctrl_end_us = esp_timer_get_time();      /* runs in ups_task, from handle_events */
     xSemaphoreGive((SemaphoreHandle_t)xfer->context);
 }
 
@@ -558,6 +567,10 @@ static bool ctrl_pipe_free(void)
 static bool ctrl_run(usb_transfer_t *xfer)
 {
     xSemaphoreTake(s_ctrl_done, 0);         /* nothing else is in flight */
+    if (s_ctrl_gap_us && s_ctrl_end_us) {
+        int64_t since = esp_timer_get_time() - s_ctrl_end_us;
+        if (since >= 0 && since < (int64_t)s_ctrl_gap_us) esp_rom_delay_us((uint32_t)(s_ctrl_gap_us - since));
+    }
     int64_t sent_us = esp_timer_get_time();
     int64_t prev_us = s_ctrl_prev_us;
     if (usb_host_transfer_submit_control(s_client, xfer) != ESP_OK) return false;
@@ -1705,6 +1718,8 @@ static bool enumerate(void)
      * from the last attachment. */
     s_ctrl_answered = 0;
     s_ctrl_prev_us = 0;
+    s_ctrl_end_us = 0;
+    s_ctrl_gap_us = 0;                      /* set below, once the ID is known */
     s_ipipe_last_us = 0;
     esp_err_t oerr = usb_host_device_open(s_client, s_dev_addr, &s_dev);
     if (oerr != ESP_OK) {
@@ -1744,8 +1759,18 @@ static bool enumerate(void)
     ups_data_reset(&local);
     local.vid = dd->idVendor;
     local.pid = dd->idProduct;
+    /* Before the string reads, which are control requests too (NUT applies
+     * it as soon as a subdriver claims the device). */
+    s_ctrl_gap_us = (local.vid == 0x0764 && local.pid == 0x0501) ? 100 : 0;
     read_string(dd->iManufacturer, local.mfr, sizeof(local.mfr));
-    read_string(dd->iProduct, local.model, sizeof(local.model));
+    {
+        /* Read whole, then split: an APC's string runs past model[] with its
+         * firmware on the end ("Back-UPS BX1600MI FW:378600G -302202G"). */
+        char product[64];
+        read_string(dd->iProduct, product, sizeof(product));
+        ups_vars_split_model(local.vid, product, local.model, sizeof(local.model),
+                             local.firmware, sizeof(local.firmware));
+    }
     read_string(dd->iSerialNumber, local.serial, sizeof(local.serial));
     identity_keep(&local);
 

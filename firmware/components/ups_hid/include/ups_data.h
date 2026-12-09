@@ -76,6 +76,8 @@ typedef struct {
     char     mfr[32];
     char     model[32];
     char     serial[32];
+    /* An APC's firmware, split off its product string (ups_vars_split_model). */
+    char     firmware[24];
     uint16_t vid;
     uint16_t pid;
 

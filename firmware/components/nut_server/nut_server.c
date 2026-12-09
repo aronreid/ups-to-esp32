@@ -329,6 +329,7 @@ static int build_vars(const ups_data_t *d, char *buf, size_t cap)
     n += emit_str(buf + n, cap - n, "ups.mfr", d->mfr);
     n += emit_str(buf + n, cap - n, "ups.model", d->model);
     n += emit_str(buf + n, cap - n, "ups.serial", d->serial);
+    if (d->firmware[0] && !in_table("ups.firmware")) n += emit_str(buf + n, cap - n, "ups.firmware", d->firmware);
     n += emit_str(buf + n, cap - n, "ups.status", status);
     {
         char st[64], alarm[200];
