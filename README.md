@@ -1,4 +1,4 @@
-# My UPS Pal <img src="docs/img/flag-ca.svg" height="22" alt="Canadian flag">
+# My UPS Pal: ESP32 NUT server for USB UPSes <img src="docs/img/flag-ca.svg" height="22" alt="Canadian flag">
 
 [![Licence: GPL-3.0-or-later](https://img.shields.io/badge/firmware-GPL--3.0--or--later-blue)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/aronreid/ups-to-esp32?label=latest%20release)](../../releases)
@@ -10,6 +10,9 @@ card that costs more than the UPS.**
 Plug it into the UPS's USB port and this ESP32-S3 board is a Network UPS Tools (NUT) server on TCP 3493. Home
 Assistant, Synology, TrueNAS, unraid, Proxmox and `upsmon` connect to it the way they connect to
 `upsd`, because that is what it is.
+
+It runs on the [My UPS Pal board](https://myupspal.com/?utm_source=github&utm_medium=readme) or on any
+ESP32-S3 with USB host that you already have: see [Dev boards](docs/dev-board.md).
 
 <p align="center">
   <img src="docs/img/ui-desktop.png" width="720" alt="The board's web page: battery gauge, live readings and the UPS's controls">
