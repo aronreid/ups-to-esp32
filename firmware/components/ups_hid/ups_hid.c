@@ -65,7 +65,10 @@ _Static_assert(STATUS_HOLD_UNKNOWN == (uint32_t)UPS_STATUS_UNKNOWN,
 #define RECOVERY_BACKOFF_MAX_US (300LL * 1000 * 1000)
 
 static ups_data_t       s_data;
-static EXT_RAM_BSS_ATTR hid_report_map_t s_map;   /* PSRAM where there is some: see s_report_desc */
+/* The attached UPS's parsed descriptor, holding only the fields it has
+ * (map_parse()); NULL when none is parsed. Owned by ups_task: allocated,
+ * freed and read nowhere else, so it needs no lock (do_recover_body()). */
+static hid_report_map_t *s_map;
 static SemaphoreHandle_t s_lock;
 
 /* Kept outside ups_data_t because ups_hid_recover() resets that wholesale. */
@@ -286,6 +289,7 @@ static uint8_t                  s_intr_out_ep;      /* interrupt OUT, 0 if none 
  * on these report IDs. The rest of its state is with NUT's variables. */
 static bool                     s_mb;
 static uint8_t                  s_mb_to, s_mb_from;
+static bool mb_store_get(void);
 static tl_config_t              s_tl;
 /* EXT_RAM_BSS_ATTR: in PSRAM on a board that has it (it is a no-op without
  * CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY, so Rev A keeps them internal).
@@ -1707,6 +1711,44 @@ static void str_cache_put(const ups_vartab_row_t *row, const char *v)
 
 /* Open the attached device, claim its HID interface, fetch and parse the
  * report descriptor. Returns true when the device is ready to poll. */
+/* Drop the parsed map. Everything derived from it (the poll plan,
+ * s_date_field, the variable slots) points into it: callers clear those too. */
+static void map_free(void)
+{
+    free(s_map);
+    s_map = NULL;
+}
+
+/* Parse into a full-size map (11 KB), then shrink it in place to the fields
+ * this UPS has: about 5.6 KB for an APC Back-UPS (86 fields), 8.9 KB for the
+ * largest seen (189). The full size is needed only while parsing. PSRAM
+ * where there is some, as the static map was. False if there is no memory
+ * for the parse: enumerate() then fails and is retried with backoff, rather
+ * than leaving the UPS attached with no fields. */
+static bool map_parse(const uint8_t *desc, size_t len, uint16_t vid, uint16_t pid)
+{
+    map_free();
+    hid_report_map_t *m = heap_caps_malloc_prefer(sizeof(*m), 2,
+                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+                                                  MALLOC_CAP_8BIT);
+    if (!m) {
+        ESP_LOGE(TAG, "no memory to read the report descriptor (%u bytes)",
+                 (unsigned)sizeof(*m));
+        return false;
+    }
+    hid_parse_report_descriptor(desc, len, m);
+    hid_apply_quirks(m, vid, pid);
+    size_t used = hid_map_used_size(m);
+    /* Shrinking keeps the block where it is; if it ever cannot, the
+     * full-size one is kept and works the same. */
+    hid_report_map_t *small = heap_caps_realloc(m, used, MALLOC_CAP_8BIT);
+    s_map = small ? small : m;
+    ESP_LOGI(TAG, "report map: %u fields, %u bytes kept of %u",
+             (unsigned)s_map->count, (unsigned)(small ? used : sizeof(*m)),
+             (unsigned)sizeof(*m));
+    return true;
+}
+
 static bool enumerate(void)
 {
     s_enum_final = false;
@@ -1839,8 +1881,7 @@ static bool enumerate(void)
     }
     ESP_LOGI(TAG, "---- END REPORT DESCRIPTOR ----");
 
-    hid_parse_report_descriptor(s_report_desc, n, &s_map);
-    hid_apply_quirks(&s_map, local.vid, local.pid);
+    if (!map_parse(s_report_desc, (size_t)n, local.vid, local.pid)) return false;
     /* Caps first: build_poll_plan() adds the control reports to the polling
      * set, and it can only do that once discover_caps() has resolved them.
      * The other way round the controls are found but never read back, so the
@@ -1853,7 +1894,7 @@ static bool enumerate(void)
      * units that share these IDs stay on the HID path. */
     s_q1 = false;
     if (s_guard_level == USB_GUARD_NORMAL &&      /* not under the guard: A-B14 */
-        mq_should_try(local.vid, local.pid, &s_map) &&
+        mq_should_try(local.vid, local.pid, s_map) &&
         q1_enumerate(&local)) {
         vars_clear();               /* the HID table's rows are never read here */
         local.attached = true;
@@ -1864,6 +1905,10 @@ static bool enumerate(void)
         return true;
     }
     s_mb = apcmb_find_reports(s_report_desc, n, &s_mb_to, &s_mb_from);
+    if (s_mb && !mb_store_get()) {
+        ESP_LOGW(TAG, "APC Modbus reports found, but no memory for them: HID only");
+        s_mb = false;
+    }
     if (s_mb) {
         ESP_LOGI(TAG, "APC Modbus reports 0x%02x/0x%02x; requests by %s", s_mb_to, s_mb_from,
                  s_intr_out_ep ? "interrupt OUT" : "SET_REPORT");
@@ -1995,9 +2040,10 @@ static bool field_fits(const hid_field_t *f, int len)
  * device feels like sending it. */
 static const hid_field_t *pick(uint16_t page, uint16_t usage, uint16_t coll)
 {
+    if (!s_map) return NULL;                /* a Q1 or legacy UPS has none */
     const hid_field_t *f = (coll == HID_COLL_NONE)
-                         ? hid_find_typed(&s_map, page, usage, HID_ITEM_FEATURE)
-                         : hid_find_in(&s_map, page, usage, coll);
+                         ? hid_find_typed(s_map, page, usage, HID_ITEM_FEATURE)
+                         : hid_find_in(s_map, page, usage, coll);
     if (f && f->item_type != HID_ITEM_FEATURE) return NULL;
     return f;
 }
@@ -2120,7 +2166,6 @@ static ups_vars_state_t s_var_state;       /* ups_task only */
 static apcmb_sched_t   s_mbs;               /* when to ask: apc_modbus.h */
 static int64_t         s_mb_sent_us;
 static apcmb_reading_t s_mb_r;
-static apcmb_var_t     s_mb_vars[APCMB_MAX_VARS];
 static size_t          s_mb_nvars;
 
 /* What went over the wire, for /api/modbus: no Smart-UPS with Modbus has been
@@ -2137,7 +2182,28 @@ typedef struct {
     uint8_t  len;                   /* bytes of frame below */
     uint8_t  frame[3 + 2 * APCMB_DYN_COUNT];
 } mb_trace_t;
-static EXT_RAM_BSS_ATTR mb_trace_t s_mbt[MB_TRACE];
+/* The trace and the Modbus variables (~2 KB) exist only on a board that has
+ * met a Modbus UPS: allocated when one is first found (mb_store_get), kept
+ * for the rest of the boot so no reader can hold a freed pointer. Readers
+ * take s_lock and are bounded by s_mbt_n and s_mb_nvars, both 0 until then. */
+typedef struct {
+    mb_trace_t  t[MB_TRACE];
+    apcmb_var_t vars[APCMB_MAX_VARS];
+} mb_store_t;
+static mb_store_t *s_mbx;
+
+static bool mb_store_get(void)
+{
+    if (s_mbx) return true;
+    mb_store_t *m = heap_caps_calloc_prefer(1, sizeof(*m), 2,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+                                            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!m) return false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_mbx = m;
+    xSemaphoreGive(s_lock);
+    return true;
+}
 static size_t     s_mbt_next, s_mbt_n;
 static struct { uint32_t req, ok, timeout, send_failed, exception, foreign; } s_mbc;
 static uint16_t   s_mb_nom_raw[APCMB_NOM_COUNT], s_mb_dyn_raw[APCMB_DYN_COUNT];
@@ -2207,6 +2273,7 @@ static void vars_clear(void)
 static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *model)
 {
     vars_clear();
+    if (!s_map) return;
     int sub = ups_vars_sub_for(vid, pid, mfr, model);   /* NUT claims by USB strings too */
     size_t n;
     const uint16_t *list = ups_vartab_list(sub, &n);
@@ -2217,9 +2284,9 @@ static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *m
         for (size_t k = 0; k < count && !have; k++) have = !strcmp(s_vars[k].row->name, r->name);
         if (have) continue;
         const hid_field_t *f = NULL;
-        for (size_t k = 0; k < s_map.count && !f; k++) {
-            const hid_field_t *c = &s_map.fields[k];
-            if (c->item_type == HID_ITEM_FEATURE && ups_vars_row_matches(&s_map, c, r)) f = c;
+        for (size_t k = 0; k < s_map->count && !f; k++) {
+            const hid_field_t *c = &s_map->fields[k];
+            if (c->item_type == HID_ITEM_FEATURE && ups_vars_row_matches(s_map, c, r)) f = c;
         }
         if (!f) continue;
         uint32_t need = ((uint32_t)f->bit_offset + f->bit_size + 7) / 8;
@@ -2236,9 +2303,9 @@ static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *m
         s_vars[count].row = r;
         s_vars[count].f = f;
         s_vars[count].fin = NULL;
-        for (size_t k = 0; k < s_map.count; k++) {
-            const hid_field_t *c = &s_map.fields[k];
-            if (c->item_type == HID_ITEM_INPUT && ups_vars_row_matches(&s_map, c, r)) { s_vars[count].fin = c; break; }
+        for (size_t k = 0; k < s_map->count; k++) {
+            const hid_field_t *c = &s_map->fields[k];
+            if (c->item_type == HID_ITEM_INPUT && ups_vars_row_matches(s_map, c, r)) { s_vars[count].fin = c; break; }
         }
         s_vars[count].valid = false;
         s_vars[count].value[0] = '\0';
@@ -2256,9 +2323,9 @@ static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *m
     for (size_t i = 0; i < sn && s_st_count < MAX_ST_SLOTS; i++) {
         const ups_st_row_t *r = &ups_st_rows[sl[i]];
         const hid_field_t *f = NULL;
-        for (size_t k = 0; k < s_map.count && !f; k++) {
-            const hid_field_t *c = &s_map.fields[k];
-            if (c->item_type == HID_ITEM_FEATURE && ups_vars_st_matches(&s_map, c, r)) f = c;
+        for (size_t k = 0; k < s_map->count && !f; k++) {
+            const hid_field_t *c = &s_map->fields[k];
+            if (c->item_type == HID_ITEM_FEATURE && ups_vars_st_matches(s_map, c, r)) f = c;
         }
         if (!f) continue;
         uint32_t need = ((uint32_t)f->bit_offset + f->bit_size + 7) / 8;
@@ -2273,9 +2340,9 @@ static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *m
         s_st[s_st_count].row = r;
         s_st[s_st_count].f = f;
         s_st[s_st_count].fin = NULL;
-        for (size_t k = 0; k < s_map.count; k++) {
-            const hid_field_t *c = &s_map.fields[k];
-            if (c->item_type == HID_ITEM_INPUT && ups_vars_st_matches(&s_map, c, r)) { s_st[s_st_count].fin = c; break; }
+        for (size_t k = 0; k < s_map->count; k++) {
+            const hid_field_t *c = &s_map->fields[k];
+            if (c->item_type == HID_ITEM_INPUT && ups_vars_st_matches(s_map, c, r)) { s_st[s_st_count].fin = c; break; }
         }
         s_st_count++;
         for (size_t k = 0; k < r->nlk; k++) {
@@ -2393,9 +2460,9 @@ static void nst_publish(float charge)
  * poll. With Report IDs in use, byte 0 is the ID. */
 static void ipipe_process(const uint8_t *d, int n)
 {
-    if (n <= 0) return;
+    if (n <= 0 || !s_map) return;
     bool ids = false;
-    for (size_t i = 0; i < s_map.count && !ids; i++) ids = s_map.fields[i].report_id != 0;
+    for (size_t i = 0; i < s_map->count && !ids; i++) ids = s_map->fields[i].report_id != 0;
     uint8_t rid = ids ? d[0] : 0;
     const uint8_t *pl = ids ? d + 1 : d;
     int pll = ids ? n - 1 : n;
@@ -2617,7 +2684,7 @@ static int mb_take(uint8_t *buf)
 static void mb_record(const mb_trace_t *e)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_mbt[s_mbt_next] = *e;
+    s_mbx->t[s_mbt_next] = *e;
     s_mbt_next = (s_mbt_next + 1) % MB_TRACE;
     if (s_mbt_n < MB_TRACE) s_mbt_n++;
     s_mbc.req++;
@@ -2789,7 +2856,8 @@ static void mb_publish(bool live)
     apcmb_reading_init(&none);
     const apcmb_reading_t *r = live ? &s_mb_r : &none;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    memcpy(s_mb_vars, v, keep * sizeof(v[0]));
+    if (!s_mbx) keep = 0;
+    if (keep) memcpy(s_mbx->vars, v, keep * sizeof(v[0]));
     s_mb_nvars = keep;
     mb_field(offsetof(ups_data_t, input_voltage),     r->input_voltage);
     mb_field(offsetof(ups_data_t, output_voltage),    r->output_voltage);
@@ -2869,8 +2937,8 @@ bool ups_hid_var_get(size_t i, const char **name, char *value, size_t cap)
         strlcpy(value, s_vars[i].value, cap);
         ok = true;
     } else if (i >= s_var_count && i - s_var_count < s_mb_nvars) {
-        *name = s_mb_vars[i - s_var_count].name;    /* string literals */
-        strlcpy(value, s_mb_vars[i - s_var_count].value, cap);
+        *name = s_mbx->vars[i - s_var_count].name;    /* string literals */
+        strlcpy(value, s_mbx->vars[i - s_var_count].value, cap);
         ok = true;
     }
     xSemaphoreGive(s_lock);
@@ -2889,8 +2957,8 @@ bool ups_hid_var_find(const char *name, char *value, size_t cap)
         }
     }
     for (size_t i = 0; i < s_mb_nvars && !ok; i++) {
-        if (!strcmp(s_mb_vars[i].name, name)) {
-            strlcpy(value, s_mb_vars[i].value, cap);
+        if (!strcmp(s_mbx->vars[i].name, name)) {
+            strlcpy(value, s_mbx->vars[i].value, cap);
             ok = true;
         }
     }
@@ -2934,10 +3002,10 @@ size_t ups_hid_modbus_json(char *buf, size_t cap)
         J("]},");
     } else J("null,");
     J("\"vars\":{");
-    for (size_t i = 0; i < s_mb_nvars; i++) J("%s\"%s\":\"%s\"", i ? "," : "", s_mb_vars[i].name, s_mb_vars[i].value);
+    for (size_t i = 0; i < s_mb_nvars; i++) J("%s\"%s\":\"%s\"", i ? "," : "", s_mbx->vars[i].name, s_mbx->vars[i].value);
     J("},\"trace\":[");
     for (size_t i = 0; i < s_mbt_n; i++) {      /* oldest first */
-        const mb_trace_t *e = &s_mbt[(s_mbt_next + MB_TRACE - s_mbt_n + i) % MB_TRACE];
+        const mb_trace_t *e = &s_mbx->t[(s_mbt_next + MB_TRACE - s_mbt_n + i) % MB_TRACE];
         J("%s{\"t_ms\":%lu,\"addr\":%u,\"count\":%u,\"attempt\":%u,\"result\":\"%s\","
           "\"ms\":%u,\"foreign\":%u,\"other_reports\":%u,\"reply\":\"",
           i ? "," : "", (unsigned long)e->t_ms, e->addr, e->count, e->attempt,
@@ -3306,6 +3374,38 @@ static void task_beat(void)
  * back 30 s and drops it if the UPS attached and didn't fail again.
  * ups_task only. */
 void diaglog_request_upload(const char *reason) __attribute__((weak));
+
+/* A finished transfer whose pointer changed under the USB driver and was put
+ * back (firmware/patches/usb-urb-once.patch). The driver holds its event
+ * trace from that moment; print it (crashlog; weak, so this builds without
+ * it), let the trace run again, and on release-candidate boards upload the
+ * log. Also, at most hourly, how many interrupt reports took more than one
+ * packet, the case the snapshot watches. ups_task only. */
+void crashlog_usb_trace_dump(void) __attribute__((weak));
+static void usb_fault_check(void)
+{
+    static uint32_t seen_restored, seen_multi;
+    static int64_t multi_logged_us;
+    uint32_t restored = usb_host_urb_restored_events();
+    uint32_t multi = usb_host_intr_multi_pkt_events();
+    if (restored != seen_restored) {
+        seen_restored = restored;
+        ESP_LOGW(TAG, "USB: a finished transfer's pointer changed under the driver and was put "
+                      "back (%lu since boot; %lu interrupt reports took more than one packet)",
+                 (unsigned long)restored, (unsigned long)multi);
+        if (crashlog_usb_trace_dump) crashlog_usb_trace_dump();
+        usb_host_trace_resume();
+        if (diaglog_request_upload) diaglog_request_upload("usb_fail");
+    }
+    int64_t now = esp_timer_get_time();
+    if (multi != seen_multi && (multi_logged_us == 0 || now - multi_logged_us >= 3600LL * 1000000)) {
+        seen_multi = multi;
+        multi_logged_us = now;
+        ESP_LOGI(TAG, "USB: %lu interrupt reports took more than one packet since boot",
+                 (unsigned long)multi);
+    }
+}
+
 static void enum_report_check(void)
 {
     static uint32_t seen_conn, seen_fail;
@@ -3357,6 +3457,7 @@ static void ups_task(void *arg)
         usb_host_client_handle_events(s_client,
                                       pdMS_TO_TICKS(USB_CLIENT_EVENT_TIMEOUT_MS));
         enum_report_check();
+        usb_fault_check();
 
         cmd_req_t req;
         while (s_cmd_q && xQueueReceive(s_cmd_q, &req, 0) == pdTRUE) {
@@ -3486,10 +3587,10 @@ static void ups_task(void *arg)
             xSemaphoreGive(s_lock);
             /* The map and everything derived from it, for the same reason as
              * do_recover(): the next device may have a different descriptor. */
-            memset(&s_map, 0, sizeof(s_map));
+            map_free();
             s_poll_count = 0;
             s_date_field = NULL;
-            vars_clear();                   /* slots point into s_map */
+            vars_clear();                   /* slots point into the map */
         }
 
         if (!s_dev && !s_quiet && (s_dev_pending ||
@@ -3736,7 +3837,7 @@ esp_err_t ups_hid_start(void)
     ups_data_reset(&s_data);
     s_lock = xSemaphoreCreateMutex();
     if (!s_lock) return ESP_ERR_NO_MEM;
-    memset(&s_map, 0, sizeof(s_map));
+    map_free();
     /* Vendor-page usages NUT's tables read: kept by the parser, the rest of
      * a vendor page dropped. */
     hid_parser_keep_vendor(ups_vartab_vendor_usages, ups_vartab_vendor_usage_count);
@@ -4201,10 +4302,10 @@ static esp_err_t do_recover_body(bool port_cycle)
      * and s_date_field are indexes and pointers INTO s_map, so clearing the
      * map alone leaves the poll loop reading a zeroed descriptor through a
      * plan that still looks valid. */
-    memset(&s_map, 0, sizeof(s_map));
+    map_free();
     s_poll_count = 0;
     s_date_field = NULL;
-    vars_clear();                           /* slots point into s_map */
+    vars_clear();                           /* slots point into the map */
 
     return err;
 }
@@ -4253,6 +4354,8 @@ void ups_hid_link_get(ups_hid_link_t *out)
     out->ipipe_errs = s_ipipe_err_n;
     out->ipipe_off = s_ipipe_off_n;
     out->usb_stray = usb_host_stray_chan_events();
+    out->usb_restored = usb_host_urb_restored_events();
+    out->usb_multi_pkt = usb_host_intr_multi_pkt_events();
 }
 
 /* The same hang, caught without anyone asking for quiet. Only history and the

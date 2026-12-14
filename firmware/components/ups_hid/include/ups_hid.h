@@ -101,6 +101,8 @@ typedef struct {
     uint32_t ipipe_errs;        /* interrupt endpoint transfers that failed */
     uint32_t ipipe_off;         /* times listening on it was given up */
     uint32_t usb_stray;         /* stray host channel interrupts ignored (USB stack) */
+    uint32_t usb_restored;      /* transfer pointers lost under the USB driver and put back */
+    uint32_t usb_multi_pkt;     /* interrupt reports that took more than one packet */
 } ups_hid_link_t;
 void ups_hid_link_get(ups_hid_link_t *out);
 

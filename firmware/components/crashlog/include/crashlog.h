@@ -33,6 +33,10 @@ void crashlog_usb_trace(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3);
  * lines) and free the copy. Call once the diagnostic log is capturing. */
 void crashlog_usb_trace_print(void);
 
+/* The USB stack's live ring, after a fault it recovered from (it holds the
+ * ring until resumed): "usbtrace" lines, as after a crash. Task context. */
+void crashlog_usb_trace_dump(void);
+
 /* Forget it (the page's "clear" and a factory reset). */
 void crashlog_clear(void);
 

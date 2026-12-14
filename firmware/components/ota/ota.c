@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ota.h"
 #include "ota_notes.h"
+#include "ota_release.h"
 #include "ota_version.h"
 #include "board.h"
 #include "freertos/FreeRTOS.h"
@@ -16,7 +17,6 @@
 #include "esp_log.h"
 #include "esp_attr.h"
 #include "esp_timer.h"
-#include "cJSON.h"
 #include "netmgr.h"
 #include "nvs_flash.h"
 #include "nvs.h"
@@ -38,17 +38,16 @@ static const char *TAG = "ota";
 #define GH_RECENT GH_REPO "?per_page=10"
 #define GH_TAG    GH_REPO "/tags/"
 
-/* GitHub's release JSON is 20 KB or so (each release asset adds ~2.4 KB; see
- * tools/test/test_release_assets.py) and most of it is authorship and
- * URLs we do not want. Capped so a surprising response cannot exhaust the heap
- * on a device that is also running a USB host and a web server.
- *
- * A response that does NOT fit fails to parse at all -- cJSON has no partial
- * mode -- and the release notes ride in the same object, last. So the cap has
- * room to spare, an overflow is reported as itself, and release.yml refuses
- * notes long enough to threaten it. Boards on v0.06 and earlier cap at 16 KB:
- * the release job keeps the whole response well under that, for them. */
-#define JSON_MAX 24576
+/* GitHub's release JSON is 15-20 KB (each release asset adds ~2.4 KB; see
+ * tools/test/test_release_assets.py), almost all of it authorship and URLs.
+ * It is read as it streams (ota_release.c) and only the notes are kept:
+ * REL_BODY_MAX holds them with room to spare (release.yml keeps them short;
+ * a longer body is cut and its start still abridged). REL_TOTAL_MAX bounds
+ * how long a surprising response is read. Boards on v0.06 and earlier read
+ * the whole response into 16 KB: the release job keeps it under that. */
+#define REL_BODY_MAX  4096
+#define REL_CHUNK     1024
+#define REL_TOTAL_MAX (256 * 1024)
 
 /* The release's "What changed" bullets, abridged for the update card, and
  * where the full notes are. Filled by each successful check. In PSRAM where
@@ -263,76 +262,74 @@ static esp_err_t fetch_release(const char *api, char *tag, size_t tag_cap,
         return status == 404 ? ESP_ERR_NOT_FOUND : ESP_FAIL;
     }
 
-    char *body = malloc(JSON_MAX);
-    if (!body) { esp_http_client_close(c); esp_http_client_cleanup(c); return ESP_ERR_NO_MEM; }
-    int total = 0, r;
-    while (total < JSON_MAX - 1 &&
-           (r = esp_http_client_read(c, body + total, JSON_MAX - 1 - total)) > 0) {
-        total += r;
+    /* Read as it arrives (ota_release.c): the release notes and a chunk at a
+     * time, ~6 KB in all, instead of the whole response and a cJSON tree of
+     * it, which took ~50 KB at once while TLS was still up. One allocation,
+     * freed before returning. */
+    struct rel_scratch {
+        ota_rel_t rel;
+        char      body[REL_BODY_MAX];
+        char      chunk[REL_CHUNK];
+    } *w = malloc(sizeof(*w));
+    if (!w) { esp_http_client_close(c); esp_http_client_cleanup(c); return ESP_ERR_NO_MEM; }
+
+    /* Exactly the asset for this target. A release that ships only the
+     * other board's image is not an update for this one. */
+    char want[64];
+    snprintf(want, sizeof(want), "ups-adaptor-%s.bin", BOARD_OTA_TARGET);
+    ota_rel_init(&w->rel, want, w->body, sizeof(w->body));
+
+    size_t total = 0;
+    int r;
+    bool bad = false, too_big = false;
+    while ((r = esp_http_client_read(c, w->chunk, sizeof(w->chunk))) > 0) {
+        total += (size_t)r;
+        if (total > REL_TOTAL_MAX) { too_big = true; break; }
+        if (ota_rel_feed(&w->rel, w->chunk, (size_t)r) != OTA_REL_OK) { bad = true; break; }
+        if (w->rel.complete) break;
     }
-    body[total] = '\0';
-    bool truncated = total >= JSON_MAX - 1 && esp_http_client_read(c, &(char){0}, 1) > 0;
     esp_http_client_close(c);
     esp_http_client_cleanup(c);
-    if (truncated) {
-        ESP_LOGE(TAG, "release info is larger than %d bytes; cannot read it", JSON_MAX);
-        free(body);
-        return ESP_ERR_INVALID_SIZE;
-    }
-
-    cJSON *root = cJSON_Parse(body);
-    free(body);
-    if (!root) return ESP_ERR_INVALID_RESPONSE;
-    /* The release-candidate endpoint answers with a list of one. */
-    const cJSON *rel = cJSON_IsArray(root) ? cJSON_GetArrayItem(root, 0) : root;
-    if (!rel) { cJSON_Delete(root); return ESP_ERR_NOT_FOUND; }
+    const ota_rel_t *rel = &w->rel;
 
     err = ESP_ERR_NOT_FOUND;
-    const cJSON *jtag = cJSON_GetObjectItemCaseSensitive(rel, "tag_name");
-    if (cJSON_IsString(jtag)) {
-        strlcpy(tag, jtag->valuestring, tag_cap);
+    if (too_big) {
+        ESP_LOGE(TAG, "release info is larger than %d bytes; not read", REL_TOTAL_MAX);
+        err = ESP_ERR_INVALID_SIZE;
+    } else if (bad || r < 0 || !rel->complete) {
+        err = ESP_ERR_INVALID_RESPONSE;
+    } else if (!rel->release_seen) {
+        err = ESP_ERR_NOT_FOUND;           /* an empty list: no release yet */
+    } else if (rel->tag_found && !rel->tag_cut) {
+        strlcpy(tag, rel->tag, tag_cap);
         /* The tag reaches the page and the URL below: a name release.yml
          * could not have made is refused, not shown. */
         if (!ota_tag_ok(tag)) {
             ESP_LOGW(TAG, "release tag refused");
-            cJSON_Delete(root);
+            free(w);
             return ESP_ERR_INVALID_RESPONSE;
         }
 
-        const cJSON *jbody = cJSON_GetObjectItemCaseSensitive(rel, "body");
-        const cJSON *jhtml = cJSON_GetObjectItemCaseSensitive(rel, "html_url");
+        if (rel->body_cut) ESP_LOGW(TAG, "release notes longer than %d bytes; the start is shown", REL_BODY_MAX - 1);
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        ota_abridge_notes(cJSON_IsString(jbody) ? jbody->valuestring : NULL,
-                      s_notes, sizeof(s_notes));
-        strlcpy(s_notes_url, cJSON_IsString(jhtml) ? jhtml->valuestring : "",
-                sizeof(s_notes_url));
+        ota_abridge_notes(rel->body, s_notes, sizeof(s_notes));
+        strlcpy(s_notes_url, rel->html_url, sizeof(s_notes_url));
         strlcpy(s_notes_tag, tag, sizeof(s_notes_tag));
         xSemaphoreGive(s_lock);
 
-        /* Exactly the asset for this target. A release that ships only the
-         * other board's image is not an update for this one. */
-        char want[64];
-        snprintf(want, sizeof(want), "ups-adaptor-%s.bin", BOARD_OTA_TARGET);
-
-        const cJSON *assets = cJSON_GetObjectItemCaseSensitive(rel, "assets");
-        const cJSON *a = NULL;
-        cJSON_ArrayForEach(a, assets) {
-            const cJSON *name = cJSON_GetObjectItemCaseSensitive(a, "name");
-            const cJSON *dl   = cJSON_GetObjectItemCaseSensitive(a, "browser_download_url");
-            if (cJSON_IsString(name) && cJSON_IsString(dl) &&
-                strcmp(name->valuestring, want) == 0) {
-                if (!ota_url_ok(dl->valuestring)) {
-                    ESP_LOGW(TAG, "download address refused (not https from GitHub)");
-                    break;
-                }
-                strlcpy(url, dl->valuestring, url_cap);
+        if (rel->url_cut) {
+            ESP_LOGW(TAG, "download address too long; refused");
+        } else if (rel->url_found) {
+            if (!ota_url_ok(rel->url)) {
+                ESP_LOGW(TAG, "download address refused (not https from GitHub)");
+            } else {
+                strlcpy(url, rel->url, url_cap);
                 err = ESP_OK;
-                break;
             }
         }
         if (err != ESP_OK) ESP_LOGW(TAG, "release %s has no %s", tag, want);
     }
-    cJSON_Delete(root);
+    free(w);
     return err;
 }
 

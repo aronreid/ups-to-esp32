@@ -293,7 +293,19 @@ void app_main(void)
 
     /* No-ops unless CONFIG_UPSA_HAVE_OLED, and tolerant of an absent module.
      * Never fatal: an optional display must not take the NUT server down
-     * (an I2C driver error, or no memory for its task). */
+     * (an I2C driver error, or no memory for its task). The screen's
+     * orientation is read here: display.c makes no flash calls. */
+#if CONFIG_UPSA_HAVE_OLED
+    {
+        nvs_handle_t h;
+        uint8_t rot = 0;
+        if (nvs_open(DISPLAY_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_u8(h, DISPLAY_NVS_ROT, &rot) != ESP_OK) rot = 0;
+            nvs_close(h);
+        }
+        display_set_rotated(rot != 0);
+    }
+#endif
     if ((err = display_init()) != ESP_OK) ESP_LOGE(TAG, "display did not start: %s", esp_err_to_name(err));
     display_line(0, "BOOTING");
 

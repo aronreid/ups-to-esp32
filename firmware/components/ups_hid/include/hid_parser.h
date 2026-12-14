@@ -96,15 +96,25 @@ typedef struct {
 /* A real APC Back-UPS RS 1000G yields 86 power/battery fields across 44 report
  * IDs, so 48 silently truncated. A PowerCOM (0d9f:0004) yields 189 once
  * Constant-flagged readings are kept (hid_parser.c), so 160 truncated too.
- * 32 bytes a field: 256 is 8 KB of static RAM, once (PSRAM where there is some). */
+ * 32 bytes a field: 256 is 8 KB, needed only while parsing. The board then
+ * keeps the fields in use (hid_map_used_size()), PSRAM where there is some. */
 #define HID_MAX_FIELDS 256
 
+/* fields[] is last so that a copy holding only the fields in use is a prefix
+ * of the struct: hid_map_used_size(). Code that reads a map never goes past
+ * fields[count - 1]; only the parser fills a full-size one. */
 typedef struct {
-    hid_field_t fields[HID_MAX_FIELDS];
     size_t      count;
-    hid_path_t  paths[HID_MAX_PATHS];   /* distinct paths, shared by fields */
     size_t      path_count;
+    hid_path_t  paths[HID_MAX_PATHS];   /* distinct paths, shared by fields */
+    hid_field_t fields[HID_MAX_FIELDS];
 } hid_report_map_t;
+
+/* Bytes of `map` that matter once it is parsed: everything up to and
+ * including fields[count - 1]. A board keeps that much and frees the rest
+ * (an APC Back-UPS uses 86 of the 256 slots). Never memset, copy or
+ * sizeof() such a copy as a whole hid_report_map_t. */
+size_t hid_map_used_size(const hid_report_map_t *map);
 
 /* Walk a raw report descriptor and record every Power Device / Battery System
  * field found. Returns the number of fields recorded. */

@@ -1,0 +1,347 @@
+--- a/usb/hcd_dwc.c
++++ b/usb/hcd_dwc.c
+@@ -282,6 +282,26 @@
+     return s_stray_chan_events;
+ }
+ 
++/* My UPS Pal patch (usb-urb-once.patch): see _urb_hold(). */
++static volatile uint32_t s_urb_restored = 0;     /* URB pointer lost and put back */
++static volatile uint32_t s_intr_multi = 0;       /* interrupt IN buffers that ended past their first packet */
++static volatile bool s_trace_frozen = false;     /* trace ring held for the task to print */
++
++uint32_t hcd_urb_restored_events(void)
++{
++    return s_urb_restored;
++}
++
++uint32_t hcd_intr_multi_pkt_events(void)
++{
++    return s_intr_multi;
++}
++
++void hcd_trace_resume(void)
++{
++    s_trace_frozen = false;
++}
++
+ /* My UPS Pal patch (firmware/patches/usb-crash-note.patch). A
+  * buffer with no URB reached _buffer_parse()/_buffer_exec() on field boards,
+  * through paths the stray guard above does not cover, and the backtrace alone
+@@ -331,7 +351,7 @@
+ 
+ static void IRAM_ATTR _trace(pipe_t *pipe, uint8_t site, uint8_t ev)
+ {
+-    if (!crashlog_usb_trace) {
++    if (!crashlog_usb_trace || s_trace_frozen) {    /* frozen: usb-urb-once.patch */
+         return;
+     }
+     uint32_t w0 = ((uint32_t)site << 24) | ((uint32_t)esp_cpu_get_core_id() << 15) | ev;
+@@ -372,6 +392,9 @@
+  * num_bytes, actual_num_bytes, status, hcd_ptr; raw30-31: three QTDs. */
+ static void IRAM_ATTR _raw(uint8_t idx, uint32_t a, uint32_t b, uint32_t c)
+ {
++    if (s_trace_frozen) {   /* My UPS Pal patch (usb-urb-once.patch) */
++        return;
++    }
+     crashlog_usb_trace(((uint32_t)14 << 24) | ((uint32_t)esp_cpu_get_core_id() << 15) | idx, a, b, c);
+ }
+ 
+@@ -412,6 +435,59 @@
+     }
+ }
+ 
++/* My UPS Pal patch (usb-urb-once.patch). The buffer's URB pointer has read
++ * as set and then as NULL on the very next load, every time on the load
++ * after the last check, however many checks came before: so _buffer_parse()
++ * now loads it once, keeps that copy, and uses only the copy. _urb_hold()
++ * compares the field with the copy at each point the parse would read it
++ * again. If it changed and the copy is still this pipe's in-flight URB, the
++ * field is put back and the parse goes on: the raw snapshot goes into the
++ * trace ring, which is then held (no more events) until the UPS task prints
++ * it and calls hcd_trace_resume(). A copy that is not this pipe's in-flight
++ * URB asserts, as before.
++ *
++ * Interrupt IN buffers that ended past their first packet (stop index 2 or
++ * more) are counted, and their block and neighbours copied at parse entry,
++ * so a snapshot shows what changed since. Only copies, in the ISR. */
++static uint32_t s_pre[1 + 4 + (sizeof(dma_buffer_block_t) / 4) + 4];   /* cycles, then 16 B + block + 16 B */
++
++static void IRAM_ATTR _pre_copy(const dma_buffer_block_t *blk)
++{
++    s_pre[0] = esp_cpu_get_cycle_count();
++    const uint8_t *p = (const uint8_t *)blk - 16;
++    if (_in_ram(p)) {
++        memcpy(&s_pre[1], p, sizeof(s_pre) - sizeof(s_pre[0]));
++    } else {
++        memset(&s_pre[1], 0, sizeof(s_pre) - sizeof(s_pre[0]));
++    }
++}
++
++static void IRAM_ATTR _urb_hold(pipe_t *pipe, dma_buffer_block_t *blk, urb_t *urb, uint8_t at,
++                                bool multi, uint32_t cc_seen)
++{
++    urb_t *now = *(urb_t *volatile *)&blk->urb;
++    if (now == urb) {
++        return;
++    }
++    uint32_t cc_lost = esp_cpu_get_cycle_count();
++    bool ok = _in_ram(urb) && urb->hcd_ptr == (void *)pipe && urb->hcd_var == URB_HCD_STATE_INFLIGHT;
++    if (!s_trace_frozen) {
++        _trace(pipe, 15, (uint8_t)(at | (ok ? 0x10 : 0) | (now ? 0x20 : 0) | (multi ? 0x40 : 0)));
++        _urb_snap(pipe, blk, urb, (uint8_t)(0x04 + at), cc_seen, cc_lost);   /* raw05 / raw06 */
++        if (multi) {
++            _raw(0x08, s_pre[0], cc_lost - s_pre[0], 0);
++            _raw_words(0x18, &s_pre[1], (int)(sizeof(s_pre) / 4) - 1);   /* raw18-1c, as raw10-14 */
++        }
++    }
++    if (!ok) {
++        _crash_note(pipe, 15);
++    }
++    assert(ok);
++    blk->urb = urb;
++    s_urb_restored++;
++    s_trace_frozen = true;
++}
++
+ // ------------------------------------------------- Forward Declare ---------------------------------------------------
+ 
+ // --------------------- Cache sync ------------------------
+@@ -2564,9 +2640,9 @@
+     usb_dwc_hal_chan_activate(pipe->chan_obj, buffer_inflight->xfer_desc_list, XFER_LIST_LEN_CTRL, buffer_inflight->flags.ctrl.cur_stg);
+ }
+ 
+-static inline void _buffer_parse_ctrl(dma_buffer_block_t *buffer)
++static inline void _buffer_parse_ctrl(dma_buffer_block_t *buffer, urb_t *urb)
+ {
+-    usb_transfer_t *transfer = &buffer->urb->transfer;
++    usb_transfer_t *transfer = &urb->transfer;  /* usb-urb-once.patch: the copy, not the field */
+     // Update URB's actual number of bytes
+     if (buffer->flags.ctrl.data_stg_skip)     {
+         // There was no data stage. Just set the actual length to the size of the setup packet
+@@ -2586,9 +2662,9 @@
+     memset(buffer->xfer_desc_list, 0, XFER_LIST_LEN_CTRL * sizeof(usb_dwc_ll_dma_qtd_t));
+ }
+ 
+-static inline void _buffer_parse_bulk(dma_buffer_block_t *buffer)
++static inline void _buffer_parse_bulk(dma_buffer_block_t *buffer, urb_t *urb)
+ {
+-    usb_transfer_t *transfer = &buffer->urb->transfer;
++    usb_transfer_t *transfer = &urb->transfer;  /* usb-urb-once.patch: the copy, not the field */
+     // Update URB's actual number of bytes
+     int rem_len;
+     int desc_status;
+@@ -2602,9 +2678,9 @@
+     memset(buffer->xfer_desc_list, 0, XFER_LIST_LEN_BULK * sizeof(usb_dwc_ll_dma_qtd_t));
+ }
+ 
+-static inline void _buffer_parse_intr(dma_buffer_block_t *buffer, bool is_in, int mps)
++static inline void _buffer_parse_intr(dma_buffer_block_t *buffer, urb_t *urb, bool is_in, int mps)
+ {
+-    usb_transfer_t *transfer = &buffer->urb->transfer;
++    usb_transfer_t *transfer = &urb->transfer;  /* usb-urb-once.patch: the copy, not the field */
+     int intr_stop_idx = buffer->status_flags.stop_idx;
+     if (is_in) {
+         if (intr_stop_idx > 0) { // This is an early stop (short packet)
+@@ -2652,9 +2728,9 @@
+     memset(buffer->xfer_desc_list, 0, XFER_LIST_LEN_INTR * sizeof(usb_dwc_ll_dma_qtd_t));
+ }
+ 
+-static inline void _buffer_parse_isoc(dma_buffer_block_t *buffer, bool is_in)
++static inline void _buffer_parse_isoc(dma_buffer_block_t *buffer, urb_t *urb, bool is_in)
+ {
+-    usb_transfer_t *transfer = &buffer->urb->transfer;
++    usb_transfer_t *transfer = &urb->transfer;  /* usb-urb-once.patch: the copy, not the field */
+     int desc_idx = buffer->flags.isoc.start_idx;    // Descriptor index tracks which descriptor in the QTD list
+     int total_actual_num_bytes = 0;
+     for (int pkt_idx = 0; pkt_idx < transfer->num_isoc_packets; pkt_idx++) {
+@@ -2695,10 +2771,10 @@
+     transfer->status = USB_TRANSFER_STATUS_COMPLETED;
+ }
+ 
+-static inline void _buffer_parse_error(dma_buffer_block_t *buffer)
++static inline void _buffer_parse_error(dma_buffer_block_t *buffer, urb_t *urb)
+ {
+     // The URB had an error in one of its packet, or a port error), so we the entire URB an error.
+-    usb_transfer_t *transfer = &buffer->urb->transfer;
++    usb_transfer_t *transfer = &urb->transfer;  /* usb-urb-once.patch: the copy, not the field */
+     transfer->actual_num_bytes = 0;
+     // Update the overall status of URB. Status will depend on the pipe_event
+     switch (buffer->status_flags.pipe_event) {
+@@ -2730,50 +2806,44 @@
+     }
+     assert(pipe->multi_buffer_control.buffer_num_to_parse > 0);
+     dma_buffer_block_t *buffer_to_parse = pipe->buffers[pipe->multi_buffer_control.fr_idx];
+-    if (buffer_to_parse->urb == NULL) {
++    /* My UPS Pal patch (usb-urb-once.patch): one load, then only the copy. */
++    uint32_t cc_seen = esp_cpu_get_cycle_count();
++    urb_t *urb = *(urb_t *volatile *)&buffer_to_parse->urb;
++    if (urb == NULL) {
+         _crash_note(pipe, 2);
+     }
+-    /* My UPS Pal patch (usb-trace.patch): read again, as the assert does. If
+-     * it is gone now, something changed it under hcd_lock (site 13). */
+-    uint32_t cc_seen = esp_cpu_get_cycle_count();   /* My UPS Pal patch (usb-urb-snap.patch) */
+-    urb_t *seen = *(urb_t *volatile *)&buffer_to_parse->urb;
+-    if (seen == NULL) {
+-        _trace(pipe, 13, 0);
+-        _crash_note(pipe, 13);
+-    }
+-    /* My UPS Pal patch (usb-urb-snap.patch): the read the assert makes, made
+-     * explicit, and a snapshot if it finds nothing (site 14). */
+-    urb_t *now = *(urb_t *volatile *)&buffer_to_parse->urb;
+-    if (now == NULL) {
+-        uint32_t cc_lost = esp_cpu_get_cycle_count();
+-        _urb_snap(pipe, buffer_to_parse, seen, seen ? 3 : 2, cc_seen, cc_lost);
+-        _crash_note(pipe, 14);
+-    }
+-    assert(buffer_to_parse->urb != NULL);
++    assert(urb != NULL);
+     bool is_in = pipe->ep_char.bEndpointAddress & USB_B_ENDPOINT_ADDRESS_EP_DIR_MASK;
+     int mps = pipe->ep_char.mps;
++    bool multi = pipe->ep_char.type == USB_DWC_XFER_TYPE_INTR && is_in &&
++                 buffer_to_parse->status_flags.stop_idx >= 2;
++    if (multi) {
++        s_intr_multi++;
++        _pre_copy(buffer_to_parse);
++    }
+ 
+     // Sync transfer descriptor list to cache
+     CACHE_SYNC_XFER_DESCRIPTOR_LIST_M2C(buffer_to_parse);
+ 
++    _urb_hold(pipe, buffer_to_parse, urb, 1, multi, cc_seen);   /* usb-urb-once.patch: the parse reads it */
+     // Parsing the buffer will update the buffer's corresponding URB
+     if (buffer_to_parse->status_flags.pipe_event == HCD_PIPE_EVENT_URB_DONE) {
+         // URB was successful
+         switch (pipe->ep_char.type) {
+         case USB_DWC_XFER_TYPE_CTRL: {
+-            _buffer_parse_ctrl(buffer_to_parse);
++            _buffer_parse_ctrl(buffer_to_parse, urb);
+             break;
+         }
+         case USB_DWC_XFER_TYPE_ISOCHRONOUS: {
+-            _buffer_parse_isoc(buffer_to_parse, is_in);
++            _buffer_parse_isoc(buffer_to_parse, urb, is_in);
+             break;
+         }
+         case USB_DWC_XFER_TYPE_BULK: {
+-            _buffer_parse_bulk(buffer_to_parse);
++            _buffer_parse_bulk(buffer_to_parse, urb);
+             break;
+         }
+         case USB_DWC_XFER_TYPE_INTR: {
+-            _buffer_parse_intr(buffer_to_parse, is_in, mps);
++            _buffer_parse_intr(buffer_to_parse, urb, is_in, mps);
+             break;
+         }
+         default: {
+@@ -2783,9 +2853,9 @@
+         }
+     } else {
+         // URB failed
+-        _buffer_parse_error(buffer_to_parse);
++        _buffer_parse_error(buffer_to_parse, urb);
+     }
+-    urb_t *urb = buffer_to_parse->urb;
++    _urb_hold(pipe, buffer_to_parse, urb, 2, multi, cc_seen);   /* usb-urb-once.patch: and after it */
+     urb->hcd_var = URB_HCD_STATE_DONE;
+     buffer_to_parse->urb = NULL;
+     buffer_to_parse->flags.val = 0; // Clear flags
+--- a/usb/include/usb/usb_host.h
++++ b/usb/include/usb/usb_host.h
+@@ -683,6 +683,36 @@
+ uint32_t usb_host_stray_chan_events(void);
+ 
+ /**
++ * @brief How many times a transfer's pointer changed under the driver and was put back
++ *
++ * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.
++ * The host controller driver reads a finished buffer's transfer pointer once
++ * and keeps that copy. If the buffer's own field changes while the transfer is
++ * parsed and the copy is still that pipe's transfer in flight, the field is put
++ * back and the transfer completes. Each time, the driver's event trace is held
++ * until usb_host_trace_resume(), so it can be printed.
++ *
++ * @return Count since boot
++ */
++uint32_t usb_host_urb_restored_events(void);
++
++/**
++ * @brief How many interrupt IN transfers ended past their first packet
++ *
++ * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.
++ *
++ * @return Count since boot
++ */
++uint32_t usb_host_intr_multi_pkt_events(void);
++
++/**
++ * @brief Let the driver's event trace record again, after printing a held one
++ *
++ * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.
++ */
++void usb_host_trace_resume(void);
++
++/**
+  * @brief What the root port and enumeration did, for diagnostics
+  *
+  * My UPS Pal patch (firmware/patches/usb-enum-report.patch); not in ESP-IDF.
+--- a/usb/private_include/hcd.h
++++ b/usb/private_include/hcd.h
+@@ -491,6 +491,32 @@
+ uint32_t hcd_stray_chan_events(void);
+ 
+ /**
++ * @brief Times a buffer's URB pointer changed under the parse and was put back
++ *
++ * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.
++ * Each one also holds the trace ring until hcd_trace_resume().
++ *
++ * @return Count since boot, never reset
++ */
++uint32_t hcd_urb_restored_events(void);
++
++/**
++ * @brief Interrupt IN buffers that ended past their first packet
++ *
++ * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.
++ *
++ * @return Count since boot, never reset
++ */
++uint32_t hcd_intr_multi_pkt_events(void);
++
++/**
++ * @brief Let the trace ring record again after a held snapshot was printed
++ *
++ * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.
++ */
++void hcd_trace_resume(void);
++
++/**
+  * @brief Get the last event that occurred on a pipe
+  *
+  * This function allows a pipe to be polled for events (i.e., when callbacks are not used). Once an event has been
+--- a/usb/usb_host.c
++++ b/usb/usb_host.c
+@@ -1678,6 +1678,22 @@
+     return hcd_stray_chan_events();
+ }
+ 
++/* My UPS Pal patch (firmware/patches/usb-urb-once.patch). */
++uint32_t usb_host_urb_restored_events(void)
++{
++    return hcd_urb_restored_events();
++}
++
++uint32_t usb_host_intr_multi_pkt_events(void)
++{
++    return hcd_intr_multi_pkt_events();
++}
++
++void usb_host_trace_resume(void)
++{
++    hcd_trace_resume();
++}
++
+ /* My UPS Pal patch (firmware/patches/usb-enum-report.patch). */
+ void usb_host_enum_report(usb_host_enum_report_t *out)
+ {

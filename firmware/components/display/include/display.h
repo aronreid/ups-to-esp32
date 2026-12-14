@@ -14,6 +14,7 @@
 #ifndef UPSA_DISPLAY_H
 #define UPSA_DISPLAY_H
 
+#include <stdbool.h>
 #include "esp_err.h"
 
 /* Bring up I2C and the panel. Returns ESP_OK (and does nothing) when the OLED
@@ -27,5 +28,19 @@ esp_err_t display_start(void);
 /* Draw an arbitrary line immediately, for bring-up messages before the normal
  * refresh loop is meaningful. row is 0..7 (8 pixel rows of text). */
 void display_line(int row, const char *text);
+
+/* Whether a panel answered at boot (false on builds without the OLED). */
+bool display_present(void);
+
+/* The screen turned 180 degrees, for a board mounted the other way up. Set it
+ * before display_init() to start that way; after, the panel turns within a
+ * tenth of a second, with no restart. Only in RAM: the caller keeps it in NVS
+ * (DISPLAY_NVS_NS / DISPLAY_NVS_ROT). ESP_ERR_NOT_SUPPORTED on builds without
+ * the OLED. */
+#define DISPLAY_NVS_NS   "display"
+#define DISPLAY_NVS_ROT  "rot180"
+
+bool display_rotated(void);
+esp_err_t display_set_rotated(bool on);
 
 #endif /* UPSA_DISPLAY_H */

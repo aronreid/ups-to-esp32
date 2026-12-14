@@ -1678,6 +1678,22 @@ uint32_t usb_host_stray_chan_events(void)
     return hcd_stray_chan_events();
 }
 
+/* My UPS Pal patch (firmware/patches/usb-urb-once.patch). */
+uint32_t usb_host_urb_restored_events(void)
+{
+    return hcd_urb_restored_events();
+}
+
+uint32_t usb_host_intr_multi_pkt_events(void)
+{
+    return hcd_intr_multi_pkt_events();
+}
+
+void usb_host_trace_resume(void)
+{
+    hcd_trace_resume();
+}
+
 /* My UPS Pal patch (firmware/patches/usb-enum-report.patch). */
 void usb_host_enum_report(usb_host_enum_report_t *out)
 {

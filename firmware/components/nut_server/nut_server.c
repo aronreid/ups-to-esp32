@@ -89,10 +89,14 @@ _Static_assert(NUT_WORKERS <= sizeof(s_peer_addr) / sizeof(s_peer_addr[0]),
  * line logs what is left. */
 #define NUT_WORKER_STACK 8192
 #else
-/* 5 KB, not 4: two clients listing every variable took a 4 KB stack to
- * within 64 bytes of overflowing (memdiag, v0.08) -- a 1.4 KB reply buffer,
- * the UPS snapshot, and newlib formatting floats, which is stack-hungry. */
-#define NUT_WORKER_STACK 5120
+/* Two clients doing LIST VAR and LIST CMD at once left 1,880 bytes of a
+ * 5 KB stack unused (memdiag, APC with NUT's table bound): about 3.2 KB used,
+ * the UPS snapshot and newlib formatting floats, which is stack-hungry. The
+ * reply buffers are on the heap. 4.5 KB keeps 1.3 KB spare; each worker is
+ * kept once made, in internal RAM on a board without PSRAM, so every KB here
+ * is held for good once that many clients have connected. The disconnect
+ * line logs what is left. */
+#define NUT_WORKER_STACK 4608
 #endif
 static QueueHandle_t s_accepted;
 static int s_workers;               /* made so far; only nut_listen touches it */

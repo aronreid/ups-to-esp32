@@ -3,6 +3,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_flash.h"
 #include "board_check.h"
 #include "sdkconfig.h"
@@ -28,24 +29,24 @@ static bool s_vbus_on;
  * blink costs a shift rather than a timer per LED. */
 #define LED_TICK_MS 100
 
-static void led_task(void *arg)
+/* One LED step, every LED_TICK_MS from a periodic esp_timer: a task of its
+ * own cost a 2 KB stack and a TCB of internal RAM to set two GPIOs. Runs in
+ * the esp_timer task, so it stays this short: read s_status, set the pins. */
+static void led_tick(void *arg)
 {
-    uint8_t phase = 0;
-    for (;;) {
-        uint8_t green = 0, red = 0;
-        switch (s_status) {
-        case BOARD_STATUS_BOOTING:      green = 0xFF; red = 0x00; break;
-        case BOARD_STATUS_PROVISIONING: green = 0xAA; red = 0x00; break; /* fast */
-        case BOARD_STATUS_CONNECTING:   green = 0xF0; red = 0x00; break; /* slow */
-        case BOARD_STATUS_ONLINE:       green = 0xFF; red = 0x00; break;
-        case BOARD_STATUS_NO_UPS:       green = 0xFF; red = 0xF0; break;
-        case BOARD_STATUS_FAULT:        green = 0x00; red = 0xFF; break;
-        }
-        gpio_set_level(BOARD_PIN_LED_STATUS, (green >> phase) & 1);
-        gpio_set_level(BOARD_PIN_LED_FAULT,  (red   >> phase) & 1);
-        phase = (uint8_t)((phase + 1) & 7);
-        vTaskDelay(pdMS_TO_TICKS(LED_TICK_MS));
+    static uint8_t phase;
+    uint8_t green = 0, red = 0;
+    switch (s_status) {
+    case BOARD_STATUS_BOOTING:      green = 0xFF; red = 0x00; break;
+    case BOARD_STATUS_PROVISIONING: green = 0xAA; red = 0x00; break; /* fast */
+    case BOARD_STATUS_CONNECTING:   green = 0xF0; red = 0x00; break; /* slow */
+    case BOARD_STATUS_ONLINE:       green = 0xFF; red = 0x00; break;
+    case BOARD_STATUS_NO_UPS:       green = 0xFF; red = 0xF0; break;
+    case BOARD_STATUS_FAULT:        green = 0x00; red = 0xFF; break;
     }
+    gpio_set_level(BOARD_PIN_LED_STATUS, (green >> phase) & 1);
+    gpio_set_level(BOARD_PIN_LED_FAULT,  (red   >> phase) & 1);
+    phase = (uint8_t)((phase + 1) & 7);
 }
 #endif
 
@@ -149,16 +150,10 @@ esp_err_t board_init(void)
     ESP_ERROR_CHECK(gpio_config(&btn));
 
 #if BOARD_HAS_STATUS_LEDS
-    /* With PSRAM, its stack goes there: led_task only reads s_status and
-     * sets two GPIOs, never touches flash or NVS, and is never deleted (so
-     * no vTaskDeleteWithCaps helper task). Internal RAM otherwise. */
-#if CONFIG_SPIRAM
-    if (xTaskCreatePinnedToCoreWithCaps(led_task, "led", 2048, NULL, 2, NULL, tskNO_AFFINITY,
-                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
-        return ESP_OK;
-    }
-#endif
-    if (xTaskCreate(led_task, "led", 2048, NULL, 2, NULL) != pdPASS) {
+    const esp_timer_create_args_t led = { .callback = led_tick, .name = "led" };
+    esp_timer_handle_t t;
+    if (esp_timer_create(&led, &t) != ESP_OK ||
+        esp_timer_start_periodic(t, LED_TICK_MS * 1000) != ESP_OK) {
         return ESP_ERR_NO_MEM;   /* not fatal elsewhere, but says so honestly */
     }
 #endif

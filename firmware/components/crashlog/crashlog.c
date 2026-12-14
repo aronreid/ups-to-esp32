@@ -258,14 +258,11 @@ void crashlog_clear(void)
     }
 }
 
-void crashlog_usb_trace_print(void)
+static void print_ring(const usb_trace_t *t, const char *why)
 {
-    usb_trace_t *t = s_usbt_saved;
-    if (!t) return;
-    s_usbt_saved = NULL;
     uint32_t n = t->next < USBT_N ? t->next : USBT_N;
-    ESP_LOGE(TAG, "usbtrace: the USB stack's last %lu events before the crash, oldest first",
-             (unsigned long)n);
+    ESP_LOGE(TAG, "usbtrace: the USB stack's last %lu events %s, oldest first",
+             (unsigned long)n, why);
     uint32_t prev_t = 0;
     for (uint32_t k = 0; k < n; k++) {
         const uint32_t *e = t->e[(t->next - n + k) % USBT_N];
@@ -288,5 +285,22 @@ void crashlog_usb_trace_print(void)
                  (unsigned long)e[2], (unsigned long)(k ? e[3] - prev_t : 0));
         prev_t = e[3];
     }
+}
+
+void crashlog_usb_trace_print(void)
+{
+    usb_trace_t *t = s_usbt_saved;
+    if (!t) return;
+    s_usbt_saved = NULL;
+    print_ring(t, "before the crash");
     free(t);
+}
+
+/* The live ring, for a USB fault the stack recovered from. The stack holds
+ * the ring (records nothing more) until the caller resumes it, so it is read
+ * in place, with no copy. Task context. */
+void crashlog_usb_trace_dump(void)
+{
+    if (s_usbt.magic != MAGIC) return;
+    print_ring(&s_usbt, "before a USB fault it recovered from");
 }

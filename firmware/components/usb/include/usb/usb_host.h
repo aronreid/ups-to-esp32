@@ -683,6 +683,36 @@ esp_err_t usb_host_transfer_abort_control(usb_host_client_handle_t client_hdl, u
 uint32_t usb_host_stray_chan_events(void);
 
 /**
+ * @brief How many times a transfer's pointer changed under the driver and was put back
+ *
+ * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.
+ * The host controller driver reads a finished buffer's transfer pointer once
+ * and keeps that copy. If the buffer's own field changes while the transfer is
+ * parsed and the copy is still that pipe's transfer in flight, the field is put
+ * back and the transfer completes. Each time, the driver's event trace is held
+ * until usb_host_trace_resume(), so it can be printed.
+ *
+ * @return Count since boot
+ */
+uint32_t usb_host_urb_restored_events(void);
+
+/**
+ * @brief How many interrupt IN transfers ended past their first packet
+ *
+ * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.
+ *
+ * @return Count since boot
+ */
+uint32_t usb_host_intr_multi_pkt_events(void);
+
+/**
+ * @brief Let the driver's event trace record again, after printing a held one
+ *
+ * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.
+ */
+void usb_host_trace_resume(void);
+
+/**
  * @brief What the root port and enumeration did, for diagnostics
  *
  * My UPS Pal patch (firmware/patches/usb-enum-report.patch); not in ESP-IDF.

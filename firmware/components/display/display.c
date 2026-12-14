@@ -9,6 +9,9 @@
 esp_err_t display_init(void)  { return ESP_OK; }
 esp_err_t display_start(void) { return ESP_OK; }
 void display_line(int row, const char *text) { (void)row; (void)text; }
+bool display_present(void) { return false; }
+bool display_rotated(void) { return false; }
+esp_err_t display_set_rotated(bool on) { (void)on; return ESP_ERR_NOT_SUPPORTED; }
 
 #else
 
@@ -55,6 +58,16 @@ static i2c_master_dev_handle_t s_dev;
 static EXT_RAM_BSS_ATTR uint8_t s_fb[OLED_W * OLED_PAGES];
 static bool s_ready;
 static int s_xshift;                        /* burn-in walk, 0..3 px */
+
+/* Turned 180 degrees, for a board mounted the other way up. The panel does
+ * it: segment remap and COM scan direction flipped (0xA0/0xC0 instead of
+ * 0xA1/0xC8), so the framebuffer and every page layout stay as they are. A
+ * change from the page is sent by the display task, which owns the bus
+ * (s_rot_pending). The setting is kept in NVS by the caller (webui.c saves
+ * it, main.c reads it before display_init()): this file runs on a PSRAM
+ * stack on Rev B and must make no flash calls. */
+static volatile bool s_rot;
+static volatile bool s_rot_pending;
 
 static esp_err_t oled_cmd(uint8_t c)
 {
@@ -274,6 +287,7 @@ static void set_contrast(uint8_t level)
 }
 
 static int oled_init_panel(void);
+static void apply_rotation(void);
 
 /* A panel that stops answering after boot (ESD, a reseated ribbon, a panel
  * reset): after a few failed refreshes in a row the bus is reset and the
@@ -318,6 +332,13 @@ static void display_task(void *arg)
                 vTaskDelay(pdMS_TO_TICKS(TICK_MS));
                 continue;
             }
+        }
+
+        /* Turned from the page: re-send the orientation, redraw, wake. */
+        if (s_rot_pending) {
+            apply_rotation();
+            last_wake = now;
+            force = true;
         }
 
         /* A press wakes the screen and flips the page. Five in four seconds
@@ -388,8 +409,8 @@ static int oled_init_panel(void)
         0x40,       /* start line 0                    */
         0x8D, 0x14, /* charge pump on                  */
         0x20, 0x00, /* horizontal addressing mode      */
-        0xA1,       /* segment remap                   */
-        0xC8,       /* COM scan direction remapped     */
+        0xA1,       /* segment remap (0xA0 rotated)    */
+        0xC8,       /* COM scan remapped (0xC0 rotated) */
         0xDA, 0x12, /* COM pins config, 128x64         */
         0x81, 0x7F, /* contrast                        */
         0xD9, 0xF1, /* precharge                       */
@@ -399,9 +420,39 @@ static int oled_init_panel(void)
         0xAF,       /* display on                      */
     };
     for (size_t i = 0; i < sizeof(init_seq); i++) {
-        if (oled_cmd(init_seq[i]) != ESP_OK) return (int)i;
+        uint8_t c = init_seq[i];
+        if (s_rot && c == 0xA1) c = 0xA0;
+        else if (s_rot && c == 0xC8) c = 0xC0;
+        if (oled_cmd(c) != ESP_OK) return (int)i;
     }
     return -1;
+}
+
+/* Display task only: the two orientation commands, after a change. */
+static void apply_rotation(void)
+{
+    bool r = s_rot;
+    s_rot_pending = false;
+    if (oled_cmd(r ? 0xA0 : 0xA1) == ESP_OK) oled_cmd(r ? 0xC0 : 0xC8);
+}
+
+bool display_present(void)
+{
+    return s_ready;
+}
+
+bool display_rotated(void)
+{
+    return s_rot;
+}
+
+esp_err_t display_set_rotated(bool on)
+{
+    if (on != s_rot) {
+        s_rot = on;
+        if (s_ready) s_rot_pending = true;  /* before init, oled_init_panel() uses it */
+    }
+    return ESP_OK;
 }
 
 esp_err_t display_init(void)

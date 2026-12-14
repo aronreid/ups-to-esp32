@@ -8,7 +8,8 @@ apply again on a newer IDF.
   `firmware/components/usb`. The patches apply in this order:
   `usb-ep0-abort.patch`, then `usb-stray-chan-guard.patch`, then
   `usb-halt-error-wake.patch`, then `usb-enum-report.patch`, then
-  `usb-crash-note.patch`, then `usb-trace.patch`, then `usb-urb-snap.patch`.
+  `usb-crash-note.patch`, then `usb-trace.patch`, then `usb-urb-snap.patch`,
+  then `usb-urb-once.patch`.
 - lwIP, the network stack (`lwip-*.patch`, see *lwIP* at the end): only the two
   changed source files are carried, in `firmware/lwip-patched`.
 
@@ -103,6 +104,34 @@ held and its first three descriptors. The crash note says site 14. A run of
 words overwritten in a transfer-like pattern points at a DMA write out of
 bounds; a single word that reads back correctly on the next read points at
 the hardware. Pointers are followed only into RAM, and it only copies.
+
+## usb-urb-once.patch
+
+The snapshot above never fired: each time, the pointer read as present on
+the last check and as gone on the very next load, which was the assert's own
+read of the field. So the parse now reads the pointer once and uses only that
+copy. Before the parse reads the buffer, and again after, the field is
+compared with the copy. If it changed and the copy is still that pipe's
+transfer in flight (its owner is the pipe and its state is in flight), the
+field is put back and the transfer completes as normal: the board keeps
+running instead of restarting. A copy that does not pass that check asserts,
+as before (crash note site 15).
+
+Each time it puts one back, the driver writes the snapshot into the trace
+ring (`raw05` or `raw06` for the check before or after the parse, otherwise
+the same slots as above) and then holds the ring: no more events are
+recorded until the UPS task has printed it (`usb_host_trace_resume()`). The
+UPS task logs a warning and the ring as `crashlog: usbtrace` lines, and a
+board with release candidates on uploads its log.
+
+Interrupt IN transfers that ended past their first packet (stop index 2 or
+more) are counted (`usb_host_intr_multi_pkt_events()`), and for those the
+buffer block and the 16 bytes either side are copied at the start of the
+parse. If the pointer then changes, that earlier copy goes into the snapshot
+too (`raw08`: cycle count at the copy and cycles until the change;
+`raw18`-`raw1c`: the copied words, laid out as `raw10`-`raw14`), so the two
+can be compared word by word. Both counts are on the Debug card and in the
+diagnostics.
 
 ## Checking the copy
 

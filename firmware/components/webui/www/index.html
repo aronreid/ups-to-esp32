@@ -684,6 +684,13 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
         <button class="btn" id="au-logout">Log out</button>
       </span>
     </details>
+    <!-- Shown only by firmware that drives a screen, which adds s.oled. -->
+    <details class="card" id="oled-card" hidden>
+      <summary><span class="k">Screen</span><span id="oled-sum"> </span></summary>
+      <label class="chk" style="margin-top:10px"><input type="checkbox" id="oled-rot"> rotate the screen 180°,
+        for a board mounted the other way up</label>
+      <p class="note" id="oled-note"></p>
+    </details>
     <div class="card" id="sup-card">
       <div class="k">Support file</div>
       <p class="note">If you report a problem, attach this file. It holds the board's firmware,
@@ -1333,6 +1340,19 @@ function tlsShow(t){
   $('tls-req').disabled=!t.on||(!t.https&&!t.require);
   $('tls-reqnote').textContent=t.https||t.require?'':'Open the HTTPS page to turn this on.';
 }
+// The screen's orientation. It turns as soon as the box is ticked.
+function oledShow(o){
+  if(!o) return;
+  $('oled-card').hidden=false;
+  $('oled-sum').textContent=!o.present?'no screen found':o.rot180?'rotated 180°':'';
+  if(document.activeElement!==$('oled-rot')) $('oled-rot').checked=o.rot180;
+  $('oled-note').textContent=o.present?'':'No screen answered when the board started. The setting is kept for when one does.';
+}
+$('oled-rot').onchange=async()=>{
+  let r; try{ r=await api('/api/oled',{rot180:$('oled-rot').checked}); }catch(e){ r={ok:false,error:NOREACH()}; }
+  toast(r.ok?'Saved':(r.error||'failed'));
+  poll();
+};
 $('tls-req').onchange=async()=>{
   const r=await api('/api/tls',{require:$('tls-req').checked});
   toast(r.ok?'Saved':(r.error||'failed'));
@@ -2228,6 +2248,7 @@ async function pollOnce(){
     }
     tsShow(s.tailscale);
     tlsShow(s.tls);
+    oledShow(s.oled);
     olShow(s.outagelog);
     histShow(s.history);
     if(histSpan && Date.now()-histT>60000) histLoad();
@@ -2607,7 +2628,7 @@ async function loadDebug(s){
     ['Check-ins',`${d.checkins} this boot · last ${secs(d.last_checkin_s_ago)} ago`],
     ['Update',`latest seen ${d.ota_latest||'—'}${d.ota_on_trial?' · new image on trial':''}${d.ota_error?' · '+d.ota_error:''}`],
     ['UPS poll failures',d.ups_poll_failures],['VBUS fault',d.vbus_fault?'YES':'no'],
-    ['UPS link',`${['full polling','light polling (model)','light polling (went quiet)'][d.ups_light]||'—'} · went quiet ${d.ups_went_quiet??'—'}×${d.ups_went_quiet?` (last after ${secs(d.ups_answered_s)})`:''} · recoveries ${d.ups_recoveries??'—'}, ${d.ups_port_cycles??'—'} port${d.ups_port_held?` (${d.ups_port_held} held)`:''}, ${d.ups_came_back??'—'} came back${d.ups_ipipe_errs?` · interrupt endpoint ${d.ups_ipipe_errs} error${d.ups_ipipe_errs>1?'s':''}${d.ups_ipipe_off?`, stopped listening ${d.ups_ipipe_off}×`:''}`:''}${d.usb_stray?` · ${d.usb_stray} stray USB interrupt${d.usb_stray>1?'s':''} ignored`:''}`],
+    ['UPS link',`${['full polling','light polling (model)','light polling (went quiet)'][d.ups_light]||'—'} · went quiet ${d.ups_went_quiet??'—'}×${d.ups_went_quiet?` (last after ${secs(d.ups_answered_s)})`:''} · recoveries ${d.ups_recoveries??'—'}, ${d.ups_port_cycles??'—'} port${d.ups_port_held?` (${d.ups_port_held} held)`:''}, ${d.ups_came_back??'—'} came back${d.ups_ipipe_errs?` · interrupt endpoint ${d.ups_ipipe_errs} error${d.ups_ipipe_errs>1?'s':''}${d.ups_ipipe_off?`, stopped listening ${d.ups_ipipe_off}×`:''}`:''}${d.usb_stray?` · ${d.usb_stray} stray USB interrupt${d.usb_stray>1?'s':''} ignored`:''}${d.usb_restored?` · ${d.usb_restored} lost USB transfer pointer${d.usb_restored>1?'s':''} put back`:''}`],
     ['UPS link log',(d.ups_log||[]).length?d.ups_log.map(llText):'nothing yet'],
     ['UPS stuck requests',(d.ups_stuck||[]).length?d.ups_stuck.map(stText):'none'],
   ];

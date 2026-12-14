@@ -202,6 +202,8 @@ static cJSON *diag_object(void)
     cJSON_AddNumberToObject(g, "ups_ipipe_errs", l.ipipe_errs);
     cJSON_AddNumberToObject(g, "ups_ipipe_off", l.ipipe_off);
     cJSON_AddNumberToObject(g, "usb_stray", l.usb_stray);
+    cJSON_AddNumberToObject(g, "usb_restored", l.usb_restored);
+    cJSON_AddNumberToObject(g, "usb_multi_pkt", l.usb_multi_pkt);
     cJSON_AddBoolToObject(g, "vbus_fault", board_vbus_fault());
 
     ota_status_t o;
@@ -381,11 +383,10 @@ static char s_upload_why[48];
 
 /* POST one JSON body to an RPC on the fleet server. On failure, why is in
  * s_upload_why. */
-static bool post_rpc(const char *fn, const char *body)
+static esp_http_client_handle_t rpc_client(const char *fn)
 {
     char url[160];
     snprintf(url, sizeof(url), "%s/rest/v1/rpc/%s", CONFIG_UPSA_FLEET_URL, fn);
-    bool ok = false;
     esp_http_client_config_t cfg = {
         .url = url,
         .method = HTTP_METHOD_POST,
@@ -397,17 +398,20 @@ static bool post_rpc(const char *fn, const char *body)
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) {
         strlcpy(s_upload_why, "out of memory", sizeof(s_upload_why));
-        return false;
+        return NULL;
     }
     esp_http_client_set_header(c, "Content-Type", "application/json");
     esp_http_client_set_header(c, "apikey", CONFIG_UPSA_FLEET_KEY);
     if (strncmp(CONFIG_UPSA_FLEET_KEY, "sb_publishable_", 15) != 0) {
         esp_http_client_set_header(c, "Authorization", "Bearer " CONFIG_UPSA_FLEET_KEY);
     }
-    esp_http_client_set_post_field(c, body, strlen(body));
-    esp_err_t err = esp_http_client_perform(c);
+    return c;
+}
+
+static bool rpc_result(esp_http_client_handle_t c, esp_err_t err)
+{
     int st = esp_http_client_get_status_code(c);
-    ok = err == ESP_OK && st == 200;
+    bool ok = err == ESP_OK && st == 200;
     if (err != ESP_OK) {
         snprintf(s_upload_why, sizeof(s_upload_why), "could not reach the server (%s)",
                  esp_err_to_name(err));
@@ -416,6 +420,14 @@ static bool post_rpc(const char *fn, const char *body)
     }
     esp_http_client_cleanup(c);
     return ok;
+}
+
+static bool post_rpc(const char *fn, const char *body)
+{
+    esp_http_client_handle_t c = rpc_client(fn);
+    if (!c) return false;
+    esp_http_client_set_post_field(c, body, strlen(body));
+    return rpc_result(c, esp_http_client_perform(c));
 }
 
 static bool upload_descriptor(void)
@@ -534,38 +546,82 @@ static char *json_put(char *dst, char *end, const char *src, size_t n)
     return dst;
 }
 
+/* A piece of the log, from start, that ends neither past n nor inside a
+ * UTF-8 sequence, so json_put() escapes it exactly as it would the whole
+ * text. Counting and sending use the same pieces, so the length sent in
+ * Content-Length is the length written. */
+#define LOG_PIECE 128
+static size_t piece_end(const char *t, size_t start, size_t n)
+{
+    size_t e = start + LOG_PIECE < n ? start + LOG_PIECE : n;
+    if (e < n) {
+        size_t back = e;
+        while (back > start && ((unsigned char)t[back] & 0xC0) == 0x80) back--;
+        if (back > start) e = back;
+    }
+    return e;
+}
+
+static esp_err_t write_all(esp_http_client_handle_t c, const char *p, size_t n)
+{
+    while (n) {
+        int w = esp_http_client_write(c, p, (int)n);
+        if (w <= 0) return ESP_FAIL;
+        p += w;
+        n -= (size_t)w;
+    }
+    return ESP_OK;
+}
+
 /* The board's recent log lines, scrubbed, to upload_log() (supabase-v7.sql).
- * The argument names are a fixed contract with the server. The text and the
- * JSON are built in two heap buffers, in PSRAM where there is any: fleet's
- * stack is 6 KB and the log can be 16 KB. */
+ * The argument names are a fixed contract with the server. The text is
+ * snapshotted into one heap buffer (PSRAM where there is any; fleet's stack
+ * is 6 KB and the log can be 16 KB) and escaped into the request a piece at
+ * a time, never as a second, twice-as-large copy: on a board without PSRAM
+ * that copy and the TLS session were the deepest dip in the heap. */
 static bool upload_log(const char *reason)
 {
     strlcpy(s_upload_why, "out of memory", sizeof(s_upload_why));
     size_t cap = diaglog_capacity();
     if (cap > DIAGLOG_UPLOAD_MAX) cap = DIAGLOG_UPLOAD_MAX;
     if (!cap) { strlcpy(s_upload_why, "diagnostic log is off", sizeof(s_upload_why)); return false; }
-    char *text = heap_caps_malloc(cap + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!text) text = malloc(cap + 1);
-    size_t jcap = 320 + 2 * cap;
-    char *json = heap_caps_malloc(jcap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!json) json = malloc(jcap);
+    /* The snapshot, then room for one escaped piece (6 bytes per input byte
+     * at worst, a \u00XX) and the JSON around the text. */
+    enum { ESC_MAX = 6 * LOG_PIECE, HEAD_MAX = 320 };
+    char *text = heap_caps_malloc(cap + 1 + ESC_MAX + HEAD_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!text) text = malloc(cap + 1 + ESC_MAX + HEAD_MAX);
     bool ok = false;
-    if (text && json) {
+    if (text) {
+        char *esc = text + cap + 1, *head = esc + ESC_MAX;
         size_t n = diaglog_snapshot(text, cap + 1);
-        int h = snprintf(json, jcap,
+        int h = snprintf(head, HEAD_MAX,
                          "{\"p_mac\":\"%s\",\"p_version\":\"%s\",\"p_board\":\"%s\","
                          "\"p_uptime_s\":%lld,\"p_reason\":\"%s\",\"p_body\":\"",
                          s_mac, esp_app_get_description()->version, BOARD_IMAGE_NAME,
                          (long long)(esp_timer_get_time() / 1000000), reason);
-        if (h > 0 && (size_t)h < jcap - 4) {
-            char *end = json + jcap - 3;
-            char *p = json_put(json + h, end, text, n);
-            p[0] = '"'; p[1] = '}'; p[2] = '\0';
-            ok = post_rpc("upload_log", json);
+        if (h > 0 && h < HEAD_MAX) {
+            size_t total = (size_t)h + 2;               /* + the closing "} */
+            for (size_t i = 0, e; i < n; i = e) {
+                e = piece_end(text, i, n);
+                total += (size_t)(json_put(esc, esc + ESC_MAX, text + i, e - i) - esc);
+            }
+            esp_http_client_handle_t c = rpc_client("upload_log");
+            if (c) {
+                esp_err_t err = esp_http_client_open(c, (int)total);
+                if (err == ESP_OK) err = write_all(c, head, (size_t)h);
+                for (size_t i = 0, e; err == ESP_OK && i < n; i = e) {
+                    e = piece_end(text, i, n);
+                    char *p = json_put(esc, esc + ESC_MAX, text + i, e - i);
+                    err = write_all(c, esc, (size_t)(p - esc));
+                }
+                if (err == ESP_OK) err = write_all(c, "\"}", 2);
+                if (err == ESP_OK && esp_http_client_fetch_headers(c) < 0) err = ESP_FAIL;
+                esp_http_client_close(c);
+                ok = rpc_result(c, err);
+            }
         }
     }
     free(text);
-    free(json);
     diaglog_note_upload(ok);
     ESP_LOGI(TAG, "diagnostic log (%s): %s", reason, ok ? "sent" : s_upload_why);
     return ok;

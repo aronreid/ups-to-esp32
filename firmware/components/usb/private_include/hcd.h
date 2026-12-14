@@ -491,6 +491,32 @@ esp_err_t hcd_pipe_command(hcd_pipe_handle_t pipe_hdl, hcd_pipe_cmd_t command);
 uint32_t hcd_stray_chan_events(void);
 
 /**
+ * @brief Times a buffer's URB pointer changed under the parse and was put back
+ *
+ * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.
+ * Each one also holds the trace ring until hcd_trace_resume().
+ *
+ * @return Count since boot, never reset
+ */
+uint32_t hcd_urb_restored_events(void);
+
+/**
+ * @brief Interrupt IN buffers that ended past their first packet
+ *
+ * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.
+ *
+ * @return Count since boot, never reset
+ */
+uint32_t hcd_intr_multi_pkt_events(void);
+
+/**
+ * @brief Let the trace ring record again after a held snapshot was printed
+ *
+ * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.
+ */
+void hcd_trace_resume(void);
+
+/**
  * @brief Get the last event that occurred on a pipe
  *
  * This function allows a pipe to be polled for events (i.e., when callbacks are not used). Once an event has been

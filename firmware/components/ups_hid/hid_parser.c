@@ -3,6 +3,7 @@
 #include "ups_profile.h"
 #include "esp_log.h"
 #include <string.h>
+#include <stddef.h>
 #include <math.h>
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
@@ -65,6 +66,12 @@ static hid_item_type_t main_tag_to_type(uint8_t tag, bool *is_data)
     case 0xB: return HID_ITEM_FEATURE;
     default:  *is_data = false; return HID_ITEM_INPUT;
     }
+}
+
+size_t hid_map_used_size(const hid_report_map_t *map)
+{
+    size_t n = map->count < HID_MAX_FIELDS ? map->count : HID_MAX_FIELDS;
+    return offsetof(hid_report_map_t, fields) + n * sizeof(hid_field_t);
 }
 
 size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,

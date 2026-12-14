@@ -110,3 +110,52 @@ CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
 # firmware/components or main reads it (no mbedtls_ssl_get_peer_cert, no
 # esp_tls peer-cert calls), and the CA bundle verifies during the handshake.
 # CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE is not set
+
+# ---- Memory: config-only savings (docs/reviews/2026-12-09-memory-review.md) ----
+# Wi-Fi receive buffers. 10 static RX buffers of 1.6 KB sat in Rev A's heap
+# whatever the traffic; 6 keeps the block-ack window and frees 6.4 KB. The
+# dynamic pools only cap a burst. Rev B's overlay keeps 10/32/32.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=16
+# Out of IRAM (which spills into the heap's RAM on this chip): the PHY's
+# speed-ups, ring-buffer ISR functions and libc locks. 3.1 KB back.
+CONFIG_ESP_PHY_IRAM_OPT=n
+CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y
+CONFIG_LIBC_LOCKS_PLACE_IN_IRAM=n
+# TLS features no server we talk to needs (GitHub, Supabase, the
+# fleet site and MQTT brokers all use ECDHE on P-256/P-384 or X25519).
+CONFIG_MBEDTLS_ECP_DP_SECP192R1_ENABLED=n
+CONFIG_MBEDTLS_ECP_DP_SECP224R1_ENABLED=n
+CONFIG_MBEDTLS_ECP_DP_SECP192K1_ENABLED=n
+CONFIG_MBEDTLS_ECP_DP_SECP224K1_ENABLED=n
+CONFIG_MBEDTLS_ECP_DP_SECP256K1_ENABLED=n
+CONFIG_MBEDTLS_ECP_DP_BP256R1_ENABLED=n
+CONFIG_MBEDTLS_ECP_DP_BP384R1_ENABLED=n
+CONFIG_MBEDTLS_ECP_DP_BP512R1_ENABLED=n
+CONFIG_MBEDTLS_SSL_RENEGOTIATION=n
+CONFIG_MBEDTLS_KEY_EXCHANGE_RSA=n
+CONFIG_MBEDTLS_KEY_EXCHANGE_ECDH_ECDSA=n
+CONFIG_MBEDTLS_KEY_EXCHANGE_ECDH_RSA=n
+CONFIG_MBEDTLS_X509_CRL_PARSE_C=n
+CONFIG_MBEDTLS_X509_CSR_PARSE_C=n
+CONFIG_MBEDTLS_GCM_SUPPORT_NON_AES_CIPHER=n
+# Rev A has no TLS server (CONFIG_UPSA_TLS is Rev B's); Rev B's overlay
+# turns the server side back on.
+CONFIG_MBEDTLS_TLS_CLIENT_ONLY=y
+CONFIG_MBEDTLS_CLIENT_SSL_SESSION_TICKETS=n
+# Wi-Fi modes the page never offers: WPA3 SAE-PK, SAE on the setup AP,
+# OWE and WPA2/3-Enterprise. WPA3-Personal joining stays.
+CONFIG_ESP_WIFI_ENABLE_SAE_PK=n
+CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=n
+CONFIG_ESP_WIFI_ENABLE_WPA3_OWE_STA=n
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+# The S3's USB PHY belongs to the UPS port, so no second console on it.
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+# Not LWIP_NETIF_LOOPBACK: ESP-IDF's web server talks to itself over a
+# 127.0.0.1 control socket and does not start without it
+# (tools/test/test_sdkconfig_needs.py).
+# MQTT is plain TCP to the broker (mqttlink.c: MQTT_TRANSPORT_OVER_TCP).
+CONFIG_MQTT_TRANSPORT_SSL=n
+CONFIG_MQTT_TRANSPORT_WEBSOCKET=n
+CONFIG_MQTT_TRANSPORT_WEBSOCKET_SECURE=n

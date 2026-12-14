@@ -8,6 +8,7 @@
 #include "metrics.h"
 #include "fleet.h"
 #include "crashlog.h"
+#include "display.h"
 #include "diaglog.h"
 #include "esp_mac.h"
 #ifndef CONFIG_UPSA_NET_ETHERNET
@@ -166,9 +167,31 @@ static uint32_t crash_count(void)
     return crashes;
 }
 
+/* Scratch for the larger replies below (status, update notes, network,
+ * names, SNMP). They run only through route(), one at a time under
+ * s_req_lock, use their part only during the call and rewrite it in full
+ * each time: one union instead of a static each (~3 KB of Rev A's RAM).
+ * send_err() is called from inside other handlers, so it keeps its own. */
+static EXT_RAM_BSS_ATTR union {
+    struct {
+#if CONFIG_UPSA_TAILSCALE || CONFIG_UPSA_OUTAGE_LOG || CONFIG_UPSA_TLS
+        char buf[3776];     /* + the tailscale, outagelog, history and tls objects */
+#else
+        char buf[3136];
+#endif
+        /* Escape scratch: two bytes per input byte at worst, plus a terminator. */
+        char e1[200], e2[200], e3[200], e4[200], e5[24];
+    } status;
+    struct { char tag[48], url[160], notes[1024]; } notes;
+    struct { char out[1024]; } network;
+    struct { char out[256]; } names;
+    struct { char out[640]; } snmp;
+} s_scratch;
+
 static esp_err_t get_status(httpd_req_t *req)
 {
     if (!may_read(req)) return ESP_OK;
+    __typeof__(s_scratch.status) *const S = &s_scratch.status;   /* under s_req_lock */
     /* Evidence for the OTA confirm gate: the server is answering, not merely
      * listening. Counted here rather than at registration because the bugs
      * that shipped let the device listen and then die on the first request. */
@@ -182,27 +205,18 @@ static esp_err_t get_status(httpd_req_t *req)
 
     const esp_app_desc_t *app = esp_app_get_description();
 
-    /* Static, not on the stack. esp_http_server runs one task that services
-     * requests sequentially, so there is no second handler to race with this,
-     * and 2 KB is a quarter of that task's stack. Sized with room to spare
-     * because snprintf truncates silently and the result is invalid JSON --
-     * the page then shows nothing at all rather than one missing field. */
-#if CONFIG_UPSA_TAILSCALE || CONFIG_UPSA_OUTAGE_LOG || CONFIG_UPSA_TLS
-    static EXT_RAM_BSS_ATTR char buf[3776];      /* + the tailscale, outagelog, history and tls objects */
-#else
-    static EXT_RAM_BSS_ATTR char buf[3136];
-#endif
-    /* Escape scratch, static for the same reason as buf. Two bytes per input
-     * byte is the worst case for a quote-heavy string, plus a terminator. */
-    static EXT_RAM_BSS_ATTR char e1[200], e2[200], e3[200], e4[200], e5[24];
+    /* The reply is built in S->buf (s_scratch), not on the stack: it is a
+     * quarter of the server task's stack. Sized with room to spare because
+     * snprintf truncates silently and the result is invalid JSON -- the page
+     * then shows nothing at all rather than one missing field. */
     int n = 0;
     /* Each append writes only into what is left. Past the end, sizeof(buf)-n
      * went negative, wrapped to a huge size_t, and the next snprintf wrote
      * through static memory: a few long error strings at once (crash, update,
      * join, heartbeat) were enough. A reply that does not fit is now a 500,
      * and the page says it could not read the board. */
-#define AT(n)   (buf + ((n) < (int)sizeof(buf) ? (n) : (int)sizeof(buf) - 1))
-#define ROOM(n) ((n) < (int)sizeof(buf) ? sizeof(buf) - (size_t)(n) : 1)
+#define AT(n)   (S->buf + ((n) < (int)sizeof(S->buf) ? (n) : (int)sizeof(S->buf) - 1))
+#define ROOM(n) ((n) < (int)sizeof(S->buf) ? sizeof(S->buf) - (size_t)(n) : 1)
     n += snprintf(AT(n), ROOM(n), "{");
     /* Why the device last restarted, how long it has been up, and the worst
      * the heap has ever been. A board that reboots unattended is otherwise
@@ -235,18 +249,18 @@ static esp_err_t get_status(httpd_req_t *req)
                   "\"uptime_s\":%lld,\"last_reset\":\"%s\","
                   "\"crashes\":%u,"
                   "\"heap_free\":%u,\"heap_low\":%u,",
-                  jesc(BOARD_NAME, e1, sizeof(e1)),
-                  jesc(BOARD_IMAGE_NAME, e2, sizeof(e2)),
-                  jesc(app->version, e3, sizeof(e3)),
+                  jesc(BOARD_NAME, S->e1, sizeof(S->e1)),
+                  jesc(BOARD_IMAGE_NAME, S->e2, sizeof(S->e2)),
+                  jesc(app->version, S->e3, sizeof(S->e3)),
                   (long long)(esp_timer_get_time() / 1000000),
-                  jesc(why, e4, sizeof(e4)),
+                  jesc(why, S->e4, sizeof(S->e4)),
                   (unsigned)crashes,
                   (unsigned)esp_get_free_heap_size(),
                   (unsigned)esp_get_minimum_free_heap_size());
     /* Firmware built for another board (board_check.h): the page says so. */
     {
         const char *wf = board_wrong_firmware();
-        if (wf) n += snprintf(AT(n), ROOM(n), "\"wrong_firmware\":\"%s\",", jesc(wf, e1, sizeof(e1)));
+        if (wf) n += snprintf(AT(n), ROOM(n), "\"wrong_firmware\":\"%s\",", jesc(wf, S->e1, sizeof(S->e1)));
         else    n += snprintf(AT(n), ROOM(n), "\"wrong_firmware\":null,");
     }
     /* A board on a cable has no Wi-Fi to show; the page hides the section
@@ -260,18 +274,18 @@ static esp_err_t get_status(httpd_req_t *req)
                   "\"wifi\":{" WIRED_JSON "\"state\":%d,\"rescue\":%s,\"ip\":\"%s\",\"ap\":\"%s\","
                   "\"ssid\":\"%s\",\"rssi\":%d,",
                   (int)netmgr_state(), netmgr_rescue() ? "true" : "false",
-                  jesc(netmgr_ip(), e1, sizeof(e1)),
-                  jesc(netmgr_ap_ssid(), e2, sizeof(e2)),
-                  jesc(netmgr_ssid(), e3, sizeof(e3)), netmgr_rssi());
+                  jesc(netmgr_ip(), S->e1, sizeof(S->e1)),
+                  jesc(netmgr_ap_ssid(), S->e2, sizeof(S->e2)),
+                  jesc(netmgr_ssid(), S->e3, sizeof(S->e3)), netmgr_rssi());
     /* The setup join: its progress, the address it was given and why it
      * failed. The setup page shows the address before the AP goes away,
      * which is the only moment a person can be told it without a router. */
     n += snprintf(AT(n), ROOM(n),
                   "\"host\":\"%s\",\"join\":%d,\"join_ip\":\"%s\","
                   "\"join_err\":\"%s\"},",
-                  jesc(netmgr_hostname(), e1, sizeof(e1)), (int)netmgr_join_state(),
-                  jesc(netmgr_join_ip(), e2, sizeof(e2)),
-                  jesc(netmgr_join_error(), e3, sizeof(e3)));
+                  jesc(netmgr_hostname(), S->e1, sizeof(S->e1)), (int)netmgr_join_state(),
+                  jesc(netmgr_join_ip(), S->e2, sizeof(S->e2)),
+                  jesc(netmgr_join_error(), S->e3, sizeof(S->e3)));
     n += snprintf(AT(n), ROOM(n),
                   "\"nut\":{\"port\":%u,\"name\":\"%s\",\"clients\":%d},"
                   "\"ups\":{\"attached\":%s,\"mfr\":\"%s\",\"model\":\"%s\","
@@ -279,10 +293,10 @@ static esp_err_t get_status(httpd_req_t *req)
                   /* The page's status bar: how the USB link is holding up.
                    * quiet_ago is -1 when the UPS has not gone quiet this boot. */
                   "\"link\":{\"quiet\":%lu,\"quiet_ago\":%ld,\"answering\":%s},",
-                  NUT_DEFAULT_PORT, jesc(nut_server_ups_name(), e1, sizeof(e1)),
+                  NUT_DEFAULT_PORT, jesc(nut_server_ups_name(), S->e1, sizeof(S->e1)),
                   nut_server_clients(),
-                  d.attached ? "true" : "false", jesc(d.mfr, e2, sizeof(e2)),
-                  jesc(d.model, e3, sizeof(e3)),
+                  d.attached ? "true" : "false", jesc(d.mfr, S->e2, sizeof(S->e2)),
+                  jesc(d.model, S->e3, sizeof(S->e3)),
                   d.vid, d.pid, (unsigned long)d.status, ups_hid_guard_level(),
                   (unsigned long)lk.went_quiet,
                   lk.last_quiet_s ? (long)(up_s - lk.last_quiet_s) : -1L,
@@ -304,7 +318,7 @@ static esp_err_t get_status(httpd_req_t *req)
     if (d.battery_mfr_date[0]) {
         n += snprintf(AT(n), ROOM(n),
                       "\"battery_mfr_date\":\"%s\",",
-                      jesc(d.battery_mfr_date, e1, sizeof(e1)));
+                      jesc(d.battery_mfr_date, S->e1, sizeof(S->e1)));
     } else {
         n += snprintf(AT(n), ROOM(n), "\"battery_mfr_date\":null,");
     }
@@ -316,9 +330,9 @@ static esp_err_t get_status(httpd_req_t *req)
                       "\"battdate\":{\"fitted\":\"%s\",\"fitted_board\":%s,\"ups_has_date\":%s,"
                       "\"years\":%u,\"due\":\"%s\",\"due_fixed\":%s,\"clock\":%s,"
                       "\"overdue\":%s,\"days_left\":%ld},",
-                      jesc(bd.fitted, e1, sizeof(e1)), bd.fitted_board ? "true" : "false",
+                      jesc(bd.fitted, S->e1, sizeof(S->e1)), bd.fitted_board ? "true" : "false",
                       bd.ups_has_date ? "true" : "false", (unsigned)bd.years,
-                      jesc(bd.due, e2, sizeof(e2)), bd.due_fixed ? "true" : "false",
+                      jesc(bd.due, S->e2, sizeof(S->e2)), bd.due_fixed ? "true" : "false",
                       bd.clock ? "true" : "false", bd.overdue ? "true" : "false",
                       (long)bd.days_left);
     }
@@ -328,7 +342,7 @@ static esp_err_t get_status(httpd_req_t *req)
                   "\"runtime_age_s\":%lld,\"desc_hash\":\"%s\",\"desc_len\":%u,",
                   (long long)(d.runtime_changed_us
                               ? (esp_timer_get_time() - d.runtime_changed_us) / 1000000 : -1),
-                  jesc(d.desc_hash, e1, sizeof(e1)), (unsigned)d.desc_len);
+                  jesc(d.desc_hash, S->e1, sizeof(S->e1)), (unsigned)d.desc_len);
     uint16_t test_n;
     bool test_seen;
     ups_hid_test_seen(&test_n, &test_seen);
@@ -348,21 +362,21 @@ static esp_err_t get_status(httpd_req_t *req)
                   "\"auto_install\":%s,\"rc\":%s,"
                   "\"trial_left\":%lu,\"keep_in\":%lu},",
                   board_vbus_fault() ? "true" : "false",
-                  (int)o.state, jesc(o.latest, e1, sizeof(e1)), o.progress,
+                  (int)o.state, jesc(o.latest, S->e1, sizeof(S->e1)), o.progress,
                   o.pending_verify ? "true" : "false",
                   o.auto_check ? "true" : "false",
                   o.checked_once ? "true" : "false",
                   o.dev_build ? "true" : "false",
-                  jesc(o.error, e2, sizeof(e2)), jesc(o.refused, e3, sizeof(e3)),
-                  jesc(ota_channel_name(o.channel), e5, sizeof(e5)),
-                  jesc(o.target, e4, sizeof(e4)),
+                  jesc(o.error, S->e2, sizeof(S->e2)), jesc(o.refused, S->e3, sizeof(S->e3)),
+                  jesc(ota_channel_name(o.channel), S->e5, sizeof(S->e5)),
+                  jesc(o.target, S->e4, sizeof(S->e4)),
                   o.auto_install ? "true" : "false",
                   o.rc_opt ? "true" : "false",
                   (unsigned long)ota_trial_left_s(), (unsigned long)ota_keep_in_s());
     /* Where the last crash happened: the panic's reason and a backtrace to
      * decode against the release's ELF. "" if none has been recorded. */
     n += snprintf(AT(n), ROOM(n), "\"last_crash\":\"%s\",",
-                  jesc(crashlog_last(), e1, sizeof(e1)));
+                  jesc(crashlog_last(), S->e1, sizeof(S->e1)));
     /* The fleet heartbeat: whether it is built in, what the owner allows, and
      * how the last one went. last_ok is seconds ago, -1 if never this boot. */
     fleet_status_t f;
@@ -377,11 +391,11 @@ static esp_err_t get_status(httpd_req_t *req)
                   "\"auth\":{\"enabled\":%s}",
                   f.configured ? "true" : "false", f.enabled ? "true" : "false",
                   f.stats ? "true" : "false", f.stats_auto ? "true" : "false",
-                  jesc(f.channel, e2, sizeof(e2)),
+                  jesc(f.channel, S->e2, sizeof(S->e2)),
                   (unsigned)f.sent,
                   (long long)(f.last_ok_s < 0 ? -1 : now_s - f.last_ok_s),
-                  jesc(f.last_error, e1, sizeof(e1)),
-                  jesc(desc_res, e3, sizeof(e3)),
+                  jesc(f.last_error, S->e1, sizeof(S->e1)),
+                  jesc(desc_res, S->e3, sizeof(S->e3)),
                   auth_enabled() ? "true" : "false");
 #if CONFIG_UPSA_TAILSCALE
     /* Present only in a Tailscale build, so the page can tell "not in this
@@ -393,9 +407,9 @@ static esp_err_t get_status(httpd_req_t *req)
                   ",\"tailscale\":{\"state\":\"%s\",\"enabled\":%s,"
                   "\"key_set\":%s,\"registered\":%s,\"ip\":\"%s\",\"peers\":%d,"
                   "\"key_expiry\":%lld}",
-                  jesc(tailnet_state_name(ts.state), e2, sizeof(e2)), ts.enabled ? "true" : "false",
+                  jesc(tailnet_state_name(ts.state), S->e2, sizeof(S->e2)), ts.enabled ? "true" : "false",
                   ts.key_set ? "true" : "false", ts.registered ? "true" : "false",
-                  jesc(ts.ip, e1, sizeof(e1)), ts.peers, ts.key_expiry);
+                  jesc(ts.ip, S->e1, sizeof(S->e1)), ts.peers, ts.key_expiry);
 #endif
 #if CONFIG_UPSA_OUTAGE_LOG
     /* A summary for the page; the outages themselves are /api/outages. */
@@ -414,6 +428,11 @@ static esp_err_t get_status(httpd_req_t *req)
     n += snprintf(AT(n), ROOM(n), ",\"history\":{\"ready\":%s,\"days\":%u,\"write_errors\":%u}",
                   hs.ready ? "true" : "false", (unsigned)hs.days, (unsigned)hs.write_errors);
 #endif
+#if CONFIG_UPSA_HAVE_OLED
+    /* Only on firmware that drives a screen: the page shows its card then. */
+    n += snprintf(AT(n), ROOM(n), ",\"oled\":{\"present\":%s,\"rot180\":%s}",
+                  display_present() ? "true" : "false", display_rotated() ? "true" : "false");
+#endif
 #if CONFIG_UPSA_TLS
     /* "https": whether this request came in over it, so the page can offer
      * the switch. ca_sha256 is the CA's, to check a download against. */
@@ -429,13 +448,13 @@ static esp_err_t get_status(httpd_req_t *req)
 
 #undef AT
 #undef ROOM
-    if (n < 0 || n >= (int)sizeof(buf)) {
-        ESP_LOGE(TAG, "/api/status needs %d bytes, has %u", n, (unsigned)sizeof(buf));
+    if (n < 0 || n >= (int)sizeof(S->buf)) {
+        ESP_LOGE(TAG, "/api/status needs %d bytes, has %u", n, (unsigned)sizeof(S->buf));
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "status too long");
         return ESP_FAIL;
     }
     httpd_resp_set_type(req, "application/json");
-    return httpd_resp_send(req, buf, n);
+    return httpd_resp_send(req, S->buf, n);
 }
 
 /* ---- Streamed replies -------------------------------------------------
@@ -1240,16 +1259,16 @@ static esp_err_t get_modbus(httpd_req_t *req)
 static esp_err_t get_ota_notes(httpd_req_t *req)
 {
     if (!may_read(req)) return ESP_OK;
-    static EXT_RAM_BSS_ATTR char tag[48], url[160], notes[1024];
-    ota_get_notes(tag, sizeof(tag), url, sizeof(url), notes, sizeof(notes));
+    __typeof__(s_scratch.notes) *const S = &s_scratch.notes;   /* under s_req_lock */
+    ota_get_notes(S->tag, sizeof(S->tag), S->url, sizeof(S->url), S->notes, sizeof(S->notes));
 
     cJSON *root = cJSON_CreateObject();
     cJSON *items = root ? cJSON_AddArrayToObject(root, "notes") : NULL;
     char *out = NULL;
     if (items) {
-        cJSON_AddStringToObject(root, "tag", tag);
-        cJSON_AddStringToObject(root, "url", url);
-        for (char *line = notes, *next; line && *line; line = next) {
+        cJSON_AddStringToObject(root, "tag", S->tag);
+        cJSON_AddStringToObject(root, "url", S->url);
+        for (char *line = S->notes, *next; line && *line; line = next) {
             next = strchr(line, '\n');
             if (next) *next++ = '\0';
             cJSON_AddItemToArray(items, cJSON_CreateString(line));
@@ -1421,13 +1440,13 @@ static esp_err_t post_fleet_descriptor(httpd_req_t *req)
 static esp_err_t get_network(httpd_req_t *req)
 {
     if (!may_read(req)) return ESP_OK;
+    __typeof__(s_scratch.network) *const S = &s_scratch.network;   /* under s_req_lock */
     netmgr_ipcfg_t c, cur;
     bool fell_back;
     netmgr_ipcfg_get(&c, &fell_back);
     netmgr_ipcfg_current(&cur);
-    static EXT_RAM_BSS_ATTR char out[1024];
     static char a[40], b[40], d[40], e[40], f[40], g[40], h[40], i[40];
-    int n = snprintf(out, sizeof(out),
+    int n = snprintf(S->out, sizeof(S->out),
              "{\"static\":%s,\"ip\":\"%s\",\"mask\":\"%s\",\"gw\":\"%s\",\"dns\":\"%s\","
              "\"fell_back\":%s,\"current\":{\"static\":%s,\"ip\":\"%s\",\"mask\":\"%s\","
              "\"gw\":\"%s\",\"dns\":\"%s\"},\"ip6\":%s,\"ip6_routed\":%s,"
@@ -1441,13 +1460,13 @@ static esp_err_t get_network(httpd_req_t *req)
     /* The addresses only lwIP wrote: hex digits, colons and dots. */
     netmgr_ip6_addr_t v6[4];
     int k = netmgr_ip6_addrs(v6, 4);
-    for (int j = 0; j < k && n > 0 && n < (int)sizeof(out); j++) {
-        n += snprintf(out + n, sizeof(out) - n, "%s{\"addr\":\"%s\",\"scope\":\"%s\"}",
+    for (int j = 0; j < k && n > 0 && n < (int)sizeof(S->out); j++) {
+        n += snprintf(S->out + n, sizeof(S->out) - n, "%s{\"addr\":\"%s\",\"scope\":\"%s\"}",
                       j ? "," : "", v6[j].addr, v6[j].scope);
     }
-    if (n > 0 && n < (int)sizeof(out)) snprintf(out + n, sizeof(out) - n, "]}");
+    if (n > 0 && n < (int)sizeof(S->out)) snprintf(S->out + n, sizeof(S->out) - n, "]}");
     httpd_resp_set_type(req, "application/json");
-    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+    return httpd_resp_send(req, S->out, HTTPD_RESP_USE_STRLEN);
 }
 
 static esp_err_t post_network(httpd_req_t *req)
@@ -1511,15 +1530,15 @@ static esp_err_t post_ipv6(httpd_req_t *req)
 static esp_err_t get_names(httpd_req_t *req)
 {
     if (!may_read(req)) return ESP_OK;
+    __typeof__(s_scratch.names) *const S = &s_scratch.names;   /* under s_req_lock */
     char h[NETMGR_NAME_MAX + 1], u[NETMGR_NAME_MAX + 1];
     netmgr_names_get(h, sizeof(h), u, sizeof(u));
-    static char out[256];
-    snprintf(out, sizeof(out),
+    snprintf(S->out, sizeof(S->out),
              "{\"host\":\"%s\",\"ups\":\"%s\",\"default_host\":\"%s\",\"default_ups\":\"ups\","
              "\"host_now\":\"%s\",\"ups_now\":\"%s\"}",
              h, u, netmgr_default_hostname(), netmgr_hostname(), netmgr_ups_name());
     httpd_resp_set_type(req, "application/json");
-    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+    return httpd_resp_send(req, S->out, HTTPD_RESP_USE_STRLEN);
 }
 
 /* {"host","ups"}: either may be "" for the default. Stores and restarts. The
@@ -1791,13 +1810,13 @@ static esp_err_t post_tailscale(httpd_req_t *req)
 static esp_err_t get_snmp(httpd_req_t *req)
 {
     if (!may_read(req)) return ESP_OK;
+    __typeof__(s_scratch.snmp) *const S = &s_scratch.snmp;   /* under s_req_lock */
     snmp_cfg_t c;
     snmp_status_t st;
     snmp_get_cfg(&c);
     snmp_get_status(&st);
-    static char out[640];
     char h[40], l[136], k[136];
-    snprintf(out, sizeof(out),
+    snprintf(S->out, sizeof(S->out),
              "{\"agent\":%s,\"traps\":%s,\"community_set\":%s,\"trap_host\":\"%s\",\"trap_port\":%u,"
              "\"location\":\"%s\",\"contact\":\"%s\",\"listening\":%s,\"answered\":%lu,"
              "\"bad_community\":%lu,\"rate_limited\":%lu,\"traps_sent\":%lu,\"trap_errors\":%lu}",
@@ -1809,7 +1828,7 @@ static esp_err_t get_snmp(httpd_req_t *req)
              (unsigned long)st.traps_sent, (unsigned long)st.trap_errors);
     memset(&c, 0, sizeof(c));
     httpd_resp_set_type(req, "application/json");
-    return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+    return httpd_resp_send(req, S->out, HTTPD_RESP_USE_STRLEN);
 }
 
 static void copy_str(const cJSON *root, const char *key, char *dst, size_t cap, bool *too_long)
@@ -2140,6 +2159,43 @@ static esp_err_t post_reboot(httpd_req_t *req)
 
 /* One place that knows how many routes there are, used both to size the
  * server's handler table and to walk it. */
+#if CONFIG_UPSA_HAVE_OLED
+/* The screen turned 180 degrees: {"rot180":true|false}. Saved, and the
+ * panel turns at once. */
+static esp_err_t post_oled(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[48];
+    cJSON *root = read_json(req, body, sizeof(body));
+    if (!root) return ESP_FAIL;
+    const cJSON *rot = cJSON_GetObjectItemCaseSensitive(root, "rot180");
+    bool valid = cJSON_IsBool(rot);
+    bool want = cJSON_IsTrue(rot);
+    cJSON_Delete(root);
+    httpd_resp_set_type(req, "application/json");
+    if (!valid) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"expected {\\\"rot180\\\":true|false}\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    /* Saved here, not in display.c, which runs on a PSRAM stack on Rev B. */
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(DISPLAY_NVS_NS, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(h, DISPLAY_NVS_ROT, want ? 1 : 0);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"could not save the setting\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    display_set_rotated(want);
+    ESP_LOGI(TAG, "screen %s", want ? "rotated 180 degrees" : "the normal way up");
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
+#endif
+
 #if CONFIG_UPSA_TLS
 /* The board's CA, to install so the browser stops warning. No login: it is a
  * public certificate, and a plain link from the page could not carry the
@@ -2292,7 +2348,12 @@ static esp_err_t route(httpd_req_t *req)
 #else
 #define ROUTES_TLS 0
 #endif
-#define ROUTE_COUNT (37 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS)
+#if CONFIG_UPSA_HAVE_OLED
+#define ROUTES_OLED 1
+#else
+#define ROUTES_OLED 0
+#endif
+#define ROUTE_COUNT (37 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS + ROUTES_OLED)
 
 /* Order matters: the server tries these in turn and the wildcard route
  * matches everything, so it has to be last or it swallows the API. */
@@ -2347,6 +2408,9 @@ static const struct { const char *uri; httpd_method_t method; handler_fn fn; } R
 #if CONFIG_UPSA_TLS
     { "/api/tls/ca",           HTTP_GET,  get_tls_ca },
     { "/api/tls",              HTTP_POST, post_tls },
+#endif
+#if CONFIG_UPSA_HAVE_OLED
+    { "/api/oled",             HTTP_POST, post_oled },
 #endif
     { "/*",                    HTTP_GET,  get_catchall },
 };
@@ -2518,10 +2582,11 @@ esp_err_t webui_start(void)
      * and nothing complained until a UPS was attached and the responses got
      * longer.
      *
-     * 8 KB was then generous: measured on v0.08 under page, status and
-     * /metrics load, the deepest it went was 3.7 KB. 6.5 KB keeps get_scan's
-     * sixteen AP records and 2 KB of margin on top of that. */
-    cfg.stack_size = 6656;
+     * The large reply buffers now live in s_scratch, not on this stack.
+     * Measured with CONFIG_UPSA_MEM_DIAG over every GET route, Wi-Fi scans
+     * (get_scan's sixteen AP records), a login and a firmware upload, the
+     * deepest it went was 3.8 KB. 5.75 KB keeps 2 KB of margin on top. */
+    cfg.stack_size = 5888;
 
     httpd_handle_t server = NULL;
     esp_err_t err = httpd_start(&server, &cfg);
