@@ -77,7 +77,10 @@ typedef struct { int sock; uint32_t peer; } nut_accepted_t;
 #define NUT_WORKERS      6
 #define NUT_STACK_CAPS   (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #else
-#define NUT_WORKERS      3
+/* Five: one NAS can hold four (NUT_PER_PEER), and one more is left for
+ * Home Assistant or a second machine. Each is 4.5 KB of internal RAM, held
+ * only once that many clients have been connected at the same time. */
+#define NUT_WORKERS      5
 #define NUT_STACK_CAPS   (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 #endif
 _Static_assert(NUT_WORKERS <= sizeof(s_peer_addr) / sizeof(s_peer_addr[0]),
@@ -124,15 +127,20 @@ static void *conn_calloc(size_t n, size_t size)
 #define NUT_IDLE_S       (15 * 60)
 /* But a client that has not completed one command in this long is dropped at
  * once: upsmon and Home Assistant send LOGIN or LIST straight away, and an
- * idle socket is what ties up a worker (3 on Rev A) for the full NUT_IDLE_S. */
+ * idle socket is what ties up a worker (5 on Rev A) for the full NUT_IDLE_S. */
 #define NUT_FIRST_CMD_S  20
-/* Connections one address may hold. Two, because Home Assistant and upsmon on
- * one NAS is real; a third is a host trying to fill the pool. */
-#define NUT_PER_PEER     2
+/* Connections one address may hold. Synology DSM needs three: upsmon keeps
+ * one open, and its UPS settings page opens a short connection per reading,
+ * two at once (measured on DSM 7.4). With two allowed the third was closed
+ * unanswered and DSM said "Cannot connect to the network UPS server". Four
+ * leaves room for a connection still closing, or Home Assistant on the same
+ * NAS, and still leaves workers for other hosts on every board. */
+#define NUT_PER_PEER     4
+_Static_assert(NUT_PER_PEER < NUT_WORKERS, "one address must not be able to take every worker");
 /* A reply that cannot be sent for this long means the client is not reading
  * (a connection that asks for LIST VAR over and over and never takes the
  * answer would otherwise hold its worker in send() for ever, and Rev A has
- * three). The connection is dropped, which frees the worker. */
+ * five). The connection is dropped, which frees the worker. */
 #define NUT_SEND_S       10
 /* Readings older than this are not served as current, whatever else says
  * they are: ups_task polls every 2 s, so this is a reader that has stopped. */

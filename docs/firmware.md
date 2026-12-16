@@ -271,7 +271,7 @@ body must arrive within 4 s, and a TLS handshake within 3 s. The page is served
 by one task, so a client trickling bytes can hold port 80 for up to about an
 hour, one connection at a time; NUT and the update check run on their own
 tasks. NUT connections get 20 s to send a first command, and one address may
-hold two.
+hold four (Synology DSM uses three at once).
 
 ### Setup and recovery
 
