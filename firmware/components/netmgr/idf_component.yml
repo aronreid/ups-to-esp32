@@ -1,2 +1,5 @@
 dependencies:
-  espressif/mdns: "^1.2.0"
+  # An exact version: a range resolves to whatever the registry holds on the
+  # day of the build, so a release could ship component code that no release
+  # candidate ran. Move it on purpose, in its own change, and test that.
+  espressif/mdns: "==1.15.1"
