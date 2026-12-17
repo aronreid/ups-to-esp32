@@ -5,6 +5,10 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- Eaton 3S Gen2 (0463:ffff): the page no longer says "No UPS" with this unit attached. It takes more than two seconds to send its report descriptor, and the board gave up after one. The board now waits up to 15 seconds for that one request (NUT waits 5).
+
+## v0.20.7 -- 2026-12-17
+
 - Screen: boards with a screen can turn it 180 degrees, for a board mounted the other way up (Board page, Settings, Screen). The screen turns as soon as the box is ticked, and stays turned after a restart (#28).
 - Memory: Rev A keeps about 25 KB more RAM free, its lowest point (during an update check or a check-in) is about 60 KB higher, and its update image is 40 KB smaller. Rev B keeps about 5 KB more RAM free, with a higher lowest point and a 38 KB smaller image. The update check and the diagnostic log are read and sent as they stream instead of being held whole, the UPS's parsed report map keeps only the fields that UPS has, several reply buffers share one block, and task stacks are sized from measurement. Wi-Fi keeps fewer idle receive buffers, and TLS and Wi-Fi features no server the board talks to uses are left out of the build (old elliptic curves, RSA key exchange, renegotiation, WPA3-Enterprise and OWE, MQTT over TLS or WebSockets). WPA3-Personal, HTTPS and NUT over TLS on Rev B are unchanged.
 - NUT: a login from a NUT client built from current NUT source (`upsmon`, `upscmd`; the change will be in NUT's next release) now works when the password or user name contains `#`, `\` or `"`. Those clients send such a value without quotes, escaped, and the board did not read the escapes.

@@ -249,6 +249,14 @@ static void ups_data_reset(ups_data_t *d)
 
 #define USB_CLIENT_EVENT_TIMEOUT_MS 100
 #define CTRL_TIMEOUT_MS             1000
+/* GET_DESCRIPTOR(Report) alone may take longer. Some UPSes build the
+ * descriptor before they answer: an Eaton 3S Gen2 (0463:ffff, 926 bytes)
+ * took more than two seconds every time, so a 1 s wait gave up on it, the
+ * attach failed and the same thing happened at every retry. NUT waits 5 s
+ * (USB_TIMEOUT in usb-common.h) and Linux's usbhid at least as long. 15 s
+ * covers a slow answer with room to spare and stays well inside the 30 s
+ * loop budget and the 60 s hang backstop; it is read once per attach. */
+#define REPORT_DESC_TIMEOUT_MS      15000
 /* NUT allows 6144. 2048 turned away real units: an Eaton (2053 bytes) and a
  * Legrand Keor DK 3K (2149) among the NUT issue captures, and three more sit
  * within 500 bytes of it. tools/test/test_nut_descriptors.py fails if any
@@ -516,7 +524,12 @@ static bool ctrl_reclaim(int wait_ms)
             portENTER_CRITICAL(&s_linklog_mux);
             ups_stuck_req_t *e = stuck_newest();
             if (e && e->back_s < 0) {
-                e->back_s = (int32_t)((esp_timer_get_time() - s_stuck_sent_us) / 1000000);
+                /* When it came back (ctrl_cb's stamp), not when it was
+                 * collected: after a quiet spell or a recovery those differ
+                 * by tens of seconds. */
+                int64_t back_us = s_ctrl_end_us > s_stuck_sent_us ? s_ctrl_end_us
+                                                                  : esp_timer_get_time();
+                e->back_s = (int32_t)((back_us - s_stuck_sent_us) / 1000000);
                 e->cancelled = dropped ? 2 : cancelled;
             }
             portEXIT_CRITICAL(&s_linklog_mux);
@@ -566,6 +579,10 @@ static bool ctrl_pipe_free(void)
     return false;
 }
 
+/* How long ctrl_run() waits. CTRL_TIMEOUT_MS except while report_desc_in()
+ * reads the report descriptor. ups_task only. */
+static int s_ctrl_wait_ms = CTRL_TIMEOUT_MS;
+
 /* Submit a control transfer and wait for it. False on refusal or timeout; a
  * timed-out transfer is parked, never freed -- see s_ctrl_parked. */
 static bool ctrl_run(usb_transfer_t *xfer)
@@ -583,10 +600,15 @@ static bool ctrl_run(usb_transfer_t *xfer)
      * which this same task owns. Blocking on the semaphore without pumping
      * events deadlocks: the callback that would give it can never run. So
      * pump while waiting. */
-    for (int waited = 0; waited < CTRL_TIMEOUT_MS; waited += 10) {
+    for (int waited = 0; waited < s_ctrl_wait_ms; waited += 10) {
         usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
         if (xSemaphoreTake(s_ctrl_done, 0) == pdTRUE) {
             s_ctrl_answered++;
+            if (waited >= CTRL_TIMEOUT_MS) {
+                const usb_setup_packet_t *sp = (const usb_setup_packet_t *)xfer->data_buffer;
+                ESP_LOGW(TAG, "slow control transfer (%02x %02x %04x %u) answered after %d ms",
+                         sp->bmRequestType, sp->bRequest, sp->wValue, sp->wLength, waited);
+            }
             return true;
         }
     }
@@ -972,6 +994,16 @@ static bool find_hid_interface(const usb_config_desc_t *cfg)
 static int ctrl_in(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue,
                    uint16_t wIndex, uint16_t wLength, uint8_t *out);
 
+/* GET_DESCRIPTOR(Report) on an interface, with REPORT_DESC_TIMEOUT_MS. */
+static int report_desc_in(uint16_t iface, uint16_t len, uint8_t *out)
+{
+    s_ctrl_wait_ms = REPORT_DESC_TIMEOUT_MS;
+    int n = ctrl_in(0x81, REQ_GET_DESCRIPTOR, (uint16_t)(HID_REPORT_DESC_TYPE << 8),
+                    iface, len, out);
+    s_ctrl_wait_ms = CTRL_TIMEOUT_MS;
+    return n;
+}
+
 /* With more than one HID interface, the first whose report descriptor is a
  * UPS's (hid_is_power_device()). None is: keep the first, as before. */
 static void choose_hid_interface(void)
@@ -980,8 +1012,7 @@ static void choose_hid_interface(void)
     for (size_t k = 0; k < s_hid_cand_n; k++) {
         uint16_t len = s_hid_cand[k].desc_len;
         if (!len || len > REPORT_DESC_MAX) continue;
-        int n = ctrl_in(0x81, REQ_GET_DESCRIPTOR, (uint16_t)(HID_REPORT_DESC_TYPE << 8),
-                        s_hid_cand[k].iface, len, s_report_desc);
+        int n = report_desc_in(s_hid_cand[k].iface, len, s_report_desc);
         if (n > 0 && hid_is_power_device(s_report_desc, (size_t)n)) {
             s_hid_iface = s_hid_cand[k].iface;
             s_report_desc_len = s_hid_cand[k].desc_len;
@@ -1847,9 +1878,7 @@ static bool enumerate(void)
     }
 
     /* GET_DESCRIPTOR(Report) on the interface. */
-    int n = ctrl_in(0x81, REQ_GET_DESCRIPTOR,
-                    (uint16_t)(HID_REPORT_DESC_TYPE << 8), s_hid_iface,
-                    want, s_report_desc);
+    int n = report_desc_in(s_hid_iface, want, s_report_desc);
     /* Shorter than the HID descriptor promised is a UPS's own mistake, and
      * NUT warns and parses what came. Refusing it lost the UPS outright. */
     if (n <= 0) {
