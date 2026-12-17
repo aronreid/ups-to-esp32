@@ -37,6 +37,14 @@ bool ups_vars_row_matches(const hid_report_map_t *map, const hid_field_t *f,
 bool ups_vars_st_matches(const hid_report_map_t *map, const hid_field_t *f,
                          const ups_st_row_t *r);
 
+/* One status row's value through its lookup, as NUT's process_boolean_info()
+ * with the row's info_lkp_t: sets or clears a token in `bits`. */
+void ups_vars_st_apply(uint32_t *bits, const ups_st_row_t *r, long v);
+
+/* RunTimeToEmpty a UGREEN sends on mains for "unknown" (ugreen-hid.c): no
+ * runtime, rather than about 18 hours. */
+#define UPS_RUNTIME_UNKNOWN 65535
+
 /* What a UPS's own corrections have decided so far (cps-hid.c's statics, one
  * set per attached UPS), and how to look up another variable's current value
  * (battery.voltage.nominal, input.frequency.nominal...). Zero it, then call

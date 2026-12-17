@@ -164,6 +164,10 @@ static int64_t         s_ctrl_prev_us;          /* last control request sent */
  * (usb_request_min_gap_us, NUT issue #3808). Set per attachment. */
 static uint32_t        s_ctrl_gap_us;
 static int64_t         s_ctrl_end_us;           /* last answer, 0 if none */
+/* The least time from the UPS's last interrupt report to the next control
+ * request, 0 for none (interrupt_gap_us(), link_recovery.h). Set per
+ * attachment, once the model is known. */
+static uint32_t        s_ipipe_gap_us;
 static int64_t         s_stuck_sent_us;         /* the newest entry's send time */
 
 static ups_stuck_req_t *stuck_newest(void)
@@ -591,6 +595,10 @@ static bool ctrl_run(usb_transfer_t *xfer)
     if (s_ctrl_gap_us && s_ctrl_end_us) {
         int64_t since = esp_timer_get_time() - s_ctrl_end_us;
         if (since >= 0 && since < (int64_t)s_ctrl_gap_us) esp_rom_delay_us((uint32_t)(s_ctrl_gap_us - since));
+    }
+    if (s_ipipe_gap_us && s_ipipe_last_us) {
+        int64_t since = esp_timer_get_time() - s_ipipe_last_us;
+        if (since >= 0 && since < (int64_t)s_ipipe_gap_us) esp_rom_delay_us((uint32_t)(s_ipipe_gap_us - since));
     }
     int64_t sent_us = esp_timer_get_time();
     int64_t prev_us = s_ctrl_prev_us;
@@ -1793,6 +1801,7 @@ static bool enumerate(void)
     s_ctrl_prev_us = 0;
     s_ctrl_end_us = 0;
     s_ctrl_gap_us = 0;                      /* set below, once the ID is known */
+    s_ipipe_gap_us = 0;                     /* and this once the model is */
     s_ipipe_last_us = 0;
     esp_err_t oerr = usb_host_device_open(s_client, s_dev_addr, &s_dev);
     if (oerr != ESP_OK) {
@@ -1843,6 +1852,14 @@ static bool enumerate(void)
         read_string(dd->iProduct, product, sizeof(product));
         ups_vars_split_model(local.vid, product, local.model, sizeof(local.model),
                              local.firmware, sizeof(local.firmware));
+    }
+    /* Needs the model, so it is set after the product string. Nothing
+     * before it can follow an interrupt report: s_ipipe_last_us was zeroed
+     * for this attachment above. */
+    s_ipipe_gap_us = interrupt_gap_us(local.vid, local.pid, local.model);
+    if (s_ipipe_gap_us) {
+        ESP_LOGI(TAG, "%u us between the UPS's interrupt reports and the next request",
+                 (unsigned)s_ipipe_gap_us);
     }
     read_string(dd->iSerialNumber, local.serial, sizeof(local.serial));
     identity_keep(&local);
@@ -2392,6 +2409,27 @@ static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *m
 static void st_apply(const ups_st_row_t *r, long v);
 static void nst_publish(float charge);
 
+/* NUT subdriver corrections the fixed flags and values (page, MQTT, the
+ * fallback ups.status) need too, where a bound row carries them: UGREEN's
+ * 65535 "unknown" runtime, and its Discharging bit that counts only off
+ * mains (ugreen-hid.c). Looked up from the bound rows, not kept. ups_task. */
+static bool fix_runtime_unknown(void)
+{
+    for (size_t i = 0; i < s_var_count; i++)
+        if (s_vars[i].row->conv == VCONV_RUNTIME_UNKNOWN) return true;
+    return false;
+}
+
+static bool fix_dischrg_offline(void)
+{
+    for (size_t i = 0; i < s_st_count; i++) {
+        const ups_st_row_t *r = s_st[i].row;
+        if (r->nlk == 1 && r->lk[0].value == UPS_ST_NONZERO_OFFLINE && r->lk[0].token == NST_DISCHRG)
+            return true;
+    }
+    return false;
+}
+
 /* Whether a report that keeps getting stuck may be dropped.
  * Never one that carries a status flag (the fixed flags or NUT's status
  * rows) or a control (shutdown, test, beeper, low-battery limit): a power
@@ -2454,16 +2492,7 @@ static void poll_status(float charge)
 /* One status row's value through its lookup, as NUT's process_boolean_info. */
 static void st_apply(const ups_st_row_t *r, long v)
 {
-    if (r->nlk == 1 && r->lk[0].value == UPS_ST_NONZERO) {       /* Liebert */
-        ups_nutstatus_apply(&s_st_bits, r->lk[0].token, v == 0);
-        return;
-    }
-    for (size_t e = 0; e < r->nlk; e++) {
-        if (r->lk[e].value == v) {
-            ups_nutstatus_apply(&s_st_bits, r->lk[e].token, r->lk[e].clear);
-            return;
-        }
-    }
+    ups_vars_st_apply(&s_st_bits, r, v);
 }
 
 /* ups_status_set() and ups_alarm_set() on the current tokens, published
@@ -2510,10 +2539,13 @@ static void ipipe_process(const uint8_t *d, int n)
         if (!sl->fin || sl->fin->report_id != rid || sl->row->conv == VCONV_STRINGID ||
             !field_fits(sl->fin, pll)) continue;
         char buf[sizeof(sl->value)];
-        if (!ups_vars_format(&s_var_state, sl->row, sl->fin, pl, pll, buf, sizeof(buf))) continue;
+        bool ok = ups_vars_format(&s_var_state, sl->row, sl->fin, pl, pll, buf, sizeof(buf));
+        /* An "unknown" runtime withdraws the last estimate, as NUT does,
+         * rather than leaving it to read as current. */
+        if (!ok && sl->row->conv != VCONV_RUNTIME_UNKNOWN) continue;
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        sl->valid = true;
-        strlcpy(sl->value, buf, sizeof(sl->value));
+        sl->valid = ok;
+        if (ok) strlcpy(sl->value, buf, sizeof(sl->value));
         xSemaphoreGive(s_lock);
     }
     if (st && s_st_power) nst_publish(s_data.battery_charge);
@@ -3220,6 +3252,9 @@ static bool poll_values(ups_data_t *d, bool full)
             break;
         }
     }
+    if (lroundf(d->battery_runtime) == UPS_RUNTIME_UNKNOWN && fix_runtime_unknown()) {
+        d->battery_runtime = UPS_VALUE_ABSENT;
+    }
 
     uint32_t status = 0;
     bool saw_flag = false;
@@ -3237,6 +3272,9 @@ static bool poll_values(ups_data_t *d, bool full)
             saw_flag = true;
             break;
         }
+    }
+    if ((status & UPS_STATUS_DISCHARGE) && (status & UPS_STATUS_ONLINE) && fix_dischrg_offline()) {
+        status &= ~(uint32_t)UPS_STATUS_DISCHARGE;
     }
     /* status_hold() itself never gives up: ups_task forces a stuck hold
      * through, with a VBUS recovery, once STATUS_HOLD_US has passed (see

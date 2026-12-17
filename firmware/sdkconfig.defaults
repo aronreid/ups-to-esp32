@@ -26,8 +26,10 @@ CONFIG_BT_ENABLED=n
 CONFIG_ESP_TASK_WDT_EN=y
 CONFIG_ESP_INT_WDT=y
 
-# Web UI needs a few concurrent sockets alongside NUT clients.
-CONFIG_LWIP_MAX_SOCKETS=16
+# Web UI needs a few concurrent sockets alongside NUT clients. 18: NUT's
+# five workers (two more than before, so one NAS can hold four connections)
+# leave the page and updates the room they had with 16.
+CONFIG_LWIP_MAX_SOCKETS=18
 # All of a request's headers share this one buffer. Chrome's own headers are
 # ~550 bytes, and browsers send cookies set by any other app on the same IP
 # (cookies ignore the port), so 512 refused real browsers with 431. 2048 also

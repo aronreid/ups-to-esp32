@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ups_vars.h"
+#include "ups_nutstatus.h"
 #include "safe_cast.h"
 #include <math.h>
 #include <stdio.h>
@@ -49,6 +50,24 @@ int ups_vars_sub_for(uint16_t vid, uint16_t pid, const char *vendor, const char 
             sub_claims(ups_vartab_ids[i].sub, vid, vendor, product)) return ups_vartab_ids[i].sub;
     }
     return -1;
+}
+
+void ups_vars_st_apply(uint32_t *bits, const ups_st_row_t *r, long v)
+{
+    if (r->nlk == 1 && r->lk[0].value == UPS_ST_NONZERO) {          /* Liebert */
+        ups_nutstatus_apply(bits, r->lk[0].token, v == 0);
+        return;
+    }
+    if (r->nlk == 1 && r->lk[0].value == UPS_ST_NONZERO_OFFLINE) {  /* UGREEN */
+        ups_nutstatus_apply(bits, r->lk[0].token, v == 0 || (*bits & NST(NST_ONLINE)));
+        return;
+    }
+    for (size_t e = 0; e < r->nlk; e++) {
+        if (r->lk[e].value == v) {
+            ups_nutstatus_apply(bits, r->lk[e].token, r->lk[e].clear);
+            return;
+        }
+    }
 }
 
 bool ups_vars_row_matches(const hid_report_map_t *map, const hid_field_t *f,
@@ -236,6 +255,9 @@ static bool format_inner(ups_vars_state_t *st, const ups_vartab_row_t *r, const 
     case VCONV_TEMP_NOSENSOR:              /* vertiv_temperature_fun */
         if (v >= 65534 || v <= 0) return false;
         return fmt_num(r->name, v, 1, out, cap);
+    case VCONV_RUNTIME_UNKNOWN:            /* ugreen_runtime_fun */
+        if (iv == UPS_RUNTIME_UNKNOWN) return false;
+        return fmt_num(r->name, v, r->decimals, out, cap);
     case VCONV_STRINGID:
     default:
         return false;

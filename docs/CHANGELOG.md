@@ -5,7 +5,10 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- APC Back-UPS BX...MI (for example BX1600MI, BX2200MI): the board now leaves a millisecond between the UPS's own status report and its next request, as NUT does. These units ignore a request sent less than about half a millisecond after one of their reports, which could leave the UPS reading as gone quiet until the board recovered the link.
+- NUT: Synology DSM showed "Cannot connect to the network UPS server" when set up with the board, though the board counted it as a connected client and DSM's monitoring did connect. DSM keeps one connection open and its UPS settings page opens up to two more at once, one per reading; the board allowed two connections from one address and closed the third without an answer. One address may now hold four, and a connection beyond that waits up to two seconds for one from the same address to end instead of being closed, so DSM and Home Assistant running on the same NAS both connect. Rev A now serves five NUT clients at once instead of three. Rev B still serves six. Thanks to ryanalden for the fix (#29).
 - Eaton 3S Gen2 (0463:ffff): the page no longer says "No UPS" with this unit attached. It takes more than two seconds to send its report descriptor, and the board gave up after one. The board now waits up to 15 seconds for that one request (NUT waits 5).
+- UGREEN US2000 and US3000 (2b89:ffff): on mains the board no longer shows a runtime of about 18 hours (65535 seconds, which these units send for "unknown"); a runtime is shown while on battery, when the unit estimates one. A US3000 on mains no longer reads "OL DISCHRG": its discharging flag now counts only while on battery, as NUT reads it.
 
 ## v0.20.7 -- 2026-12-17
 

@@ -57,6 +57,23 @@ static inline bool light_poll_model(uint16_t vid, uint16_t pid, const char *mode
     return model[0] == 'B' && model[1] == 'X' && model[2] >= '0' && model[2] <= '9';
 }
 
+/* Microseconds to leave between the UPS's last interrupt report and the
+ * next control request, 0 for none. APC Back-UPS BX...MI units (051d:0002)
+ * do not answer a control request sent within about 460 us of one of their
+ * own interrupt reports: the request is never answered and the UPS reads as
+ * gone quiet. NUT applies 1000 us to them (apc-hid.c,
+ * usb_interrupt_min_gap_us, NUT issue #3926). `model` is the product
+ * string with any firmware suffix already split off ("Back-UPS BX1600MI"). */
+#define APC_BX_MI_INTERRUPT_GAP_US 1000u
+static inline uint32_t interrupt_gap_us(uint16_t vid, uint16_t pid, const char *model)
+{
+    if (vid != 0x051D || pid != 0x0002 || !model) return 0;
+    size_t n = strlen(model);
+    if (n <= 6 || model[n - 2] != 'M' || model[n - 1] != 'I') return 0;
+    if (strncmp(model, "BX", 2) != 0 && !strstr(model, " BX")) return 0;
+    return APC_BX_MI_INTERRUPT_GAP_US;
+}
+
 /* Why this UPS should be read lightly, LIGHT_POLL_NO if it should not.
  * `learned` is true when a UPS with this USB ID went quiet after answering
  * earlier this boot. */

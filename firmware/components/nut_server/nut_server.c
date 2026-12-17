@@ -77,7 +77,10 @@ typedef struct { int sock; uint32_t peer; } nut_accepted_t;
 #define NUT_WORKERS      6
 #define NUT_STACK_CAPS   (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #else
-#define NUT_WORKERS      3
+/* Five: one NAS can hold four (NUT_PER_PEER), and one more is left for
+ * Home Assistant or a second machine. Each is 4.5 KB of internal RAM, held
+ * only once that many clients have been connected at the same time. */
+#define NUT_WORKERS      5
 #define NUT_STACK_CAPS   (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 #endif
 _Static_assert(NUT_WORKERS <= sizeof(s_peer_addr) / sizeof(s_peer_addr[0]),
@@ -124,15 +127,35 @@ static void *conn_calloc(size_t n, size_t size)
 #define NUT_IDLE_S       (15 * 60)
 /* But a client that has not completed one command in this long is dropped at
  * once: upsmon and Home Assistant send LOGIN or LIST straight away, and an
- * idle socket is what ties up a worker (3 on Rev A) for the full NUT_IDLE_S. */
+ * idle socket is what ties up a worker (5 on Rev A) for the full NUT_IDLE_S. */
 #define NUT_FIRST_CMD_S  20
-/* Connections one address may hold. Two, because Home Assistant and upsmon on
- * one NAS is real; a third is a host trying to fill the pool. */
-#define NUT_PER_PEER     2
+/* Connections one address may hold. Synology DSM needs three: upsmon keeps
+ * one open, and its UPS settings page opens a short connection per reading,
+ * two at once (measured on DSM 7.4). With two allowed the third was closed
+ * unanswered and DSM said "Cannot connect to the network UPS server". Four
+ * leaves room for a connection still closing, or Home Assistant on the same
+ * NAS, and still leaves workers for other hosts on every board. */
+#define NUT_PER_PEER     4
+_Static_assert(NUT_PER_PEER < NUT_WORKERS, "one address must not be able to take every worker");
+/* A connection beyond NUT_PER_PEER is held, not closed, until one from the
+ * same address ends, for up to NUT_WAIT_MS. Home Assistant on the NAS shares
+ * its address with DSM: DSM's monitor, its settings page's burst of two and
+ * Home Assistant made four, and a connection still closing made a fifth,
+ * which was closed unanswered. Held, it waits a tenth of a second or so (as
+ * measured through a relay that queued DSM's connections). Clients give a
+ * reply 5 s or more. At most NUT_WAIT_MAX wait at once, each holding a
+ * socket; the rest are refused as before. */
+#define NUT_WAIT_MS      2000
+#define NUT_WAIT_POLL_MS 50
+#if CONFIG_SPIRAM
+#define NUT_WAIT_MAX     3
+#else
+#define NUT_WAIT_MAX     2
+#endif
 /* A reply that cannot be sent for this long means the client is not reading
  * (a connection that asks for LIST VAR over and over and never takes the
  * answer would otherwise hold its worker in send() for ever, and Rev A has
- * three). The connection is dropped, which frees the worker. */
+ * five). The connection is dropped, which frees the worker. */
 #define NUT_SEND_S       10
 /* Readings older than this are not served as current, whatever else says
  * they are: ups_task polls every 2 s, so this is a reader that has stopped. */
@@ -970,6 +993,86 @@ static bool add_worker(void)
     return true;
 }
 
+typedef enum { ADMIT_OK, ADMIT_WAIT, ADMIT_REFUSED } admit_t;
+
+/* Hand a connection to a worker, or say why not: ADMIT_WAIT when its address
+ * already holds NUT_PER_PEER, ADMIT_REFUSED (logged) when every worker is
+ * taken or none can be made. Only the listen task calls this. */
+static admit_t admit(int sock, uint32_t peer_ip, const char *who)
+{
+    int same = 0;
+    for (size_t i = 0; i < sizeof(s_peer_addr) / sizeof(s_peer_addr[0]); i++)
+        if (s_peer_addr[i] == peer_ip) same++;
+    if (same >= NUT_PER_PEER) return ADMIT_WAIT;
+    if (s_clients >= NUT_WORKERS) {
+        ESP_LOGW(TAG, "%d clients already, refusing %s", NUT_WORKERS, who);
+        return ADMIT_REFUSED;
+    }
+    /* Every worker busy: make the next one. s_clients only falls
+     * meanwhile (a worker finishing), so at worst one is made a moment
+     * early; it is kept either way. */
+    if (s_clients >= s_workers && !add_worker()) {
+        ESP_LOGW(TAG, "no memory for a NUT worker, refusing %s", who);
+        return ADMIT_REFUSED;
+    }
+    ESP_LOGI(TAG, "client from %s", who);
+    s_clients++;
+    for (size_t i = 0; i < sizeof(s_peer_addr) / sizeof(s_peer_addr[0]); i++) {
+        uint32_t zero = 0;
+        if (atomic_compare_exchange_strong(&s_peer_addr[i], &zero, peer_ip)) break;
+    }
+    nut_accepted_t acc = { .sock = sock, .peer = peer_ip };
+    /* Never blocks: at most NUT_WORKERS sockets are connected, queued or
+     * served, and the queue holds that many. */
+    xQueueSend(s_accepted, &acc, portMAX_DELAY);
+    return ADMIT_OK;
+}
+
+/* Connections held for NUT_PER_PEER (NUT_WAIT_MS), oldest first. Only the
+ * listen task touches these. */
+typedef struct {
+    int      sock;
+    uint32_t peer;
+    int64_t  since_us;
+    char     who[48];
+} nut_waiting_t;
+static EXT_RAM_BSS_ATTR nut_waiting_t s_wait[NUT_WAIT_MAX];   /* PSRAM where there is some */
+static int s_nwait;
+
+static bool waiting_from(uint32_t peer_ip)
+{
+    for (int i = 0; i < s_nwait; i++)
+        if (s_wait[i].peer == peer_ip) return true;
+    return false;
+}
+
+/* Let in each waiter whose address has room now, in order; close any that
+ * has waited NUT_WAIT_MS, or that can no longer get a worker. */
+static void retry_waiting(void)
+{
+    int64_t now = esp_timer_get_time();
+    int kept = 0;
+    for (int i = 0; i < s_nwait; i++) {
+        nut_waiting_t *w = &s_wait[i];
+        /* A later waiter from the same address stays behind an earlier one
+         * still waiting. */
+        bool behind = false;
+        for (int k = 0; k < kept; k++)
+            if (s_wait[k].peer == w->peer) { behind = true; break; }
+        admit_t r = behind ? ADMIT_WAIT : admit(w->sock, w->peer, w->who);
+        if (r == ADMIT_WAIT && now - w->since_us < (int64_t)NUT_WAIT_MS * 1000) {
+            s_wait[kept++] = *w;
+            continue;
+        }
+        if (r == ADMIT_WAIT) {
+            ESP_LOGW(TAG, "%s still had %d connections after %d s, refusing another",
+                     w->who, NUT_PER_PEER, NUT_WAIT_MS / 1000);
+        }
+        if (r != ADMIT_OK) close(w->sock);
+    }
+    s_nwait = kept;
+}
+
 static void nut_listen_task(void *arg)
 {
     uint16_t port = (uint16_t)(uintptr_t)arg;
@@ -1013,6 +1116,17 @@ static void nut_listen_task(void *arg)
     ESP_LOGI(TAG, "listening on %u", port);
 
     for (;;) {
+        /* With connections waiting, accept() must not block: look for a new
+         * client for a moment, then see whether a waiter can go in. */
+        if (s_nwait) {
+            fd_set rd;
+            FD_ZERO(&rd);
+            FD_SET(listen_sock, &rd);
+            struct timeval tv = { .tv_sec = 0, .tv_usec = NUT_WAIT_POLL_MS * 1000 };
+            int ready = select(listen_sock + 1, &rd, NULL, NULL, &tv);
+            retry_waiting();
+            if (ready <= 0) continue;
+        }
         struct sockaddr_storage peer;
         socklen_t plen = sizeof(peer);
         int sock = accept(listen_sock, (struct sockaddr *)&peer, &plen);
@@ -1055,40 +1169,25 @@ static void nut_listen_task(void *arg)
          * one. Not the lockout's key: that is a routed client's /64, and a
          * NAS, a server and Home Assistant on one VLAN are three peers. */
         uint32_t peer_ip = auth_peer_of_fd(sock);
-        int same = 0;
-        for (size_t i = 0; i < sizeof(s_peer_addr) / sizeof(s_peer_addr[0]); i++)
-            if (s_peer_addr[i] == peer_ip) same++;
-        if (same >= NUT_PER_PEER) {
-            ESP_LOGW(TAG, "%s already has %d connections, refusing another",
-                     who, NUT_PER_PEER);
+        /* Behind any connection from the same address already waiting, so
+         * they go in in the order they came. */
+        admit_t r = waiting_from(peer_ip) ? ADMIT_WAIT : admit(sock, peer_ip, who);
+        if (r == ADMIT_REFUSED) {
             close(sock);
-            continue;
+        } else if (r == ADMIT_WAIT) {
+            if (s_nwait < NUT_WAIT_MAX) {
+                nut_waiting_t *w = &s_wait[s_nwait++];
+                w->sock = sock;
+                w->peer = peer_ip;
+                w->since_us = esp_timer_get_time();
+                strlcpy(w->who, who, sizeof(w->who));
+                ESP_LOGD(TAG, "%s has %d connections, holding another", who, NUT_PER_PEER);
+            } else {
+                ESP_LOGW(TAG, "%s already has %d connections, refusing another",
+                         who, NUT_PER_PEER);
+                close(sock);
+            }
         }
-        if (s_clients >= NUT_WORKERS) {
-            ESP_LOGW(TAG, "%d clients already, refusing %s", NUT_WORKERS,
-                     who);
-            close(sock);
-            continue;
-        }
-        /* Every worker busy: make the next one. s_clients only falls
-         * meanwhile (a worker finishing), so at worst one is made a moment
-         * early; it is kept either way. */
-        if (s_clients >= s_workers && !add_worker()) {
-            ESP_LOGW(TAG, "no memory for a NUT worker, refusing %s",
-                     who);
-            close(sock);
-            continue;
-        }
-        ESP_LOGI(TAG, "client from %s", who);
-        s_clients++;
-        for (size_t i = 0; i < sizeof(s_peer_addr) / sizeof(s_peer_addr[0]); i++) {
-            uint32_t zero = 0;
-            if (atomic_compare_exchange_strong(&s_peer_addr[i], &zero, peer_ip)) break;
-        }
-        nut_accepted_t acc = { .sock = sock, .peer = peer_ip };
-        /* Never blocks: at most NUT_WORKERS sockets are connected, queued or
-         * served, and the queue holds that many. */
-        xQueueSend(s_accepted, &acc, portMAX_DELAY);
     }
 }
 

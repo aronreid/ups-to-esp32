@@ -48,7 +48,7 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 # components/tlscert). The HTTPS server component is off unless asked for.
 CONFIG_ESP_HTTPS_SERVER_ENABLE=y
 # A second web server (3 sessions, its listener and its control socket) on
-# top of the 16 the plain build shares between the page, NUT and updates.
+# top of the 18 the plain build shares between the page, NUT and updates.
 # The Tailscale build already raises it to 24.
 CONFIG_LWIP_MAX_SOCKETS=24
 

@@ -36,6 +36,7 @@ typedef enum {
     VCONV_CPS_INFREQ,     /* x0.1 when it reads in tenths of a hertz */
     VCONV_CPS_OUTFREQ,
     VCONV_TEMP_NOSENSOR,  /* vertiv-hid.c: 65534 and up, or 0 and below, is no reading */
+    VCONV_RUNTIME_UNKNOWN,/* ugreen-hid.c: 65535 is "unknown" (on mains), no reading */
 } ups_vconv_t;
 
 /* How often NUT reads it: every poll, now and then, or once at enumeration. */
@@ -73,6 +74,9 @@ typedef struct { int32_t value; uint8_t token; uint8_t clear; } ups_st_lkp_t;
 /* A lookup entry with this value is NUT's "value ? tok : !tok" (Liebert):
  * any non-zero value sets the token, zero clears it. */
 #define UPS_ST_NONZERO INT32_MIN
+/* NUT's ugreen_discharging_fun: non-zero sets the token only while ONLINE is
+ * clear (the row after ACPresent's has set it); otherwise it clears it. */
+#define UPS_ST_NONZERO_OFFLINE (INT32_MIN + 1)
 typedef struct {
     const ups_st_lkp_t *lk;
     uint8_t             nlk;
