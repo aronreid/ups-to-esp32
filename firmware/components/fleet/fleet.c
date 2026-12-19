@@ -260,8 +260,48 @@ static cJSON *stats_object(bool diag)
     return s;
 }
 
+/* The check-in's "p_features" keys, by FLEET_F_ bit. */
+static const char *const FEATURE_KEYS[FLEET_F_COUNT] = {
+    [FLEET_F_LOGIN]      = "login",
+    [FLEET_F_FIXED_IP]   = "fixed_ip",
+    [FLEET_F_IP6]        = "ip6",
+    [FLEET_F_IP6_ROUTED] = "ip6_routed",
+    [FLEET_F_SNMP]       = "snmp",
+    [FLEET_F_TRAPS]      = "traps",
+    [FLEET_F_MQTT]       = "mqtt",
+    [FLEET_F_MQTT_HA]    = "mqtt_ha",
+    [FLEET_F_OUT]        = "out",
+    [FLEET_F_OUT_MQTT]   = "out_mqtt",
+    [FLEET_F_TAILSCALE]  = "tailscale",
+    [FLEET_F_HTTPS_ONLY] = "https_only",
+    [FLEET_F_ROTATED]    = "rotated",
+    [FLEET_F_RENAMED]    = "renamed",
+};
+
+/* The application's answer replaces this one (see fleet.h). */
+__attribute__((weak)) void fleet_features(fleet_features_t *out) { (void)out; }
+
+/* Which optional features are switched on: {"mqtt":true,"snmp":false,...},
+ * true or false only. The keys are constants, so cJSON keeps a pointer to
+ * each, not a copy. Not inlined: the settings fleet_features() reads are off
+ * this task's stack again before the TLS handshake. */
+static __attribute__((noinline)) cJSON *features_object(void)
+{
+    fleet_features_t f = { 0 };
+    fleet_features(&f);
+    if (!f.has) return NULL;
+    cJSON *o = cJSON_CreateObject();
+    if (!o) return NULL;
+    for (int i = 0; i < FLEET_F_COUNT; i++) {
+        if (!(f.has & (1u << i))) continue;
+        cJSON *v = cJSON_CreateBool((f.on >> i) & 1);
+        if (v) cJSON_AddItemToObjectCS(o, FEATURE_KEYS[i], v);
+    }
+    return o;
+}
+
 /* One heartbeat. Returns the interval the server asked for, or -1. */
-static int send_heartbeat(bool with_stats, bool with_diag)
+static int send_heartbeat(bool with_stats, bool with_diag, bool with_features)
 {
     cJSON *b = cJSON_CreateObject();
     if (!b) { set_error("out of memory"); return -1; }
@@ -281,6 +321,15 @@ static int send_heartbeat(bool with_stats, bool with_diag)
     ota_status_t o;
     ota_get(&o);
     cJSON_AddBoolToObject(b, "p_rc", o.rc_opt);
+    /* Which optional features are switched on, so the project can see what
+     * is used. Settings, not readings, and only on or off, never a value:
+     * sent whatever the stats consent, like p_rc, but only with the check-in
+     * on. The one heartbeat a board with the check-in off still sends (to
+     * withdraw its stats, or with "send my UPS info") leaves them out, and
+     * the server then lets go of the ones it kept. Needs
+     * telemetry/supabase-v8.sql on the server, which accepts it. */
+    cJSON *ft = with_features ? features_object() : NULL;
+    if (ft) cJSON_AddItemToObjectCS(b, "p_features", ft);
     /* Explicit null when opted out: the server then clears what it kept. */
     cJSON *st = with_stats ? stats_object(with_diag) : NULL;
     cJSON_AddItemToObject(b, "p_stats", st ? st : cJSON_CreateNull());
@@ -707,7 +756,7 @@ static void fleet_task(void *arg)
          * server names it a test board. The server's say-so alone
          * (st.stats_auto, the tier it last named) never turns anything on. */
         bool auto_ = st.stats_auto && st.enabled && st.bench;
-        int got = send_heartbeat((st.stats || auto_) && st.enabled, auto_);
+        int got = send_heartbeat((st.stats || auto_) && st.enabled, auto_, st.enabled);
         if (got > 0 && s_user_desc) {
             /* The owner asked: send it whatever the stats box says. */
             s_user_desc = false;

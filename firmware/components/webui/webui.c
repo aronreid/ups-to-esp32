@@ -57,6 +57,15 @@ static httpd_handle_t s_https;
 static bool s_require;
 #endif
 
+bool webui_https_required(void)
+{
+#if CONFIG_UPSA_TLS
+    return s_require;
+#else
+    return false;
+#endif
+}
+
 /* Defined further down; used by handlers that come first. */
 static bool may_read(httpd_req_t *req);
 static esp_err_t send_err(httpd_req_t *req, const char *why);

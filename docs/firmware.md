@@ -313,7 +313,7 @@ scrape_configs:
 ## SNMP
 
 `components/snmp` is an SNMP v2c agent on UDP 161 and a trap sender. Both are
-off until turned on in the SNMP row under Connect on the Board page, and both
+off until turned on in the SNMP row under Advanced on the Board page, and both
 need a community the owner sets (there is no default `public`). Read only: a
 SET gets `notWritable` (`noSuchName` to v1). SNMPv1 GET and GETNEXT are
 answered; SNMPv3 is not.
@@ -390,7 +390,7 @@ snmptrapd -f -Lo     # with "authCommunity log <community>" in snmptrapd.conf
 ## Outputs
 
 `components/outputs` drives the expansion header's four GPIOs (J5 pins 4 to 7,
-GPIO10 to GPIO13), set up on the Board page under Outputs:
+GPIO10 to GPIO13), set up in the Outputs row under Advanced on the Board page:
 
 | Kind | What it does |
 |---|---|
@@ -414,7 +414,7 @@ GPIO10 to GPIO13), set up on the Board page under Outputs:
 ## MQTT
 
 `components/mqttlink` publishes readings and outputs to an MQTT broker with
-Home Assistant discovery. It is off until turned on under Connect on the Board
+Home Assistant discovery. It is off until turned on under Advanced on the Board
 page (host name or IPv4 address, port 1883 by default, optional user name and
 password). Plain MQTT only. Topics, under `myupspal/<host name>/`:
 

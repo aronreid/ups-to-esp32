@@ -52,14 +52,14 @@ and the UPS a name other than `ups`. Both are optional. The board still answers 
 
 ## A fixed address
 
-Set a fixed IPv4 address in setup ("Fixed IPv4 address on the new network (advanced)")
-or later on the Address row of the Board page. The board checks that your router answers
+Set a fixed IPv4 address in setup ("Fixed IPv4 address (advanced)")
+or later on the Fixed address row, under Advanced on the Board page. The board checks that your router answers
 from it. If not, it uses an automatic address until it restarts and says so on its page,
 so a typo cannot lose it.
 
 ## IPv6
 
-The Address row's IPv6 setting is "IPv4 only" (the default) or "IPv4 + IPv6". With IPv6
+The IPv6 row, under Advanced on the Board page, is "IPv4 only" (the default) or "IPv4 + IPv6". With IPv6
 on, the board takes addresses from your router's announcements (SLAAC) and lists them on
 the card. DNS servers from the router or stateless DHCPv6 are used after the IPv4 one,
 never in its place.

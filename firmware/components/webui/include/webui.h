@@ -16,8 +16,13 @@
 #ifndef UPSA_WEBUI_H
 #define UPSA_WEBUI_H
 
+#include <stdbool.h>
 #include "esp_err.h"
 
 esp_err_t webui_start(void);
+
+/* "Require HTTPS" is on: port 80 redirects to 443. Always false on a build
+ * without HTTPS. */
+bool webui_https_required(void);
 
 #endif /* UPSA_WEBUI_H */

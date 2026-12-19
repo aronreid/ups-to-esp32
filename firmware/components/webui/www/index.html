@@ -28,22 +28,24 @@
 /* Lavender ground, white cards with ink outlines and an offset shadow; the
  * pal's fill colour is its mood. --fg/--card/--ok/--warn/--bad/--accent keep
  * the names the script's inline styles use. */
+/* tokens:begin */
 :root{
-  --bg:#ede9ff;--card:#fff;--soft:#f4f1ff;--fg:#2b2350;--dim:#5b5480;--line:#d8d2f2;
+  --bg:#ede9ff;--card:#ffffff;--soft:#f4f1ff;--fg:#2b2350;--dim:#5b5480;--line:#d8d2f2;
   --ol:#2b2350;--face:#2b2350;
   --mint:#bdf2d5;--sky:#c9e6ff;--coral:#ff9a9a;--sun:#ffe6a0;--lav:#e4deff;
-  --ok:#2c7d52;--warn:#9a5800;--bad:#c42b36;--accent:#4b5bd6;
+  --ok:#2c7d52;--warn:#9a5800;--bad:#c42b36;--accent:#4b5bd6;--on-bad:#ffffff;
   --r:22px;--sh:0 4px 0 var(--ol);
-  --round:ui-rounded,"SF Pro Rounded","Nunito","Varela Round",-apple-system,system-ui,"Segoe UI",sans-serif;
+  --round:ui-rounded,"SF Pro Rounded",Nunito,"Varela Round",-apple-system,system-ui,"Segoe UI",sans-serif;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 }
 @media(prefers-color-scheme:dark){:root{
   --bg:#16132a;--card:#221d3d;--soft:#1b1733;--fg:#f1eeff;--dim:#aaa3d6;--line:#3a3366;
   --ol:#07060f;--face:#f1eeff;
   --mint:#245a40;--sky:#22405f;--coral:#7c2c37;--sun:#5c4a16;--lav:#38315f;
-  --ok:#6fd49b;--warn:#f0b04a;--bad:#ff7d86;--accent:#9aa5ff;
+  --ok:#6fd49b;--warn:#f0b04a;--bad:#ff7d86;--accent:#9aa5ff;--on-bad:#16132a;
   color-scheme:dark;
 }}
+/* tokens:end */
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);padding:14px 16px 48px;
   font:15px/1.5 var(--round)}
@@ -87,15 +89,18 @@ a{color:var(--accent)}
 .pal.alert svg{animation:wob 1.6s ease-in-out infinite}
 @keyframes wob{0%,100%{transform:rotate(0)}25%{transform:rotate(-6deg)}75%{transform:rotate(6deg)}}
 
-/* Group headings on the Board section: Connect, Network, Firmware, Settings. */
+/* Group headings on the Board section. Advanced is a row that opens. */
 .gh{display:flex;align-items:center;gap:10px;margin:20px 2px 8px}
 .gh .k{white-space:nowrap}.gh i{flex:1;height:2px;background:var(--line)}
 .sec>.gh:first-child{margin-top:2px}
+#adv-group>summary{align-items:center;min-height:52px;margin:20px 0 12px;padding:8px 16px;background:var(--card);
+  border:2.5px solid var(--ol);border-radius:var(--r);box-shadow:var(--sh)}
+#adv-group>summary b{font-size:16px}
+#adv-sum{font-size:13px;color:var(--dim)}
 
 /* ---- cards ---- */
 .card{background:var(--card);border:2.5px solid var(--ol);border-radius:var(--r);
   padding:14px 16px;margin-bottom:12px;box-shadow:var(--sh)}
-.sec[hidden]{display:none}
 
 /* The big pal and what it is saying. */
 .bubble{border-radius:var(--r);border:2.5px solid var(--ol);padding:12px 16px;margin-bottom:12px;
@@ -139,7 +144,7 @@ a.btn{display:inline-block;text-decoration:none;box-sizing:border-box;line-heigh
 button.btn:active{transform:translateY(2px);box-shadow:0 1px 0 var(--ol)}
 button.btn.pri{background:var(--mint)}
 button.btn.warm{background:var(--sun)}
-button.btn.danger{background:var(--bad);color:#fff}
+button.btn.danger{background:var(--bad);color:var(--card)}
 button.btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
 #snmp-card input:disabled{opacity:.5;cursor:not-allowed}
 .orow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 0;border-top:1px solid var(--line)}
@@ -173,17 +178,21 @@ label.chk input{width:auto}
 summary{cursor:pointer;list-style:none;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 summary::-webkit-details-marker{display:none}
 summary::after{content:"change";margin-left:auto;font-size:12px;color:var(--dim);text-decoration:underline}
-details[open] summary::after{content:"close"}
+details[open]>summary::after{content:"close"}
 /* A row that only shows something says so; "change" is for settings. */
-#vars-card summary::after,#report-card summary::after{content:"show"}
-#vars-card[open] summary::after,#report-card[open] summary::after{content:"hide"}
+.sh>summary::after{content:"show"}
+.sh[open]>summary::after{content:"hide"}
+.card>summary+.note{margin-top:10px}
 #wifi-sum,#vars-sum,#report-sum{font-size:13.5px}
+/* The rest of a card's text, behind "more". */
+.more,#fleet .ws{font-size:13px;color:var(--dim)}
+.more>summary{display:inline-flex;align-items:center;min-height:44px;color:var(--accent);text-decoration:underline}
+.more>summary::after,.more[open]>summary::after{content:none}
 #report-body{margin-top:10px}
 .ipbox{margin:12px 0 4px} .ipbox summary{color:var(--dim);font-size:13px}
 .ipbox summary::after{content:none}
 .dbg{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:8px 0 0;font-size:12.5px}
 .dbg dt{color:var(--dim)} .dbg dd{margin:0;font-variant-numeric:tabular-nums;word-break:break-all}
-#dbg-card summary::after{content:"show"} #dbg-card[open] summary::after{content:"hide"}
 .copyable{cursor:pointer}
 .copyable:active{opacity:.6}
 #nut-fields .sv,#vars-list .sv{font-size:15px;line-height:1.35;overflow-wrap:anywhere}
@@ -229,7 +238,6 @@ details[open] summary::after{content:"close"}
 #fw-nudge{display:flex;width:100%;align-items:center;gap:10px;text-align:left;border:2.5px solid var(--ol);
   background:var(--sun);color:var(--fg);border-radius:99px;padding:10px 16px;min-height:44px;
   font:inherit;font-size:14px;font-weight:750;cursor:pointer;margin-bottom:12px;box-shadow:0 3px 0 var(--ol)}
-#fw-nudge[hidden]{display:none}
 #fw-nudge span{flex:1}
 #fw .hero-card{border-radius:var(--r);padding:16px 18px;margin-bottom:12px;
   box-shadow:var(--sh);border:2.5px solid var(--ol)}
@@ -257,7 +265,7 @@ details[open] summary::after{content:"close"}
   min-height:40px;padding:6px 14px;font:inherit;font-size:13px;font-weight:750;cursor:pointer}
 #fw .calm label,#fleet label{display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:var(--fg)}
 #fw .calm input,#fleet input{width:auto}
-#fleet .ws{margin-top:10px;font-size:13px;color:var(--dim)}
+#fleet .ws{margin-top:10px}
 #fleet .ws summary{display:inline;color:var(--accent);text-decoration:underline;font-size:13px}
 #fleet .ws summary::after{content:none}
 #fw .fwnotes{margin:10px 0 0;padding-left:18px;font-size:13px;line-height:1.45}
@@ -266,7 +274,6 @@ details[open] summary::after{content:"close"}
 #fw .hero-card.loud .fwnotes{color:rgba(255,255,255,.92)}
 #fw .calm .fwnotes{color:var(--dim);flex-basis:100%;margin-top:2px}
 #fw .fwn{flex-basis:100%}
-#report-card h3{margin:0 0 6px;font-size:15px}
 #report-card ul{margin:8px 0 0;padding-left:18px;font-size:13px;line-height:1.5;color:var(--dim)}
 #report-card .go{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:8px}
 #report-card .res{font-size:13px}
@@ -275,11 +282,11 @@ details[open] summary::after{content:"close"}
  * With no network it is the only thing on the page that matters: it moves
  * under the header, opens, and cannot be closed. Once joined it lives in the
  * Network section like everything else. */
-#setup-banner{display:none}
+#setup-banner,body.setup #w-static-go,body:not(.setup) .ipbox{display:none}
 body.setup #setup-banner{display:block}
 body.setup .wrap>:not(.hdr):not(#wifi-card),body.setup #menu-btn{display:none}
 body.setup #wifi-card{border-color:var(--accent);box-shadow:0 4px 0 var(--accent);padding:18px 18px 20px}
-body.setup #wifi-card summary{display:none}
+body.setup #wifi-card>summary{display:none}
 body.setup #wifi-card h2{font-size:22px}
 body.setup #wifi-card .note{font-size:14px}
 body.setup #wifi-card input,body.setup #wifi-card select{font-size:16px;padding:12px}
@@ -319,7 +326,6 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
  * a badge with a shape (x, !) as well as a colour. Tapping it drops down the
  * same items in words, problems first. */
 #sb{position:sticky;top:0;z-index:15;margin:-14px -16px 12px;font-size:13px}
-#sb[hidden]{display:none}
 body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
 #sb-bar{display:flex;align-items:center;justify-content:space-around;gap:4px;width:100%;min-height:44px;
   padding:0 10px;border:0;background:#2b2350;color:#fff;font:inherit;font-weight:800;cursor:pointer}
@@ -332,11 +338,9 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
 #sb-note{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:8px 16px;text-align:left;
   border:0;border-bottom:2.5px solid var(--ol);background:var(--sun);color:var(--fg);font:inherit;font-size:13.5px;line-height:1.3;cursor:pointer}
 #sb-note.r{background:var(--coral)}
-#sb-note[hidden]{display:none}
 #sb-note .more{margin-left:auto;flex:none;font-size:12px;font-weight:800;background:var(--card);border:2px solid var(--ol);border-radius:99px;padding:0 8px}
 #sb-panel{background:var(--card);border-bottom:2.5px solid var(--ol);border-radius:0 0 22px 22px;box-shadow:0 5px 0 var(--ol);
   max-height:75vh;overflow:auto}
-#sb-panel[hidden]{display:none}
 #sb-rows button{display:flex;gap:12px;align-items:flex-start;width:100%;padding:11px 16px;text-align:left;border:0;
   border-top:1.5px solid var(--line);background:none;color:var(--fg);font:inherit;cursor:pointer}
 #sb-rows button:first-child{border-top:0}
@@ -385,8 +389,6 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
       <p id="detail"></p>
       <div class="codes" id="codes"></div>
       <p class="note" id="battdue" hidden></p>
-      <p class="note" id="wrongfw" hidden></p>
-      <p class="note" id="weakwifi" hidden></p>
     </div>
     <div class="herobox">
       <svg id="bigpal" viewBox="0 0 222 110" role="img" aria-label="Battery"></svg>
@@ -397,17 +399,15 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
 
   <section class="sec" id="s-power" hidden>
     <div class="card" id="stats"></div>
-    <details class="card" id="vars-card" hidden>
+    <details class="card sh" id="vars-card" hidden>
       <summary><span class="k">More from this UPS</span><span id="vars-sum"> </span></summary>
-      <p class="note" style="margin-top:10px">Everything else this UPS reports, read with the
+      <p class="note">Everything else this UPS reports, read with the
         same tables NUT itself uses for this make. Home Assistant and other NUT clients see
         all of these too.</p>
       <div class="items" id="vars-list"></div>
     </details>
-    <details class="card" id="report-card" hidden>
-      <summary><span class="k">Not reading right?</span><span id="report-sum">send this UPS's info to the developer</span></summary>
-      <div id="report-body"></div>
-    </details>
+    <p class="note" id="report-go" hidden>Not reading right? <button class="link" id="report-link" type="button">Send
+      this UPS's info to the developer</button>, under Board, Help.</p>
   </section>
 
   <section class="sec" id="s-history" hidden>
@@ -447,7 +447,7 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
     <div class="card" id="out-card" hidden>
       <div class="k">Outputs</div>
       <div id="out-list"></div>
-      <p class="note" id="out-note"></p>
+      <p class="note"><span id="out-note"></span> <button class="link" id="out-setup-link" type="button">Set up outputs</button></p>
       <details id="out-logbox"><summary class="note">Recent changes</summary><div id="out-log" class="note"></div></details>
     </div>
     <div class="card">
@@ -462,75 +462,18 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
     </div>
   </section>
 
-  <!-- Everything about the board itself, one section: Connect, Network,
-       Firmware and Settings are headed groups of collapsed rows, so a setting
-       is never more than a scroll from the others. -->
+  <!-- The board itself: headed groups of collapsed rows, everyday settings
+       first, the rest under Advanced. -->
   <section class="sec" id="s-board" hidden>
     <div class="gh"><span class="k">Connect</span><i></i></div>
     <div class="card" id="nut-card">
-      <div class="k">NUT server</div>
+      <div class="k">Home Assistant or a NAS</div>
       <p class="note" id="nut-sum"></p>
-      <p class="note">Point Home Assistant, a NAS or <code>upsmon</code> at these.
+      <p class="note">Point Home Assistant, a NAS or <code>upsmon</code> at these NUT details.
         Tap a value to copy it.</p>
       <div class="items" id="nut-fields" style="margin-top:10px"></div>
       <p class="note" id="nut-example"></p>
     </div>
-    <details class="card" id="snmp-card">
-      <summary><span class="k">SNMP</span><span id="snmp-sum"> </span></summary>
-      <p class="note" style="margin-top:10px">For network monitoring tools such as LibreNMS,
-        PRTG or Zabbix. SNMP v2c with the standard UPS-MIB (RFC 1628), read only: nothing over
-        SNMP can change the UPS. The community works like a password but travels unencrypted,
-        so use one that is not your login, and keep SNMP on your own network.</p>
-      <label class="chk"><input type="checkbox" id="snmp-agent"> answer queries on UDP port 161</label>
-      <label class="chk"><input type="checkbox" id="snmp-traps"> send traps (on battery, low battery, back on mains, test results)</label>
-      <label for="snmp-comm">Community <span class="note" id="snmp-commnote"></span></label>
-      <input id="snmp-comm" type="password" autocomplete="off" maxlength="32">
-      <label for="snmp-host">Trap receiver (IPv4 address)</label>
-      <input id="snmp-host" inputmode="decimal" placeholder="e.g. 192.168.x.20" maxlength="15">
-      <label for="snmp-port">Trap port</label>
-      <input id="snmp-port" inputmode="numeric" value="162" maxlength="5">
-      <label for="snmp-loc">Location <span class="note">(sysLocation, optional)</span></label>
-      <input id="snmp-loc" maxlength="63">
-      <label for="snmp-con">Contact <span class="note">(sysContact, optional)</span></label>
-      <input id="snmp-con" maxlength="63">
-      <p class="note" id="snmp-stats"></p>
-      <button class="btn pri" id="snmp-save">Save</button>
-      <button class="btn" id="snmp-test">Send a test trap</button>
-      <p class="note">The test trap is a standard warmStart, so your monitoring tool may log it as "agent restarted". The board does not restart.</p>
-    </details>
-    <details class="card" id="mqtt-card">
-      <summary><span class="k">MQTT</span><span id="mqtt-sum"> </span></summary>
-      <p class="note" style="margin-top:10px">Sends the UPS's readings and the Outputs to an MQTT broker, such as
-        Home Assistant's Mosquitto add-on. With Home Assistant discovery on, the UPS and each output appear in
-        Home Assistant by themselves. This is plain MQTT, so keep the broker on your own network.</p>
-      <label class="chk"><input type="checkbox" id="mqtt-on"> connect to a broker</label>
-      <label class="chk"><input type="checkbox" id="mqtt-disc" checked> Home Assistant discovery</label>
-      <label for="mqtt-host">Broker (host name or IPv4 address)</label>
-      <input id="mqtt-host" maxlength="63" placeholder="e.g. homeassistant.local" autocomplete="off">
-      <label for="mqtt-port">Port</label>
-      <input id="mqtt-port" inputmode="numeric" value="1883" maxlength="5">
-      <label for="mqtt-user">User name <span class="note">(optional)</span></label>
-      <input id="mqtt-user" maxlength="63" autocomplete="off">
-      <label for="mqtt-pass">Password <span class="note" id="mqtt-passnote"></span></label>
-      <input id="mqtt-pass" type="password" maxlength="63" autocomplete="new-password">
-      <p class="note" id="mqtt-stats"></p>
-      <button class="btn pri" id="mqtt-save">Save</button>
-    </details>
-
-    <div class="gh" id="outset-home" hidden><span class="k">Outputs</span><i></i></div>
-    <details class="card" id="outset-card" hidden>
-      <summary><span class="k">Expansion header</span><span id="outset-sum"> </span></summary>
-      <p class="note" style="margin-top:10px">J5 pins 4 to 7 can each be a <b>Switch</b> (stays on or off) or a
-        <b>Button</b> (on for a moment, like pressing a wall button). What they drive is up to you. The pins are
-        3.3 V and can only drive a few milliamps: use a relay module with its own transistor, powered from J5
-        pin 2 (5 V), and pick one that stays off while its input is not connected. Changing an output's kind
-        or polarity turns it off.</p>
-      <div id="outset-rows"></div>
-      <label class="chk"><input type="checkbox" id="out-mqtt"> MQTT may operate the outputs</label>
-      <p class="note">Off: Home Assistant shows them but cannot switch them. On: anyone who can publish to your
-        broker can switch them.</p>
-      <button class="btn pri" id="outset-save">Save</button>
-    </details>
 
     <div class="gh"><span class="k">Network</span><i></i></div>
     <i id="wifi-home" hidden></i>
@@ -550,20 +493,15 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
       <input id="ssid" autocomplete="off" placeholder="SSID">
       <label for="pass">Password</label>
       <input id="pass" type="password" autocomplete="off">
+      <p class="note" id="w-static-go">For an address that never changes:
+        <button class="link" id="w-static-link" type="button">Fixed address</button>, under Advanced.</p>
       <details class="ipbox">
-        <summary>Fixed IPv4 address on the new network (advanced)</summary>
-        <p class="note">Leave this alone unless you need the board at an address that never
-          changes -- for a NAS or Home Assistant pointed at its IP. A reservation in your router
-          does the same job. The board checks your router answers from this address before saving it.
-          <span id="w-static-now">To change the address on the network the board is on now, use
-          Address, below.</span></p>
-        <label class="chk"><input type="checkbox" id="w-static"> use a fixed address<span id="w-static-new"> on the new network</span></label>
-        <div class="ipf" id="w-fields">
-          <label for="w-ip">Address</label><input id="w-ip" inputmode="decimal" placeholder="e.g. 192.168.x.50">
-          <label for="w-mask">Subnet mask</label><input id="w-mask" inputmode="decimal" value="255.255.255.0">
-          <label for="w-gw">Gateway (your router)</label><input id="w-gw" inputmode="decimal" placeholder="e.g. 192.168.x.1">
-          <label for="w-dns">DNS server <span class="note">(blank: the gateway)</span></label><input id="w-dns" inputmode="decimal">
-        </div>
+        <summary>Fixed IPv4 address (advanced)</summary>
+        <p class="note">Only if the board needs an address that never changes, for a NAS or Home
+          Assistant pointed at its IP. A reservation in your router does the same job. The board
+          checks your router answers from this address before saving it.</p>
+        <label class="chk"><input type="checkbox" id="w-static"> use a fixed address</label>
+        <div class="ipf" id="w-fields"></div>
       </details>
       <div id="setup-login" hidden>
         <div class="k" style="margin-top:14px">A login for this board</div>
@@ -582,28 +520,89 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
       </div>
     </details>
 
-    <details class="card" id="addr-card" hidden>
-      <summary><span class="k">Address</span><span id="addr-sum"> </span></summary>
+    <details class="card" id="names-card" hidden>
+      <summary><span class="k">Names</span><span id="names-sum"> </span></summary>
+      <p class="note">The board name is how your network finds this board:
+        <code><span class="nm-h">ups-esp32</span>.local</code>. The UPS name is the one NUT clients use, as in
+        <code><span class="nm-u">ups</span>@<span class="nm-h">ups-esp32</span>.local</code>.
+        Leave a box empty for the default.</p>
+      <details class="more"><summary>more</summary>The board name is also the one in your router's client list,
+        and the one HTTPS and SNMP use.</details>
+      <label for="nm-host">Board name <span class="note">(letters, digits and -)</span></label>
+      <input id="nm-host" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <label for="nm-ups">UPS name <span class="note">(letters, digits, - _ and .)</span></label>
+      <input id="nm-ups" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <p class="note" id="nm-keep"></p>
+      <button class="btn pri" id="nm-save">Save and restart</button>
+    </details>
+
+    <div class="gh" id="fw-home"><span class="k">Firmware</span><i></i></div>
+    <div id="fw"></div>
+    <input type="file" id="fw-file" accept=".bin,application/octet-stream" hidden>
+    <div id="fleet"></div>
+
+    <div class="gh"><span class="k">Settings</span><i></i></div>
+    <details class="card" id="auth-card">
+      <summary><span class="k">Login</span><span id="auth-sum"> </span></summary>
+      <p class="note" id="auth-explain">This page and every change (UPS commands, Wi-Fi, updates,
+        restarts) need this username and password, and so do UPS commands over NUT
+        (<code>upscmd -u</code>). Watching the UPS over NUT, and <code>/metrics</code>, need none.</p>
+      <details class="more"><summary>more</summary>Forgot it? Type <code>clear-login</code> into the board's USB-C
+        serial console (115200), or press BOOT five times, which clears Wi-Fi too.</details>
+      <label for="au-old">Current password</label>
+      <input id="au-old" type="password" autocomplete="current-password">
+      <label for="au-user">New username</label>
+      <input id="au-user" autocomplete="username">
+      <label for="au-pass">New password</label>
+      <input id="au-pass" type="password" autocomplete="new-password">
+      <div class="pw-meter" id="au-meter"><i></i><span></span></div>
+      <label for="au-pass2">Password again</label>
+      <input id="au-pass2" type="password" autocomplete="new-password">
+      <p class="note">1-32 and 8-64 characters, no spaces or quotes.</p>
+      <button class="btn pri" id="au-save">Change login</button>
+      <button class="btn" id="au-logout">Log out</button>
+    </details>
+    <!-- Shown only by firmware that drives a screen, which adds s.oled. -->
+    <details class="card" id="oled-card" hidden>
+      <summary><span class="k">Screen</span><span id="oled-sum"> </span></summary>
+      <label class="chk" style="margin-top:10px"><input type="checkbox" id="oled-rot"> rotate the screen 180°,
+        for a board mounted the other way up</label>
+      <p class="note" id="oled-note"></p>
+    </details>
+    <div class="gh"><span class="k">Help</span><i></i></div>
+    <details class="card sh" id="report-card" hidden>
+      <summary><span class="k">Not reading right?</span><span id="report-sum">send this UPS's info to the developer</span></summary>
+      <div id="report-body"></div>
+    </details>
+    <div class="card" id="sup-card">
+      <div class="k">Support file</div>
+      <p class="note">If you report a problem, attach this file. It holds the board's firmware,
+        memory, restarts and crashes, and how the link to the UPS has been doing. It has no
+        passwords, and your Wi-Fi network's name is left out.</p>
+      <button class="btn" id="sup-dl" type="button">Download support file</button>
+    </div>
+    <details class="sh" id="adv-group">
+      <summary><b>Advanced</b><span id="adv-sum"> </span></summary>
+    <details class="card" id="addr-card">
+      <summary><span class="k">Fixed address</span><span id="addr-sum"> </span></summary>
       <p class="note" id="addr-warn" hidden></p>
-      <div class="k" style="margin-top:10px">IPv4 address on this network</div>
-      <p class="note">Automatic (DHCP) lets your router choose. A fixed address never changes,
-        which is what a NAS or Home Assistant pointed at this board's IP needs. If the router does
-        not answer from the fixed address, the board goes back to automatic until it restarts, so a
-        typo cannot lose it.</p>
+      <p class="note" style="margin-top:10px">The board's IPv4 address on this network. Automatic (DHCP)
+        lets your router choose. A fixed address never changes, which is what a NAS or Home Assistant
+        pointed at this board's IP needs.</p>
+      <details class="more"><summary>more</summary>If the router does not answer from the fixed address, the board
+        goes back to automatic until it restarts, so a typo cannot lose it.</details>
       <label class="chk"><input type="radio" name="am" id="a-dhcp"> automatic (DHCP)</label>
       <label class="chk"><input type="radio" name="am" id="a-static"> fixed address</label>
-        <div class="ipf" id="a-fields">
-          <label for="a-ip">Address</label><input id="a-ip" inputmode="decimal" placeholder="e.g. 192.168.x.50">
-          <label for="a-mask">Subnet mask</label><input id="a-mask" inputmode="decimal" value="255.255.255.0">
-          <label for="a-gw">Gateway (your router)</label><input id="a-gw" inputmode="decimal" placeholder="e.g. 192.168.x.1">
-          <label for="a-dns">DNS server <span class="note">(blank: the gateway)</span></label><input id="a-dns" inputmode="decimal">
-        </div>
+      <div class="ipf" id="a-fields"></div>
       <button class="btn pri" id="a-save">Save address and restart</button>
-      <div class="k" style="margin-top:18px">IPv6</div>
-      <p class="note">With IPv4 + IPv6 the board also takes IPv6 addresses from your router
-        (SLAAC), and NUT, this page and SNMP answer on them too, but only to devices on your own
-        network. IPv4 stays on either way: updates come from GitHub, which has no IPv6 address.
-        For HTTPS over IPv6, use the board's .local name.</p>
+    </details>
+    <details class="card" id="ip6-card">
+      <summary><span class="k">IPv6</span><span id="ip6-sum"> </span></summary>
+      <p class="note">With IPv4 + IPv6 the board also takes IPv6 addresses from
+        your router, and NUT, this page and SNMP answer on them too, but only to devices on your own network.</p>
+      <details class="more"><summary>more</summary>The addresses come from your router by SLAAC. IPv4 stays on
+        either way: updates come from GitHub, which has no IPv6 address. For HTTPS over IPv6, use the
+        board's .local name.</details>
       <label class="chk"><input type="radio" name="v6" id="a6-off"> IPv4 only</label>
       <label class="chk"><input type="radio" name="v6" id="a6-on"> IPv4 + IPv6</label>
       <p class="note" id="a6-addrs" hidden></p>
@@ -612,30 +611,74 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
         <label class="chk"><input type="checkbox" id="a6-routed"> Answer IPv6 from other networks</label>
         <p class="note" id="a6r-note"><b style="color:var(--bad)">Off unless you need it.</b> Turn this on
           only if your router blocks incoming IPv6 from the internet (most do). If it does not, anyone on
-          the internet can read your UPS over NUT and /metrics, which need no password, and over SNMP with
-          its community, and can try to guess your login (enough wrong guesses lock the login for everyone
-          for a minute); anything sent over plain http, your password included, is not encrypted. Needs a
-          login. Turning IPv6 off or removing the login turns this off too.</p>
+          the internet can read your UPS over NUT and /metrics with no password, and over SNMP with its
+          community, and can try to guess your login (enough wrong guesses lock it for everyone for a
+          minute). Plain http, your password included, is not encrypted. Needs a login. Turning IPv6 off
+          or removing the login turns this off too.</p>
       </div>
     </details>
-    <details class="card" id="names-card" hidden>
-      <summary><span class="k">Names</span><span id="names-sum"> </span></summary>
-      <p class="note" style="margin-top:10px">The board name is how your network finds this board:
-        <code><span class="nm-h">ups-esp32</span>.local</code>, the name in your router's client list,
-        HTTPS and SNMP. The UPS name is the one NUT clients use, as in
-        <code><span class="nm-u">ups</span>@<span class="nm-h">ups-esp32</span>.local</code>.
-        Leave a box empty for the default.</p>
-      <label for="nm-host">Board name <span class="note">(letters, digits and -)</span></label>
-      <input id="nm-host" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false">
-      <label for="nm-ups">UPS name <span class="note">(letters, digits, - _ and .)</span></label>
-      <input id="nm-ups" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false">
-      <p class="note" id="nm-keep"></p>
-      <button class="btn pri" id="nm-save">Save and restart</button>
+    <details class="card" id="mqtt-card">
+      <summary><span class="k">MQTT</span><span id="mqtt-sum"> </span></summary>
+      <p class="note">Sends the UPS's readings and the Outputs to an MQTT broker, such as
+        Home Assistant's Mosquitto add-on. This is plain MQTT, so keep the broker on your own network.</p>
+      <details class="more"><summary>more</summary>With Home Assistant discovery on, the UPS and each output appear
+        in Home Assistant by themselves.</details>
+      <label class="chk"><input type="checkbox" id="mqtt-on"> connect to a broker</label>
+      <label class="chk"><input type="checkbox" id="mqtt-disc" checked> Home Assistant discovery</label>
+      <label for="mqtt-host">Broker (host name or IPv4 address)</label>
+      <input id="mqtt-host" maxlength="63" placeholder="e.g. homeassistant.local" autocomplete="off">
+      <label for="mqtt-port">Port</label>
+      <input id="mqtt-port" inputmode="numeric" value="1883" maxlength="5">
+      <label for="mqtt-user">User name <span class="note">(optional)</span></label>
+      <input id="mqtt-user" maxlength="63" autocomplete="off">
+      <label for="mqtt-pass">Password <span class="note" id="mqtt-passnote"></span></label>
+      <input id="mqtt-pass" type="password" maxlength="63" autocomplete="new-password">
+      <p class="note" id="mqtt-stats"></p>
+      <button class="btn pri" id="mqtt-save">Save</button>
+    </details>
+    <details class="card" id="snmp-card">
+      <summary><span class="k">SNMP</span><span id="snmp-sum"> </span></summary>
+      <p class="note">For network monitoring tools such as LibreNMS,
+        PRTG or Zabbix. The community works like a password but travels unencrypted,
+        so use one that is not your login, and keep SNMP on your own network.</p>
+      <details class="more"><summary>more</summary>SNMP v2c with the standard UPS-MIB (RFC 1628), read only.
+        Nothing over SNMP can change the UPS.</details>
+      <label class="chk"><input type="checkbox" id="snmp-agent"> answer queries on UDP port 161</label>
+      <label class="chk"><input type="checkbox" id="snmp-traps"> send traps (on battery, low battery, back on mains, test results)</label>
+      <label for="snmp-comm">Community <span class="note" id="snmp-commnote"></span></label>
+      <input id="snmp-comm" type="password" autocomplete="off" maxlength="32">
+      <label for="snmp-host">Trap receiver (IPv4 address)</label>
+      <input id="snmp-host" inputmode="decimal" placeholder="e.g. 192.168.x.20" maxlength="15">
+      <label for="snmp-port">Trap port</label>
+      <input id="snmp-port" inputmode="numeric" value="162" maxlength="5">
+      <label for="snmp-loc">Location <span class="note">(sysLocation, optional)</span></label>
+      <input id="snmp-loc" maxlength="63">
+      <label for="snmp-con">Contact <span class="note">(sysContact, optional)</span></label>
+      <input id="snmp-con" maxlength="63">
+      <p class="note" id="snmp-stats"></p>
+      <button class="btn pri" id="snmp-save">Save</button>
+      <button class="btn" id="snmp-test">Send a test trap</button>
+      <p class="note">The test trap is a standard warmStart, so your monitoring tool may log it as "agent restarted". The board does not restart.</p>
+    </details>
+    <details class="card" id="outset-card" hidden>
+      <summary><span class="k">Outputs</span><span id="outset-sum"> </span></summary>
+      <p class="note">J5 pins 4 to 7 can each be a <b>Switch</b> or a <b>Button</b>.
+        They are 3.3 V and drive only a few milliamps: use a relay module with its own transistor, powered
+        from J5 pin 2 (5 V), that stays off while its input is not connected.</p>
+      <details class="more"><summary>more</summary>A Switch stays on or off. A Button is on for a moment, like
+        pressing a wall button. What they drive is up to you. Changing an output's kind or polarity turns
+        it off.</details>
+      <div id="outset-rows"></div>
+      <label class="chk"><input type="checkbox" id="out-mqtt"> MQTT may operate the outputs</label>
+      <p class="note">Off: Home Assistant shows them but cannot switch them. On: anyone who can publish to your
+        broker can switch them.</p>
+      <button class="btn pri" id="outset-save">Save</button>
+      <p class="note">Operate them under <button class="link" id="out-use-link" type="button">Controls</button>.</p>
     </details>
     <!-- Shown only by firmware built with Tailscale, which adds s.tailscale. -->
     <details class="card" id="ts-card" hidden>
       <summary><span class="k">Tailscale</span><span id="ts-sum"> </span></summary>
-      <p class="note" style="margin-top:10px">Puts this board on your tailnet, so NUT and this
+      <p class="note">Puts this board on your tailnet, so NUT and this
         page answer on its tailnet address from anywhere on it. Make an auth key in the Tailscale
         admin console under Settings, Keys. The board keeps it and never shows it again.</p>
       <label><input type="checkbox" id="ts-on" style="width:auto"> Tailscale on</label>
@@ -647,63 +690,24 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
     <!-- Shown only by firmware with HTTPS (Rev B), which adds s.tls. -->
     <details class="card" id="tls-card" hidden>
       <summary><span class="k">HTTPS</span><span id="tls-sum"> </span></summary>
-      <p class="note" style="margin-top:10px">This page also answers over HTTPS on
+      <p class="note">This page also answers over HTTPS on
         <a id="tls-link" href="#"></a>. The board makes its own certificate, so a browser warns
-        the first time. To stop the warning, download the board's certificate authority and trust
-        it on your computer or phone. Before you do, check its SHA-256 against this one:</p>
-      <p class="note"><code id="tls-sha" style="word-break:break-all"></code></p>
-      <p class="note" id="tls-until"></p>
+        the first time. To stop that, trust its certificate authority on your computer or phone.</p>
       <a class="btn" id="tls-ca" href="/api/tls/ca" download>Download the certificate authority</a>
+      <p class="note">Before you trust it, check its SHA-256 against this one:
+        <code id="tls-sha" style="word-break:break-all"></code></p>
       <label><input type="checkbox" id="tls-req" style="width:auto"> Require HTTPS (port 80 redirects to it)</label>
       <p class="note" id="tls-reqnote"></p>
-      <p class="note">NUT clients can encrypt too: the board answers STARTTLS on port 3493
-        with the same certificate.</p>
+      <details class="more"><summary>more</summary><span id="tls-until"></span> NUT clients can encrypt too:
+        the board answers STARTTLS on port 3493 with the same certificate.</details>
     </details>
-
-    <div class="gh" id="fw-home"><span class="k">Firmware</span><i></i></div>
-    <div id="fw"></div>
-    <input type="file" id="fw-file" accept=".bin,application/octet-stream" hidden>
-    <div id="fleet"></div>
-
-    <div class="gh"><span class="k">Settings</span><i></i></div>
-    <details class="card" id="auth-card">
-      <summary><span class="k">Login</span><span id="auth-sum"> </span></summary>
-      <p class="note" id="auth-explain"></p>
-      <label for="au-old" id="au-old-l">Current password</label>
-      <input id="au-old" type="password" autocomplete="current-password">
-      <label for="au-user">New username</label>
-      <input id="au-user" autocomplete="username">
-      <label for="au-pass">New password</label>
-      <input id="au-pass" type="password" autocomplete="new-password">
-      <div class="pw-meter" id="au-meter"><i></i><span></span></div>
-      <label for="au-pass2">Password again</label>
-      <input id="au-pass2" type="password" autocomplete="new-password">
-      <p class="note">1-32 and 8-64 characters, no spaces or quotes.</p>
-      <button class="btn pri" id="au-save">Turn on login</button>
-      <span id="auth-on" hidden>
-        <button class="btn" id="au-logout">Log out</button>
-      </span>
-    </details>
-    <!-- Shown only by firmware that drives a screen, which adds s.oled. -->
-    <details class="card" id="oled-card" hidden>
-      <summary><span class="k">Screen</span><span id="oled-sum"> </span></summary>
-      <label class="chk" style="margin-top:10px"><input type="checkbox" id="oled-rot"> rotate the screen 180°,
-        for a board mounted the other way up</label>
-      <p class="note" id="oled-note"></p>
-    </details>
-    <div class="card" id="sup-card">
-      <div class="k">Support file</div>
-      <p class="note">If you report a problem, attach this file. It holds the board's firmware,
-        memory, restarts and crashes, and how the link to the UPS has been doing. It has no
-        passwords, and your Wi-Fi network's name is left out.</p>
-      <button class="btn" id="sup-dl" type="button">Download support file</button>
-    </div>
-    <details class="card" id="dbg-card" hidden>
+    <details class="card sh" id="dbg-card" hidden>
       <summary><span class="k">Debug</span><span id="dbg-sum"> </span></summary>
       <p class="note">Shown on the project's test boards, or on any board with <code>?debug</code>
         after its address. <button class="link" id="dbg-copy" type="button">copy all as JSON</button></p>
       <dl class="dbg" id="dbg"></dl>
       <pre id="dbg-json" class="note" style="white-space:pre-wrap;word-break:break-all;user-select:all;-webkit-user-select:all" hidden></pre>
+    </details>
     </details>
   </section>
 </div>
@@ -939,7 +943,6 @@ function testWords(u){
 // unchanged for days. After 20 minutes on mains without it moving, say it is
 // the UPS's last report rather than let it pass for a live estimate.
 let curU=null;
-let weakN=0;   // status reads in a row with a weak Wi-Fi signal
 
 /* ---- the status bar (#sb) ----
  * Built from each status read. Every item has a level: g fine, y worth a look,
@@ -956,8 +959,12 @@ const SB_ICO={
   nut:'<path d="M4 6h16M4 12h16M4 18h10"/>'};
 const SB_MARK={g:'<path d="M5 12l5 5 9-10"/>',y:'<path d="M12 4v9M12 20h.01"/>',r:'<path d="M6 6l12 12M18 6L6 18"/>',n:'<path d="M12 12h.01"/>'};
 const sbSvg=(g,sz,col,w)=>`<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${g}</svg>`;
-const SB_RANK={r:0,y:1,g:2,n:3};   // n: a fact, not a verdict, so last
+const SB_RANK={r:0,y:1,g:2,n:3};   // n: a fact, so last; at one level the network is last
+const sbOrd=(a,b)=>SB_RANK[a.lvl]-SB_RANK[b.lvl]||(a.k==='net')-(b.k==='net');
 let sbWifi={shown:null,cand:null,n:0}, sbItems=[];
+// What every chart's legend starts with, and the input voltage's part of it.
+const LEG='<b style="color:var(--ok)">—</b> battery % &nbsp; <b style="color:var(--accent)">—</b> load %';
+const legV=(n,lo,hi)=>` &nbsp;<b style="color:var(--dim)">- -</b> input${n?' '+lo.toFixed(0)+'–'+hi.toFixed(0)+' V':''}`;
 function sbBuild(s){
   const u=curU||s.ups||{}, it=[];
   const add=(k,ico,lvl,short,title,sub,go,card,strip)=>it.push({k,ico,lvl,short,title,sub,go,card,strip});
@@ -995,7 +1002,7 @@ function sbBuild(s){
       {y:'Fine for now.',r:'Anything reading this board may lose its connection.'}[lvl]);
   }
   const o=s.ota||{};
-  if(s.wrong_firmware) add('fw','fw','r','','Wrong firmware',s.wrong_firmware,'board','fw-home');
+  if(s.wrong_firmware) add('fw','fw','r','','Wrong firmware for this board',s.wrong_firmware,'board','fw-home');
   else if(o.pending) add('fw','fw','y','','New firmware on trial',`${s.version} goes back to the previous version if the board restarts. Keep it from Firmware.`,'board','fw-home');
   else if(o.state===OTA.AVAILABLE&&!o.dev) add('fw','fw','y','','Update ready',`${o.latest} is available.`,'board','fw-home');
   else add('fw','fw','g','','Firmware up to date',s.version||'','board','fw-home');
@@ -1014,7 +1021,7 @@ function sbar(s){
   const bar=sbItems.filter(i=>i.k!=='nut');
   $('sb-bar').innerHTML=bar.map(i=>`<span class="si ${i.lvl}">${sbSvg(SB_ICO[i.ico],18,'#fff',2.4)}`+
     `<i class="bd">${i.lvl==='y'||i.lvl==='r'?sbSvg(SB_MARK[i.lvl],9,'#2b2350',5):''}</i>${esc(i.short)}</span>`).join('');
-  const bad=bar.filter(i=>i.lvl==='y'||i.lvl==='r').sort((a,b)=>SB_RANK[a.lvl]-SB_RANK[b.lvl]);
+  const bad=bar.filter(i=>i.lvl==='y'||i.lvl==='r').sort(sbOrd);
   $('sb-bar').setAttribute('aria-label',(bad.length?`${bad.length} thing${bad.length>1?'s':''} need${bad.length>1?'':'s'} a look: ${bad.map(i=>i.title).join(', ')}.`
     :'Status: all good.')+' Show details');
   $('sb-note').hidden=!bad.length;
@@ -1026,7 +1033,7 @@ function sbar(s){
   if(!$('sb-panel').hidden) sbRows();
 }
 function sbRows(){
-  const rows=[...sbItems].sort((a,b)=>SB_RANK[a.lvl]-SB_RANK[b.lvl]);
+  const rows=[...sbItems].sort(sbOrd);
   $('sb-rows').innerHTML=rows.map((i,n)=>`<button type="button" class="${i.lvl}" data-i="${sbItems.indexOf(i)}">`+
     `<span class="ic">${sbSvg(SB_MARK[i.lvl],12,'#fff',4.5)}</span><span><b>${esc(i.title)}</b>`+
     (i.sub?`<span class="s">${esc(i.sub)}</span>`:'')+'</span></button>').join('');
@@ -1043,10 +1050,28 @@ $('sb-rows').onclick=e=>{
   const b=e.target.closest('button[data-i]'); if(!b) return;
   const i=sbItems[+b.dataset.i]; sbOpen(false);
   if(!i) return;
-  show(i.go);
-  const c=i.card&&$(i.card);
-  if(c){ if(c.tagName==='DETAILS'&&!c.hidden) c.open=true; setTimeout(()=>c.scrollIntoView({block:'start'}),0); }
+  show(i.go); advReveal(i.card);
 };
+/* Show this Board card: open Advanced if it is in there, open it, scroll to it. */
+function advReveal(id){
+  const c=id&&$(id), g=$('adv-group'); if(!c) return;
+  if(sec!=='board') show('board');
+  if(c!==g&&g.contains(c)) g.open=true;
+  if(c.tagName==='DETAILS'&&!c.hidden) c.open=true;
+  setTimeout(()=>c.scrollIntoView({block:'start'}),0);
+}
+/* The Advanced row names what is on inside. Tailscale and HTTPS come with
+ * the status, the rest from each card's loader; a hidden card is not named. */
+const advOn={};
+function advSummary(s){
+  if(s){ advOn.ts=s.tailscale&&s.tailscale.enabled; advOn.tls=s.tls&&s.tls.require; }
+  const on=[['addr','Fixed address'],['ip6','IPv6'],['mqtt','MQTT'],['snmp','SNMP'],['outset','Outputs'],
+    ['ts','Tailscale'],['tls','Required HTTPS']].filter(([k])=>advOn[k]&&!$(k+'-card').hidden).map(x=>x[1]);
+  $('adv-sum').textContent=on.length?on.join(', ').replace(/, ([^,]*)$/,' and $1')+' on':'nothing switched on';
+}
+/* Left open is remembered; without storage it starts closed. */
+try{ $('adv-group').open=localStorage.getItem('upsa.adv')==='1'; }catch(e){}
+$('adv-group').ontoggle=e=>{ try{ localStorage.setItem('upsa.adv',e.target.open?'1':''); }catch(x){} };
 document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&!$('sb-panel').hidden){ sbOpen(false); $('sb-bar').focus(); } });
 const since=s=>s<7200?`${Math.round(s/60)} min`:s<172800?`${(s/3600).toFixed(1)} h`:`${Math.round(s/86400)} days`;
 function runtimeStale(u){
@@ -1130,9 +1155,7 @@ function draw(){
     `<path d="${path(hist.load,0,100)}" style="fill:none;stroke:var(--accent)" stroke-width="2.5"/>`+
     `<path d="${path(hist.vin,lo,hi)}" style="fill:none;stroke:var(--dim)" stroke-width="1.5" stroke-dasharray="4 3"/>`+
     `<line x1="0" y1="76" x2="300" y2="76" style="stroke:var(--line)" stroke-width="2"/>`;
-  $('legend').innerHTML =
-    `<b style="color:var(--ok)">—</b> battery % &nbsp; <b style="color:var(--accent)">—</b> load % &nbsp;`+
-    `<b style="color:var(--dim)">- -</b> input${vin.length?' '+lo.toFixed(0)+'–'+hi.toFixed(0)+' V':''}`+
+  $('legend').innerHTML = LEG+legV(vin.length,lo,hi)+
     ` &nbsp;·&nbsp; ${mins} min so far`;
 }
 
@@ -1190,8 +1213,7 @@ async function histLoad(){
     `<path d="${line(2,0,100)}" fill="none" stroke="var(--accent)" stroke-width="1.5"/>`+
     `<path d="${line(4,lo,hi)}" fill="none" stroke="var(--dim)" stroke-width="1" stroke-dasharray="3 2"/>`+
     `<line x1="0" y1="76" x2="300" y2="76" stroke="var(--line)" stroke-width="1"/>`;
-  $('legend').innerHTML=`<b style="color:var(--ok)">—</b> battery % &nbsp; <b style="color:var(--accent)">—</b> load % &nbsp;`+
-    `<b style="color:var(--dim)">- -</b> input${vs.length?' '+lo.toFixed(0)+'–'+hi.toFixed(0)+' V':''}`+
+  $('legend').innerHTML=LEG+legV(vs.length,lo,hi)+
     (ob?` &nbsp; <b style="color:var(--warn)">▮</b> on battery`:'')+
     ` &nbsp;·&nbsp; ${d.step>=3600?Math.round(d.step/3600)+' h':Math.round(d.step/60)+' min'} a point`;
 }
@@ -1283,7 +1305,7 @@ async function olDetail(){
     `<polyline points="${pts(2,0,100)}" fill="none" stroke="var(--accent)" stroke-width="1.5"/>`+
     (rtMax?`<polyline points="${pts(3,0,rtMax)}" fill="none" stroke="var(--dim)" stroke-width="1" stroke-dasharray="3 2"/>`:'')+
     `<line x1="0" y1="76" x2="300" y2="76" stroke="var(--line)" stroke-width="1"/>`;
-  $('ol-legend').innerHTML=`<b style="color:var(--ok)">—</b> battery % &nbsp; <b style="color:var(--accent)">—</b> load %`+
+  $('ol-legend').innerHTML=LEG+
     (rtMax?` &nbsp; <b style="color:var(--dim)">- -</b> UPS's runtime estimate (up to ${dur(rtMax)})`:'')+
     ` &nbsp;·&nbsp; ${dur(T)}, ${rows.length} readings`;
   $('ol-detail').hidden=false;
@@ -1344,12 +1366,12 @@ function tlsShow(t){
 function oledShow(o){
   if(!o) return;
   $('oled-card').hidden=false;
-  $('oled-sum').textContent=!o.present?'no screen found':o.rot180?'rotated 180°':'';
+  $('oled-sum').textContent=!o.present?'no screen found':o.rot180?'rotated 180°':'normal';
   if(document.activeElement!==$('oled-rot')) $('oled-rot').checked=o.rot180;
   $('oled-note').textContent=o.present?'':'No screen answered when the board started. The setting is kept for when one does.';
 }
 $('oled-rot').onchange=async()=>{
-  let r; try{ r=await api('/api/oled',{rot180:$('oled-rot').checked}); }catch(e){ r={ok:false,error:NOREACH()}; }
+  const r=await api('/api/oled',{rot180:$('oled-rot').checked});
   toast(r.ok?'Saved':(r.error||'failed'));
   poll();
 };
@@ -1507,7 +1529,7 @@ $('menu-btn').onclick=()=>menu(true);
 $('menu-x').onclick=$('scrim').onclick=()=>menu(false,true);
 document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&!$('menu').hidden) menu(false,true); });
 document.querySelectorAll('#menu [data-s]').forEach(b=>b.onclick=()=>show(b.dataset.s,true));
-$('fw-nudge').onclick=()=>{ show('board'); $('fw-home').scrollIntoView(); };
+$('fw-nudge').onclick=()=>advReveal('fw-home');
 
 /* Switching UPS happens in place: the chart, the controls and the extra
  * readings are all cleared first, so nothing from one UPS is shown under
@@ -1572,6 +1594,7 @@ let otaBuilt=null, fwNudge='';
 // still on trial or when the published release is for another board -- and a
 // calm card the rest of the time. Whenever it is loud, every other section
 // shows a one-line nudge to it and the menu button carries a dot.
+const FWB='<button id="fw-check">check now</button> <button id="fw-upload" title="Install a firmware file you downloaded, for a board with no internet access">install from file</button>';
 function ota(s){
   const o=s.ota; if(!o) return;
   const running=s.version;
@@ -1619,8 +1642,7 @@ function ota(s){
     html=`<div class="calm">
         <span>Dev build <b>${esc(running)}</b> · release <b>${esc(o.latest)}</b> is published</span>
         <button id="fw-install">install ${esc(o.latest)}</button>
-        <button id="fw-check">check now</button>
-        <button id="fw-upload" title="Install a firmware file you downloaded, for a board with no internet access">install from file</button>
+        ${FWB}
         <div id="fw-notes" class="fwn"></div>
       </div>`;
   } else if(o.state===OTA.AVAILABLE && !o.pending){
@@ -1677,8 +1699,7 @@ function ota(s){
         <span>Firmware <b>${esc(running)}</b> · <span style="color:var(--dim)"
           title="The release asset this board installs. Another board's file is refused.">${esc(s.image||'')}</span>
           · <span${o.state===OTA.FAILED?' style="color:var(--bad)"':''}>${st}</span></span>
-        <button id="fw-check">check now</button>
-        <button id="fw-upload" title="Install a firmware file you downloaded, for a board with no internet access">install from file</button>
+        ${FWB}
         ${fwSwitches}
       </div>`;
   }
@@ -1759,23 +1780,26 @@ async function vars(force){
   $('vars-list').innerHTML=v.map(([k,x])=>`<div class="stat"><span class="sk">${esc(k)}</span><span class="sv">${esc(x)}</span></div>`).join('');
 }
 $('vars-card').addEventListener('toggle',()=>{ if($('vars-card').open) vars(true); });
+$('report-link').onclick=()=>advReveal('report-card');
+$('battdue').onclick=e=>{ if(e.target.id!=='bd-link') return; show('controls');
+  setTimeout(()=>{ const b=$('bd'); if(b){ b.scrollIntoView({block:'center'}); b.focus(); } },0); };
 
 // "Send my UPS info to the developer". Shown whenever a UPS has enumerated,
 // working or not: a UPS that reads but reads wrong needs the same thing.
 function report(f,known){
   const el=$('report-card');
-  el.hidden=!(f.configured&&known);
+  $('report-go').hidden=el.hidden=!(f.configured&&known);
   if(el.hidden) return;
-  const res=f.desc==='sent'||f.desc==='sent, with the Modbus capture'?'<b>Sent. Thank you.</b> The developer now has what is needed to look at this UPS.'
+  const sent=f.desc==='sent'||f.desc==='sent, with the Modbus capture';
+  const res=sent?'<b>Sent. Thank you.</b> The developer now has what is needed to look at this UPS.'
           :f.desc==='sending'?'Sending...'
           :f.desc?esc(f.desc):'';
-  $('report-sum').innerHTML=f.desc==='sent'||f.desc==='sent, with the Modbus capture'?'<b>sent, thank you</b>'
+  $('report-sum').innerHTML=sent?'<b>sent, thank you</b>'
     :"send this UPS's info to the developer";
-  $('report-body').innerHTML=`<p class="note" style="margin-top:0">Every UPS describes itself to this board with a USB "report descriptor": a
-      list of what it can measure and how to read each value. Models differ, and a UPS the board
-      has never seen can show missing readings, wrong numbers or nothing at all. That
-      descriptor is exactly what the developer needs to add support for your model or fix how
-      it is read.</p>
+  $('report-body').innerHTML=`<p class="note" style="margin-top:0">Sends the developer this UPS's USB "report descriptor": its
+      own list of what it can measure and how to read each value. It is what is needed to add support for a
+      model, or to fix missing or wrong readings.</p>
+    <details class="more"><summary>what is sent</summary>
     <ul>
       <li><b>Sent, once:</b> the UPS's report descriptor, its make and model, and its USB ID,
         with this board's usual check-in (hardware ID, firmware version, uptime and why it
@@ -1789,7 +1813,7 @@ function report(f,known){
       <li>Want a reply? Open an issue at
         <a href="https://github.com/aronreid/ups-to-esp32/issues" target="_blank" rel="noopener">github.com/aronreid/ups-to-esp32</a>
         with your UPS model and what looks wrong.</li>
-    </ul>
+    </ul></details>
     <div class="go"><button class="btn pri" id="rp-send"${f.desc==='sending'?' disabled':''}>Send my UPS info to the developer</button>
       <span class="res">${res}</span></div>`;
   $('rp-send').onclick=async()=>{
@@ -1830,6 +1854,12 @@ function fleet(s){
         how long it has been up and why it last restarted. The reply says whether this is a
         development or debug board -- the project's own test boards, which install
         test builds by themselves. Every other board is only ever <i>offered</i> updates.
+        The check-in also says which optional features are switched on, so the project can see
+        what is used: a login, a fixed address, IPv6 and answering IPv6 from other networks, the
+        SNMP agent and its traps, MQTT and its Home Assistant discovery, the outputs and MQTT
+        control of them, Tailscale, Require HTTPS, a rotated screen, and a board or UPS name of
+        your own. Each is sent as on or off, never the setting itself: no name, address,
+        username, password or key.
         Stats, only if ticked: the UPS's make, model and USB id, its charge, runtime, load and
         input voltage, the battery date, Wi-Fi signal strength, NUT client count and the lowest
         free memory, and for an APC Smart-UPS read over Modbus, a capture of that conversation
@@ -1837,7 +1867,7 @@ function fleet(s){
         If the UPS is attached but this board cannot read it for five minutes, and the check-in
         is on, the board also sends the UPS's USB report descriptor once, with its make, model and
         USB id: the description of how that model talks, which is what is needed to fix it. The
-        "Not reading right?" row under Power sends the same thing on request. It holds no readings, no serial number and
+        "Not reading right?" row under Board, Help sends the same thing on request. It holds no readings, no serial number and
         nothing about your network, except that for an APC Smart-UPS read over Modbus the card also
         sends that conversation, readings included.
         Unticking stats deletes what was kept. The project's own test boards (development and
@@ -2122,19 +2152,6 @@ async function pollOnce(){
     $('tiles').innerHTML=TILES.filter(([k])=>u[k]!==null&&u[k]!==undefined).slice(0,TILE_MAX)
       .map(([k,label,f])=>`<div class="stat"><span class="sk">${label}</span><span class="sv">${f(u[k])}</span></div>`).join('');
 
-    // Firmware built for another board (board_check.h): say it plainly.
-    $('wrongfw').hidden=!s.wrong_firmware;
-    if(s.wrong_firmware) $('wrongfw').innerHTML=`<b style="color:var(--bad)">Wrong firmware for this board.</b> ${esc(s.wrong_firmware)}`;
-
-    // A weak Wi-Fi signal: readings reach NUT and Home Assistant in fits and
-    // starts, which looks like a UPS problem (GitHub #5). Three status reads
-    // in a row at -80 dBm or below, so one bad sample does not flash it up.
-    const rs=s.wifi&&s.wifi.state===3&&!s.wifi.wired?s.wifi.rssi:0;
-    weakN=rs&&rs<=-80?weakN+1:0;
-    $('weakwifi').hidden=weakN<3;
-    if(weakN>=3) $('weakwifi').innerHTML=`<b style="color:var(--warn)">Weak Wi-Fi signal (${rs} dBm).</b> `+
-      'Home Assistant, a NAS, upsmon or anything else reading this board may lose its connection. Moving the board or the access point closer usually fixes it.';
-
     // Battery dates (GitHub #7): the UPS's own fitted date, else the board's.
     const bdt=u.battdate||{};
     u.bd_fitted=bdt.fitted||u.battery_mfr_date||null;
@@ -2142,7 +2159,7 @@ async function pollOnce(){
     $('battdue').hidden=!(u.attached&&bdt.overdue);
     if(u.attached&&bdt.overdue)
       $('battdue').innerHTML=`<b style="color:var(--bad)">Battery replacement due</b> since ${esc(bdt.due)}. `+
-        `After replacing it, set the new fitted date under Controls.`;
+        `After replacing it, <button class="link" id="bd-link" type="button">set the new fitted date</button>.`;
 
     $('stats').innerHTML = GROUPS.map(([name,rows])=>{
       const items=rows.filter(([k])=>u[k]!==null&&u[k]!==undefined)
@@ -2171,7 +2188,7 @@ async function pollOnce(){
     fleet(s);
     vars(false);
     lastS=s;
-    sbar(s);
+    sbar(s); advSummary(s);
     const dbgOn=diagOn(s);
     $('dbg-card').hidden=!dbgOn;
     if(dbgOn&&!$('dbg-sum').textContent.trim()) $('dbg-sum').textContent=" the board's own details";
@@ -2216,13 +2233,10 @@ async function pollOnce(){
       if(setup) document.querySelector('.hdr').after(card);
       else $('wifi-home').after(card);
     }
-    // The Address card is for a board already on a network; in setup the
-    // fixed address goes in with the Wi-Fi details instead.
-    $('addr-card').hidden=setup;
+    // Advanced is for a board already on a network; in setup the fixed
+    // address goes in with the Wi-Fi details instead.
+    $('adv-group').hidden=setup;
     $('names-card').hidden=setup;
-    // From a network, this form joins a different one; the Address card is
-    // for the network the board is on now.
-    $('w-static-new').hidden=$('w-static-now').hidden=setup;
     if(setup) $('dbg-card').hidden=true;
     if(!setup && w.state===3 && sec==='board') loadNet();
     if(setup){
@@ -2321,17 +2335,25 @@ function join(w){
   }
 }
 
-// A fixed address, from one of the two forms ('w' in Wi-Fi setup, 'a' in Address).
+// A fixed address, from one of the two forms ('w' in Wi-Fi setup, 'a' in Fixed
+// address). Their fields are the same four, written here once.
+for(const p of 'wa') $(p+'-fields').innerHTML=`<label for="${p}-ip">Address</label><input id="${p}-ip" inputmode="decimal" placeholder="e.g. 192.168.x.50">
+  <label for="${p}-mask">Subnet mask</label><input id="${p}-mask" inputmode="decimal" value="255.255.255.0">
+  <label for="${p}-gw">Gateway (your router)</label><input id="${p}-gw" inputmode="decimal" placeholder="e.g. 192.168.x.1">
+  <label for="${p}-dns">DNS server <span class="note">(blank: the gateway)</span></label><input id="${p}-dns" inputmode="decimal">`;
 const ipOf=(p,on)=>({static:on,ip:$(p+'-ip').value.trim(),mask:$(p+'-mask').value.trim(),
                      gw:$(p+'-gw').value.trim(),dns:$(p+'-dns').value.trim()});
+$('w-static-link').onclick=()=>advReveal('addr-card');
 $('w-static').onchange=()=>{ $('w-fields').hidden=!$('w-static').checked; };
 $('w-fields').hidden=true;
 
-// The Address card: filled once from /api/network, then left alone while open.
+// Fixed address and IPv6: filled once from /api/network, then left alone.
 let netLoaded=false;
 async function loadNet(){
   let n; try{ n=await (await get('/api/network')).json(); }catch(e){ return; }
-  $('addr-sum').textContent=` ${n.current.ip||''} · ${n.static&&!n.fell_back?'fixed':'automatic'}${n.ip6?' · IPv6':''}`;
+  $('addr-sum').textContent=n.fell_back?' did not work, automatic for now':n.static?` ${n.ip}`:' automatic';
+  $('ip6-sum').textContent=!n.ip6?' off':n.ip6_routed_active?' on, answering other networks':' on';
+  advOn.addr=n.static&&!n.fell_back; advOn.ip6=n.ip6; advSummary();
   const v6=n.ip6_addrs||[];
   $('a6-addrs').hidden=!n.ip6;
   $('a6-addrs').innerHTML=!n.ip6?'':v6.length
@@ -2370,26 +2392,25 @@ function keepForRestart(){
   if(!confirm(`${v} is new and still on trial: a restart now would go back to the previous version.\n\nKeep ${v} and restart? Once kept, it no longer goes back by itself if something turns out to be wrong with it.`)) return null;
   return {keep:true};
 }
-$('a-save').onclick=async()=>{
-  const cfg=ipOf('a',$('a-static').checked);
-  const to=cfg.static?cfg.ip:'an address from your router';
-  const keep=keepForRestart(); if(!keep) return;
-  if(!confirm(`Restart this board onto ${to}?\n\nThis page is on its current address, so you will need to open the new one${cfg.static?` (http://${cfg.ip}/)`:''}.`)) return;
-  let r; try{ r=await api('/api/network',{...cfg,...keep}); }catch(e){ r={ok:false,error:NOREACH()}; }
+// A save that restarts the board: asks, keeps firmware on trial as part of
+// the save, says in the header where the board went. True once saved.
+async function saveRestart(ask,url,body,went){
+  const keep=keepForRestart(); if(!keep||!confirm(ask)) return;
+  const r=await api(url,{...body,...keep});
   if(!r.ok){ toast(r.error||'failed'); return; }
-  $('sub').textContent=cfg.static?`saved, restarting on http://${cfg.ip}/`:'saved, restarting with an address from your router';
-  toast('Restarting');
+  $('sub').textContent=went; toast('Restarting');
+  return true;
+}
+$('a-save').onclick=()=>{
+  const cfg=ipOf('a',$('a-static').checked), st=cfg.static;
+  saveRestart(`Restart this board onto ${st?cfg.ip:'an address from your router'}?\n\nThis page is on its current address, so you will need to open the new one${st?` (http://${cfg.ip}/)`:''}.`,
+    '/api/network',cfg,st?`saved, restarting on http://${cfg.ip}/`:'saved, restarting with an address from your router');
 };
-
-$('a6-save').onclick=async()=>{
+$('a6-save').onclick=()=>{
   const on=$('a6-on').checked;
   if(on===!!$('a6-save').dataset.was){ toast(on?'IPv6 is already on':'IPv6 is already off'); return; }
-  const keep=keepForRestart(); if(!keep) return;
-  if(!confirm(`Restart this board with ${on?'IPv4 + IPv6':'IPv4 only'}?\n\nIts IPv4 address does not change.`)) return;
-  let r; try{ r=await api('/api/ipv6',{ip6:on,...keep}); }catch(e){ r={ok:false,error:NOREACH()}; }
-  if(!r.ok){ toast(r.error||'failed'); return; }
-  $('sub').textContent=on?'saved, restarting with IPv6 on':'saved, restarting with IPv4 only';
-  toast('Restarting');
+  saveRestart(`Restart this board with ${on?'IPv4 + IPv6':'IPv4 only'}?\n\nIts IPv4 address does not change.`,
+    '/api/ipv6',{ip6:on},on?'saved, restarting with IPv6 on':'saved, restarting with IPv4 only');
 };
 
 $('a6-routed').onchange=async e=>{
@@ -2399,9 +2420,9 @@ $('a6-routed').onchange=async e=>{
       'can read your UPS over NUT, /metrics and SNMP and try to guess your login, and plain-http traffic is not encrypted.')){
     e.target.checked=false; return;
   }
-  let r; try{ r=await api('/api/ipv6',{routed:on}); }catch(err){ r={ok:false,error:NOREACH()}; }
+  const r=await api('/api/ipv6',{routed:on});
   if(!r.ok){ e.target.checked=!on; toast(r.error||'failed'); return; }
-  toast(on?'Answering IPv6 from other networks':'IPv6 from this network only');
+  toast(on?'Answering IPv6 from other networks':'IPv6 from this network only'); loadNet();
 };
 
 // The Names card: filled from /api/names when the Board section shows and
@@ -2425,14 +2446,9 @@ $('names-card').addEventListener('toggle',()=>{ if($('names-card').open) loadNam
 $('nm-save').onclick=async()=>{
   const host=$('nm-host').value.trim().toLowerCase(), ups=$('nm-ups').value.trim();
   const h=host||$('nm-save').dataset.dh, u=ups||'ups';
-  const keep=keepForRestart(); if(!keep) return;
-  if(!confirm(`Restart this board as ${u}@${h}.local?\n\nNUT clients and Home Assistant set up `+
-    `with the old UPS name need the new one. ${h}.local can take a minute to appear.`)) return;
-  const r=await api('/api/names',{host,ups,...keep});
-  if(!r.ok){ toast(r.error||'failed'); return; }
-  nmDirty=false;
-  $('sub').textContent=`saved, restarting as http://${h}.local/`;
-  toast('Restarting');
+  if(await saveRestart(`Restart this board as ${u}@${h}.local?\n\nNUT clients and Home Assistant set up `+
+    `with the old UPS name need the new one. ${h}.local can take a minute to appear.`,
+    '/api/names',{host,ups},`saved, restarting as http://${h}.local/`)) nmDirty=false;
 };
 
 // The SNMP card: filled from /api/snmp when opened. The community is never
@@ -2442,6 +2458,7 @@ async function loadSnmp(fill){
   if(n.ok===false) return;
   const on=[n.agent&&'queries',n.traps&&'traps'].filter(Boolean).join(' and ');
   $('snmp-sum').textContent=on?` ${on} on`:' off';
+  advOn.snmp=on; advSummary();
   $('snmp-commnote').textContent=n.community_set?'(saved; leave empty to keep it)':'(none yet)';
   $('snmp-stats').textContent=(n.agent||n.traps)?
     `${n.listening?'Listening. ':''}${n.answered} answered, ${n.bad_community} refused (wrong community)`+
@@ -2475,6 +2492,7 @@ async function loadMqtt(fill){
   let n; try{ n=await (await get('/api/mqtt')).json(); }catch(e){ return; }
   if(n.ok===false) return;
   $('mqtt-sum').textContent=!n.enabled?' off':n.connected?' connected':' not connected';
+  advOn.mqtt=n.enabled; advSummary();
   $('mqtt-passnote').textContent=n.pass_set?'(saved; leave empty to keep it)':'(optional)';
   $('mqtt-stats').textContent=!n.enabled?'':n.connected?
     `Connected, publishing under ${n.base}/. ${n.published} messages sent`+
@@ -2496,15 +2514,18 @@ $('mqtt-save').onclick=async()=>{
 
 // Outputs: the controls (Controls section) and their settings (Board section),
 // both from /api/outputs. A Button's press shows until it is over.
+$('out-setup-link').onclick=()=>advReveal('outset-card');
+$('out-use-link').onclick=()=>show('controls');
 const OUT_ACT=['turned off','turned on','pressed'];
 let outTimer=0;
 async function loadOutputs(fill){
   let d; try{ d=await (await get('/api/outputs')).json(); }catch(e){ return; }
   if(d.ok===false) return;
   const avail=!!d.available;
-  $('out-card').hidden=!avail; $('outset-card').hidden=!avail; $('outset-home').hidden=!avail;
+  $('out-card').hidden=!avail; $('outset-card').hidden=!avail;
   if(!avail) return;
   const used=d.outputs.filter(o=>o.mode!=='off');
+  advOn.outset=used.length; advSummary();
   $('outset-sum').textContent=used.length?` ${used.length} set up`:' none set up';
   $('out-list').innerHTML=used.map(o=>`<div class="orow"><b>${esc(o.name)}</b>`+
     `<span class="note">${o.mode==='switch'?(o.on?'On':'Off'):(o.on?'Pressing':'Button')} · J5 pin ${o.pin}</span>`+
@@ -2512,7 +2533,7 @@ async function loadOutputs(fill){
       ?`<button class="btn${o.on?'':' pri'} o-act" data-n="${o.n}" data-on="${o.on?0:1}">Turn ${o.on?'off':'on'}</button>`
       :`<button class="btn pri o-act" data-n="${o.n}" data-press="1"${o.on?' disabled':''}>Press</button>`)+
     `</div>`).join('');
-  $('out-note').textContent=used.length?'':'No outputs are set up yet. Set them up under Board, Outputs.';
+  $('out-note').textContent=used.length?'':'No outputs are set up yet.';
   const nm=n=>esc((d.outputs[n-1]||{}).name||`Output ${n}`);
   const when=e=>e[1]?new Date(e[1]*1000).toLocaleString():`${secs(d.uptime_s-e[0])} ago`;
   $('out-log').innerHTML=d.log.length?d.log.map(e=>`${when(e)}: ${nm(e[2])} `+
@@ -2712,12 +2733,6 @@ function authUI(a,setup){
   if(key===authBuilt) return;
   authBuilt=key;
   $('auth-sum').textContent = tok ? ' logged in on this browser' : ' set';
-  $('auth-explain').innerHTML = `This page and every change (UPS commands, Wi-Fi, updates,
-       restarts) need this username and password, and so do UPS commands over NUT
-       (<code>upscmd -u</code>). Watching the UPS over NUT, and <code>/metrics</code>,
-       need none. Forgot it? Type <code>clear-login</code> into its USB-C serial console (115200), or press BOOT five times, which clears Wi-Fi too.`;
-  $('au-save').textContent = 'Change login';
-  $('auth-on').hidden = !on;
   $('au-logout').hidden = !tok;
 }
 $('au-save').onclick=async()=>{
@@ -2743,7 +2758,9 @@ $('au-logout').onclick=async()=>{
   setTok(''); toast('Logged out'); authBuilt=null; poll();
 };
 
-show(sec);
+/* #mqtt-card in the address opens that card. */
+const card0=$(location.hash.slice(1));
+show(sec); if(card0&&card0.closest('#s-board')) advReveal(card0.id);
 poll(); setInterval(poll,3000);
 </script>
 </body>

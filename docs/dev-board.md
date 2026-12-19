@@ -96,8 +96,8 @@ On first boot the board starts its setup network. Join it and open
 
 Like a My UPS Pal board, a dev board sends a short check-in by default: a hardware
 ID, which build it runs (`ups-adaptor-dev-s3` or `ups-adaptor-dev-s3-psram`), the
-firmware version, uptime and why it last restarted. It tells the project how many
-people use these builds. One click on the page turns it off; see
+firmware version, uptime, why it last restarted, and which optional features are
+switched on (on or off only). It tells the project how many people use these builds. One click on the page turns it off; see
 [`privacy.md`](privacy.md).
 
 If it does not find your UPS, open an issue with the board you used and the UPS

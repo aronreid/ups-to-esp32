@@ -66,6 +66,41 @@ void      fleet_descriptor_result(char *out, size_t n);
 /* The device diagnostics a test board sends (chip, build, memory, address,
  * crash count, update state), as a cJSON object the caller must delete. The
  * page's Debug card shows the same, plus what only makes sense locally. */
+/* Which optional features are switched on, for the check-in: on or off only,
+ * never a setting's value. One bit per feature, in the order of the keys in
+ * fleet.c. `has` marks the features this build and board have at all (a board
+ * without Tailscale, HTTPS, an expansion header or a screen leaves those out of the
+ * check-in); `on` marks the ones switched on. */
+enum {
+    FLEET_F_LOGIN,          /* a login is set                              */
+    FLEET_F_FIXED_IP,       /* a fixed IPv4 address, not DHCP              */
+    FLEET_F_IP6,            /* IPv6 on                                     */
+    FLEET_F_IP6_ROUTED,     /* answer IPv6 from other networks             */
+    FLEET_F_SNMP,           /* SNMP agent                                  */
+    FLEET_F_TRAPS,          /* SNMP traps                                  */
+    FLEET_F_MQTT,           /* MQTT                                        */
+    FLEET_F_MQTT_HA,        /* MQTT with Home Assistant discovery          */
+    FLEET_F_OUT,            /* an expansion header pin set up as a switch  */
+    FLEET_F_OUT_MQTT,       /* MQTT may operate those                      */
+    FLEET_F_TAILSCALE,      /* Tailscale                                   */
+    FLEET_F_HTTPS_ONLY,     /* Require HTTPS                               */
+    FLEET_F_ROTATED,        /* screen turned 180 degrees                   */
+    FLEET_F_RENAMED,        /* the board or the UPS has a name of its own  */
+    FLEET_F_COUNT
+};
+
+typedef struct {
+    uint16_t has;
+    uint16_t on;
+} fleet_features_t;
+
+/* Who answers "which features are on": the application defines this (main.c),
+ * and the fleet component itself knows none of these settings. Called on the
+ * fleet task just before a check-in is built. The fleet component's own
+ * definition is weak and reports nothing, so a build without one sends no
+ * feature flags. Bound at link time: it costs no RAM. */
+void      fleet_features(fleet_features_t *out);
+
 struct cJSON;
 struct cJSON *fleet_diag(void);
 

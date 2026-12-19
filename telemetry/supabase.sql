@@ -49,9 +49,11 @@ create table if not exists public.devices (
     last_crash       text,                -- where in the firmware it last crashed
     last_crash_at    timestamptz,
     rc_opt           boolean,             -- owner chose "offer release candidates"
+    features         jsonb,               -- which optional features are on: true or false each
     want_log         boolean not null default false   -- the project asked for this board's log
 );
 alter table public.devices add column if not exists want_log boolean not null default false;
+alter table public.devices add column if not exists features jsonb;
 
 create table if not exists public.heartbeats (
     id               bigserial primary key,
@@ -96,6 +98,7 @@ revoke all on public.devices, public.heartbeats, public.channels, public.descrip
 -- may exist: PostgREST refuses a call that matches two of them.
 drop function if exists public.heartbeat(text, text, text, bigint, text, jsonb);
 drop function if exists public.heartbeat(text, text, text, bigint, text, jsonb, text);
+drop function if exists public.heartbeat(text, text, text, bigint, text, jsonb, text, boolean);
 
 create or replace function public.heartbeat(
     p_mac          text,
@@ -105,7 +108,8 @@ create or replace function public.heartbeat(
     p_reset_reason text    default null,
     p_stats        jsonb   default null,
     p_crash        text    default null,
-    p_rc           boolean default null
+    p_rc           boolean default null,
+    p_features     jsonb   default null
 ) returns jsonb
 language plpgsql
 security definer
@@ -120,6 +124,7 @@ declare
     want      boolean := false;
     wl        boolean;
     k         text;
+    fv        jsonb;
     -- A release tag (v0.16, v0.16.1-rc2) or a git-describe build string:
     -- letters, digits, +, _, . and - only.
     version_re constant text := '^[A-Za-z0-9+_.-]{1,40}$';
@@ -154,6 +159,21 @@ begin
             end if;
         end loop;
     end if;
+    -- Which optional features are switched on. On or off only: an object of
+    -- at most 32 short names, each true or false. Anything that could carry
+    -- a setting's value (a string, a number, a list, another object) is
+    -- refused, so no name, address or key can be stored here.
+    if p_features is not null then
+        if jsonb_typeof(p_features) <> 'object' or length(p_features::text) > 1024
+           or (select count(*) from jsonb_object_keys(p_features)) > 32 then
+            raise exception 'bad features' using errcode = '22023';
+        end if;
+        for k, fv in select key, value from jsonb_each(p_features) loop
+            if k !~ '^[a-z0-9_]{1,24}$' or jsonb_typeof(fv) <> 'boolean' then
+                raise exception 'bad features.%', left(k, 24) using errcode = '22023';
+            end if;
+        end loop;
+    end if;
     if not exists (select 1 from devices where mac = m)
        and (select count(*) from devices) >= device_cap then
         raise exception 'fleet directory is full' using errcode = '22023';
@@ -162,10 +182,12 @@ begin
     select last_seen into prev from devices where mac = m;
 
     insert into devices as d (mac, firmware_version, board, uptime_s, reset_reason,
-                              heartbeats, stats, stats_at, last_crash, last_crash_at, rc_opt)
+                              heartbeats, stats, stats_at, last_crash, last_crash_at, rc_opt,
+                              features)
     values (m, p_version, p_board, p_uptime_s, p_reset_reason, 1,
             p_stats, case when p_stats is null then null else now() end,
-            p_crash, case when p_crash is null then null else now() end, p_rc)
+            p_crash, case when p_crash is null then null else now() end, p_rc,
+            p_features)
     on conflict (mac) do update set
         last_seen        = now(),
         firmware_version = excluded.firmware_version,
@@ -177,6 +199,7 @@ begin
         stats            = excluded.stats,
         stats_at         = excluded.stats_at,
         rc_opt           = excluded.rc_opt,     -- null: the board did not say
+        features         = excluded.features,   -- null: the board did not say
         last_crash       = coalesce(excluded.last_crash, d.last_crash),
         last_crash_at    = case when excluded.last_crash is distinct from d.last_crash
                                      and excluded.last_crash is not null
@@ -244,8 +267,8 @@ begin
 end;
 $$;
 
-revoke all on function public.heartbeat(text, text, text, bigint, text, jsonb, text, boolean) from public;
-grant execute on function public.heartbeat(text, text, text, bigint, text, jsonb, text, boolean) to anon;
+revoke all on function public.heartbeat(text, text, text, bigint, text, jsonb, text, boolean, jsonb) from public;
+grant execute on function public.heartbeat(text, text, text, bigint, text, jsonb, text, boolean, jsonb) to anon;
 revoke all on function public.upload_descriptor(text, text, text, text, text) from public;
 grant execute on function public.upload_descriptor(text, text, text, text, text) to anon;
 

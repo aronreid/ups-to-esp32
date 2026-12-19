@@ -20,6 +20,7 @@
 #include <string.h>
 #include "board.h"
 #include "netmgr.h"
+#include "netmgr_name.h"
 #include "ups_hid.h"
 #include "nut_server.h"
 #include "snmp.h"
@@ -271,6 +272,64 @@ static void start_failed(const char *what, esp_err_t err)
         ESP_LOGE(TAG, "this image is on trial: restarting so it rolls back");
         abort();
     }
+}
+
+/* The check-in's feature flags: which optional features are switched on.
+ * Each is a yes or a no read from the setting's own component; no name,
+ * address, key or other value is looked at beyond "is it the default".
+ * Runs on the fleet task (fleet.h). A feature this build or board lacks is
+ * left out (no `has` bit), which is different from having it switched off. */
+void fleet_features(fleet_features_t *out)
+{
+    uint16_t has = 0, on = 0;
+#define FLAG(bit, v) do { has |= 1u << (bit); if (v) on |= 1u << (bit); } while (0)
+    FLAG(FLEET_F_LOGIN, auth_enabled());
+    {
+        netmgr_ipcfg_t ip;
+        netmgr_ipcfg_get(&ip, NULL);
+        FLAG(FLEET_F_FIXED_IP, ip.is_static);
+    }
+    FLAG(FLEET_F_IP6, netmgr_ip6_enabled());
+    FLAG(FLEET_F_IP6_ROUTED, netmgr_ip6_routed());
+    {
+        snmp_cfg_t c;
+        snmp_get_cfg(&c);
+        FLAG(FLEET_F_SNMP, c.agent);
+        FLAG(FLEET_F_TRAPS, c.traps);
+    }
+    {
+        mqtt_cfg_t c;
+        mqttlink_get_cfg(&c);
+        FLAG(FLEET_F_MQTT, c.enabled);
+        FLAG(FLEET_F_MQTT_HA, c.enabled && c.discovery);
+    }
+    if (outputs_available()) {
+        out_cfg_t c;
+        outputs_get_cfg(&c);
+        bool any = false;
+        for (int i = 0; i < OUT_N; i++) any = any || c.pin[i].mode != OUT_MODE_OFF;
+        FLAG(FLEET_F_OUT, any);
+        FLAG(FLEET_F_OUT_MQTT, c.mqtt_control);
+    }
+#if CONFIG_UPSA_TAILSCALE
+    {
+        tailnet_status_t t;
+        tailnet_get(&t);
+        FLAG(FLEET_F_TAILSCALE, t.enabled);
+    }
+#endif
+#if CONFIG_UPSA_TLS
+    FLAG(FLEET_F_HTTPS_ONLY, webui_https_required());
+#endif
+    if (display_present()) FLAG(FLEET_F_ROTATED, display_rotated());
+    {
+        char host[NETMGR_NAME_MAX + 1], ups[NETMGR_NAME_MAX + 1];
+        netmgr_names_get(host, sizeof(host), ups, sizeof(ups));
+        FLAG(FLEET_F_RENAMED, host[0] || ups[0]);
+    }
+#undef FLAG
+    out->has = has;
+    out->on = on;
 }
 
 void app_main(void)

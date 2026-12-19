@@ -13,6 +13,26 @@ it did, and whether you chose to be offered release candidates. It runs at the l
 priority and backs off if the server is slow or unreachable; the board behaves the same
 either way.
 
+The check-in also says which optional features are switched on, so the project can see
+what is used. These are the features it reports, for the ones
+your board has:
+
+- a login is set
+- a fixed IPv4 address
+- IPv6, and "answer IPv6 from other networks"
+- the SNMP agent, and SNMP traps
+- MQTT, and Home Assistant discovery over MQTT
+- an expansion output is set up, and "MQTT may operate the outputs"
+- Tailscale
+- Require HTTPS
+- the screen is rotated
+- the board or the UPS has a name of your own
+
+Each one is sent as on or off. The settings themselves are never sent: no name,
+address, host, username, password, community or key, and no count of anything. The
+server refuses anything in this list that is not a plain on or off. Turning the check-in
+off stops this along with the rest of it.
+
 Dev boards check in the same way, under the same setting; see [`dev-board.md`](dev-board.md#check-in).
 
 ## If your UPS does not work

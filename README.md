@@ -53,8 +53,8 @@ ESP32-S3 with USB host that you already have: see [Dev boards](docs/dev-board.md
 | TrueNAS / unraid | UPS service in "slave" or network mode, same address and port. |
 | Linux / Proxmox | `upsmon`, or `upsc ups@ups-esp32-XXXX.local` |
 | Prometheus | Scrape `/metrics`. Names follow `nut_exporter`, so its dashboards carry over. |
-| MQTT | Board page → Connect: enter your broker. Home Assistant finds the UPS and outputs. |
-| LibreNMS, PRTG, Zabbix | Board page → Connect: set an SNMP community. UPS-MIB (RFC 1628), plus traps for on-battery, low-battery and back-on-mains. |
+| MQTT | Board page → Advanced → MQTT: enter your broker. Home Assistant finds the UPS and outputs. |
+| LibreNMS, PRTG, Zabbix | Board page → Advanced → SNMP: set an SNMP community. UPS-MIB (RFC 1628), plus traps for on-battery, low-battery and back-on-mains. |
 
 Which UPSes work: [`docs/tested-ups.md`](docs/tested-ups.md), or search the
 [full compatibility list](https://myupspal.com/compatibility?utm_source=github&utm_medium=readme).
