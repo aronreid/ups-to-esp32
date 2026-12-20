@@ -510,6 +510,15 @@ uint32_t hcd_urb_restored_events(void);
 uint32_t hcd_intr_multi_pkt_events(void);
 
 /**
+ * @brief Finished transfers whose descriptors did not read as expected
+ *
+ * My UPS Pal patch (firmware/patches/usb-parse-soft.patch); not in ESP-IDF.
+ *
+ * @return Count since boot, never reset
+ */
+uint32_t hcd_parse_odd_events(void);
+
+/**
  * @brief Let the trace ring record again after a held snapshot was printed
  *
  * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.

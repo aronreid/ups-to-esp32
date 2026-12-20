@@ -9,7 +9,7 @@ apply again on a newer IDF.
   `usb-ep0-abort.patch`, then `usb-stray-chan-guard.patch`, then
   `usb-halt-error-wake.patch`, then `usb-enum-report.patch`, then
   `usb-crash-note.patch`, then `usb-trace.patch`, then `usb-urb-snap.patch`,
-  then `usb-urb-once.patch`.
+  then `usb-urb-once.patch`, then `usb-parse-soft.patch`.
 - lwIP, the network stack (`lwip-*.patch`, see *lwIP* at the end): only the two
   changed source files are carried, in `firmware/lwip-patched`.
 
@@ -132,6 +132,31 @@ too (`raw08`: cycle count at the copy and cycles until the change;
 `raw18`-`raw1c`: the copied words, laid out as `raw10`-`raw14`), so the two
 can be compared word by word. Both counts are on the Debug card and in the
 diagnostics.
+
+## usb-parse-soft.patch
+
+When a transfer finishes, the driver reads back each of its descriptors: the
+status the controller wrote and the bytes left. ESP-IDF asserts on every one
+of those checks, inside the USB interrupt handler, so one transfer whose
+descriptors read differently from what the driver expects restarts the board.
+The asserts share one call in the compiled code, so a crash report cannot
+say which of them fired.
+
+For control and interrupt transfers the patch ends that one transfer instead.
+A control transfer comes back failed (`USB_TRANSFER_STATUS_ERROR`, no bytes).
+An interrupt IN transfer comes back complete with no data, so the next report
+is asked for as usual and the UPS is still read by polling in between. Bulk
+and isochronous transfers, which this board does not use, keep IDF's asserts.
+
+Each one is counted (`usb_host_parse_odd_events()`) and written to the trace
+ring as `raw4N`, where N is the check: 1 control status, 2 control length,
+3 interrupt stop index past the list, 4 a packet before the short one, 5 the
+short packet, 6 a packet of a full transfer, 7 its last packet, 8 an OUT
+packet. The three words are the stop index, descriptor count and descriptor
+index (or, for a control transfer, its length); the bytes left; the status.
+The ring is then held, and the UPS task logs a warning and the ring as
+`crashlog: usbtrace` lines; a board with release candidates on uploads its
+log.
 
 ## Checking the copy
 

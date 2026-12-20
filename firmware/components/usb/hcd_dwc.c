@@ -297,6 +297,14 @@ uint32_t hcd_intr_multi_pkt_events(void)
     return s_intr_multi;
 }
 
+/* My UPS Pal patch (usb-parse-soft.patch): see _parse_odd(). */
+static volatile uint32_t s_parse_odd = 0;        /* finished transfers whose descriptors did not read as expected */
+
+uint32_t hcd_parse_odd_events(void)
+{
+    return s_parse_odd;
+}
+
 void hcd_trace_resume(void)
 {
     s_trace_frozen = false;
@@ -407,6 +415,29 @@ static void IRAM_ATTR _raw_words(uint8_t idx, const uint32_t *p, int n)
 {
     for (int i = 0; i < n; i += 3, idx++) {
         _raw(idx, p[i], i + 1 < n ? p[i + 1] : 0, i + 2 < n ? p[i + 2] : 0);
+    }
+}
+
+/* My UPS Pal patch (firmware/patches/usb-parse-soft.patch). When a transfer
+ * finishes, the parse checks each of its descriptors: the status the
+ * controller wrote, and the bytes left. IDF asserts on every one of those
+ * checks, inside the interrupt handler, so a transfer whose descriptors read
+ * differently from what the driver expects restarts the board. For a control
+ * or interrupt transfer the patch ends that one transfer instead (a control
+ * transfer as failed, an interrupt IN transfer as complete with no data, so
+ * the next report is simply asked for again), counts it, and puts what was
+ * read into the trace ring, which is then held for the UPS task to print:
+ * raw4N, N the check (1 control status, 2 control length, 3 interrupt stop
+ * index, 4 a packet before the short one, 5 the short packet, 6 a packet of a
+ * full transfer, 7 its last packet, 8 an OUT packet), then the stop index,
+ * descriptor count and descriptor index in one word, the bytes left, the
+ * status. Only copies, in the ISR. */
+static void IRAM_ATTR _parse_odd(uint8_t check, uint32_t where, int rem_len, int desc_status)
+{
+    s_parse_odd++;
+    if (crashlog_usb_trace && !s_trace_frozen) {
+        _raw((uint8_t)(0x40 | check), where, (uint32_t)rem_len, (uint32_t)desc_status);
+        s_trace_frozen = true;
     }
 }
 
@@ -2652,8 +2683,16 @@ static inline void _buffer_parse_ctrl(dma_buffer_block_t *buffer, urb_t *urb)
         int rem_len;
         int desc_status;
         usb_dwc_hal_xfer_desc_parse(buffer->xfer_desc_list, 1, &rem_len, &desc_status);
-        assert(desc_status == USB_DWC_HAL_XFER_DESC_STS_SUCCESS);
-        assert(rem_len <= (transfer->num_bytes - sizeof(usb_setup_packet_t)));
+        /* My UPS Pal patch (usb-parse-soft.patch): was two asserts. */
+        int odd = desc_status != USB_DWC_HAL_XFER_DESC_STS_SUCCESS ? 1
+                  : rem_len > (int)(transfer->num_bytes - sizeof(usb_setup_packet_t)) ? 2 : 0;
+        if (odd) {
+            _parse_odd((uint8_t)odd, (uint32_t)transfer->num_bytes, rem_len, desc_status);
+            transfer->actual_num_bytes = 0;
+            transfer->status = USB_TRANSFER_STATUS_ERROR;
+            memset(buffer->xfer_desc_list, 0, XFER_LIST_LEN_CTRL * sizeof(usb_dwc_ll_dma_qtd_t));
+            return;
+        }
         transfer->actual_num_bytes = transfer->num_bytes - rem_len;
     }
     // Update URB status
@@ -2682,45 +2721,69 @@ static inline void _buffer_parse_intr(dma_buffer_block_t *buffer, urb_t *urb, bo
 {
     usb_transfer_t *transfer = &urb->transfer;  /* usb-urb-once.patch: the copy, not the field */
     int intr_stop_idx = buffer->status_flags.stop_idx;
+    /* My UPS Pal patch (usb-parse-soft.patch): each check below was an
+     * assert. `odd` is the check that failed, 0 for none; see _parse_odd(). */
+    int num_qtds = buffer->flags.intr.num_qtds;
+    int odd = 0, odd_i = 0;
+    int rem_len = 0;
+    int desc_status = USB_DWC_HAL_XFER_DESC_STS_SUCCESS;
     if (is_in) {
         if (intr_stop_idx > 0) { // This is an early stop (short packet)
-            assert(intr_stop_idx <= buffer->flags.intr.num_qtds);
-            int rem_len;
-            int desc_status;
-            for (int i = 0; i < intr_stop_idx - 1; i++) {    // Check all packets before the short
-                usb_dwc_hal_xfer_desc_parse(buffer->xfer_desc_list, i, &rem_len, &desc_status);
-                assert(rem_len == 0 && desc_status == USB_DWC_HAL_XFER_DESC_STS_SUCCESS);
+            if (intr_stop_idx > num_qtds) {
+                odd = 3;
             }
-            // Check the short packet
-            usb_dwc_hal_xfer_desc_parse(buffer->xfer_desc_list, intr_stop_idx - 1, &rem_len, &desc_status);
-            assert(rem_len > 0 && desc_status == USB_DWC_HAL_XFER_DESC_STS_SUCCESS);
+            for (int i = 0; !odd && i < intr_stop_idx - 1; i++) {    // Check all packets before the short
+                usb_dwc_hal_xfer_desc_parse(buffer->xfer_desc_list, i, &rem_len, &desc_status);
+                if (!(rem_len == 0 && desc_status == USB_DWC_HAL_XFER_DESC_STS_SUCCESS)) {
+                    odd = 4;
+                    odd_i = i;
+                }
+            }
+            if (!odd) {
+                // Check the short packet
+                usb_dwc_hal_xfer_desc_parse(buffer->xfer_desc_list, intr_stop_idx - 1, &rem_len, &desc_status);
+                if (!(rem_len > 0 && desc_status == USB_DWC_HAL_XFER_DESC_STS_SUCCESS)) {
+                    odd = 5;
+                    odd_i = intr_stop_idx - 1;
+                }
+            }
             // Update actual bytes
             transfer->actual_num_bytes = (mps * intr_stop_idx - 2) + (mps - rem_len);
         } else {
             // Check that all but the last packet transmitted MPS
-            for (int i = 0; i < buffer->flags.intr.num_qtds - 1; i++) {
-                int rem_len;
-                int desc_status;
+            for (int i = 0; !odd && i < num_qtds - 1; i++) {
                 usb_dwc_hal_xfer_desc_parse(buffer->xfer_desc_list, i, &rem_len, &desc_status);
-                assert(rem_len == 0 && desc_status == USB_DWC_HAL_XFER_DESC_STS_SUCCESS);
+                if (!(rem_len == 0 && desc_status == USB_DWC_HAL_XFER_DESC_STS_SUCCESS)) {
+                    odd = 6;
+                    odd_i = i;
+                }
             }
-            // Check the last packet
-            int last_packet_rem_len;
-            int last_packet_desc_status;
-            usb_dwc_hal_xfer_desc_parse(buffer->xfer_desc_list, buffer->flags.intr.num_qtds - 1, &last_packet_rem_len, &last_packet_desc_status);
-            assert(last_packet_desc_status == USB_DWC_HAL_XFER_DESC_STS_SUCCESS);
+            if (!odd) {
+                // Check the last packet
+                usb_dwc_hal_xfer_desc_parse(buffer->xfer_desc_list, num_qtds - 1, &rem_len, &desc_status);
+                if (desc_status != USB_DWC_HAL_XFER_DESC_STS_SUCCESS) {
+                    odd = 7;
+                    odd_i = num_qtds - 1;
+                }
+            }
             // All packets except last MUST be MPS. So just deduct the remaining length of the last packet to get actual number of bytes
-            transfer->actual_num_bytes = transfer->num_bytes - last_packet_rem_len;
+            transfer->actual_num_bytes = transfer->num_bytes - rem_len;
         }
     } else {
         // OUT INTR transfers can only complete successfully if all packets have been transmitted. Double check
-        for (int i = 0 ; i < buffer->flags.intr.num_qtds; i++) {
-            int rem_len;
-            int desc_status;
+        for (int i = 0 ; !odd && i < num_qtds; i++) {
             usb_dwc_hal_xfer_desc_parse(buffer->xfer_desc_list, i, &rem_len, &desc_status);
-            assert(rem_len == 0 && desc_status == USB_DWC_HAL_XFER_DESC_STS_SUCCESS);
+            if (!(rem_len == 0 && desc_status == USB_DWC_HAL_XFER_DESC_STS_SUCCESS)) {
+                odd = 8;
+                odd_i = i;
+            }
         }
         transfer->actual_num_bytes = transfer->num_bytes;
+    }
+    if (odd) {
+        _parse_odd((uint8_t)odd, ((uint32_t)intr_stop_idx << 16) | ((uint32_t)(num_qtds & 0xFF) << 8) | (uint32_t)(odd_i & 0xFF),
+                   rem_len, desc_status);
+        transfer->actual_num_bytes = 0;     // nothing from this transfer is used
     }
     // Update URB's status
     transfer->status = USB_TRANSFER_STATUS_COMPLETED;

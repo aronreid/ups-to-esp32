@@ -1689,6 +1689,12 @@ uint32_t usb_host_intr_multi_pkt_events(void)
     return hcd_intr_multi_pkt_events();
 }
 
+/* My UPS Pal patch (firmware/patches/usb-parse-soft.patch). */
+uint32_t usb_host_parse_odd_events(void)
+{
+    return hcd_parse_odd_events();
+}
+
 void usb_host_trace_resume(void)
 {
     hcd_trace_resume();

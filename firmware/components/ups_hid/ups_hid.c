@@ -3451,7 +3451,7 @@ void diaglog_request_upload(const char *reason) __attribute__((weak));
 void crashlog_usb_trace_dump(void) __attribute__((weak));
 static void usb_fault_check(void)
 {
-    static uint32_t seen_restored, seen_multi;
+    static uint32_t seen_restored, seen_multi, seen_odd;
     static int64_t multi_logged_us;
     uint32_t restored = usb_host_urb_restored_events();
     uint32_t multi = usb_host_intr_multi_pkt_events();
@@ -3460,6 +3460,20 @@ static void usb_fault_check(void)
         ESP_LOGW(TAG, "USB: a finished transfer's pointer changed under the driver and was put "
                       "back (%lu since boot; %lu interrupt reports took more than one packet)",
                  (unsigned long)restored, (unsigned long)multi);
+        if (crashlog_usb_trace_dump) crashlog_usb_trace_dump();
+        usb_host_trace_resume();
+        if (diaglog_request_upload) diaglog_request_upload("usb_fail");
+    }
+    /* A finished transfer whose descriptors did not read as the driver
+     * expects (firmware/patches/usb-parse-soft.patch): that one transfer was
+     * dropped. Same handling: print the held trace, which names the check and
+     * what was read, and let it run again. */
+    uint32_t odd = usb_host_parse_odd_events();
+    if (odd != seen_odd) {
+        seen_odd = odd;
+        ESP_LOGW(TAG, "USB: a finished transfer did not read as expected and was dropped "
+                      "(%lu since boot; %lu interrupt reports took more than one packet)",
+                 (unsigned long)odd, (unsigned long)multi);
         if (crashlog_usb_trace_dump) crashlog_usb_trace_dump();
         usb_host_trace_resume();
         if (diaglog_request_upload) diaglog_request_upload("usb_fail");

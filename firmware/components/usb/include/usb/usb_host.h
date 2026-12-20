@@ -706,6 +706,18 @@ uint32_t usb_host_urb_restored_events(void);
 uint32_t usb_host_intr_multi_pkt_events(void);
 
 /**
+ * @brief How many finished transfers had descriptors that did not read as expected
+ *
+ * Each was ended on its own (a control transfer as failed, an interrupt IN
+ * transfer with no data) where ESP-IDF asserts.
+ *
+ * My UPS Pal patch (firmware/patches/usb-parse-soft.patch); not in ESP-IDF.
+ *
+ * @return Count since boot
+ */
+uint32_t usb_host_parse_odd_events(void);
+
+/**
  * @brief Let the driver's event trace record again, after printing a held one
  *
  * My UPS Pal patch (firmware/patches/usb-urb-once.patch); not in ESP-IDF.
