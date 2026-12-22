@@ -493,12 +493,14 @@ esp_err_t microlink_start(microlink_t *ml) {
 
     ml->state = ML_STATE_WIFI_WAIT;
 
+#if CONFIG_ESP_WIFI_ENABLED     /* local patch: no such call on a chip with no radio */
     /* Set WiFi TX power if configured */
     if (ml->config.wifi_tx_power_dbm > 0) {
         int8_t power_quarter_dbm = ml->config.wifi_tx_power_dbm * 4;
         esp_wifi_set_max_tx_power(power_quarter_dbm);
         ESP_LOGI(TAG, "WiFi TX power set to %d dBm", ml->config.wifi_tx_power_dbm);
     }
+#endif
 
 #ifdef CONFIG_ML_ZERO_COPY_WG
     /* Zero-copy mode: raw lwIP PCB replaces BSD socket for DISCO/WG UDP.

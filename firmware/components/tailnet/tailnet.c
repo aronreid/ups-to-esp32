@@ -18,7 +18,11 @@
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
 #include "esp_event.h"
+#ifdef CONFIG_UPSA_NET_ETHERNET
+#include "esp_eth.h"
+#else
 #include "esp_wifi.h"
+#endif
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_log.h"
@@ -221,12 +225,24 @@ void tailnet_get(tailnet_status_t *out)
     xSemaphoreGive(s_lock);
 }
 
+/* The LAN coming and going: the station, or the cable on a board without a
+ * radio (which has no WIFI_EVENT to register for). */
+#ifdef CONFIG_UPSA_NET_ETHERNET
+#define EVENT_GOT_IP     IP_EVENT_ETH_GOT_IP
+#define EVENT_LOST_BASE  ETH_EVENT
+#define EVENT_LOST_ID    ETHERNET_EVENT_DISCONNECTED
+#else
+#define EVENT_GOT_IP     IP_EVENT_STA_GOT_IP
+#define EVENT_LOST_BASE  WIFI_EVENT
+#define EVENT_LOST_ID    WIFI_EVENT_STA_DISCONNECTED
+#endif
+
 /* Event handlers: record and return. See the note at the top of the file. */
 static void on_net_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
-    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+    if (base == IP_EVENT && id == EVENT_GOT_IP) {
         xEventGroupSetBits(s_ev, EV_GOT_IP);
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+    } else if (base == EVENT_LOST_BASE && id == EVENT_LOST_ID) {
         xEventGroupSetBits(s_ev, EV_LOST);
     }
 }
@@ -529,10 +545,10 @@ esp_err_t tailnet_start(void)
              s_enabled && !s_key[0] ? ", but no auth key is stored" : "");
 
     esp_err_t err = esp_event_handler_instance_register(
-        IP_EVENT, IP_EVENT_STA_GOT_IP, on_net_event, NULL, NULL);
+        IP_EVENT, EVENT_GOT_IP, on_net_event, NULL, NULL);
     if (err == ESP_OK) {
         err = esp_event_handler_instance_register(
-            WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, on_net_event, NULL, NULL);
+            EVENT_LOST_BASE, EVENT_LOST_ID, on_net_event, NULL, NULL);
     }
     if (err != ESP_OK) return err;
 

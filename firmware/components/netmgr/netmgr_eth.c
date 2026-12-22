@@ -19,6 +19,10 @@
 #include "netmgr_name.h"
 #include "netmgr_ip6_int.h"
 #include "netmgr_wipe.h"
+#include "netmgr_decide.h"
+#if CONFIG_UPSA_TAILSCALE
+#include "microlink.h"
+#endif
 #include "board.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -179,9 +183,48 @@ static void gw_check_start(const char *gw, void (*done)(bool ok))
     }
 }
 
+/* The fixed address's proof, decided by netmgr_decide.h as in netmgr.c. It
+ * matters as much on a cable: the link is up long before the path is when a
+ * switch port sits out spanning tree (about 30 s), or when the router starts
+ * more slowly than the board after a power cut. */
+static bool s_static_proven;
+static int  s_proof_fails;
+static esp_timer_handle_t s_proof_timer;
+static void static_checked(bool ok);
+
+static void static_proof_start(void)
+{
+    if (s_proof_timer) esp_timer_stop(s_proof_timer);
+    if (s_state != NETMGR_STA_CONNECTED || s_gw_done ||
+        !netmgr_proof_needed(s_ipcfg.is_static, s_static_failed, s_static_proven)) return;
+    gw_check_start(s_ipcfg.gw, static_checked);
+}
+
+static void proof_timer_cb(void *arg) { static_proof_start(); }
+
 static void static_checked(bool ok)
 {
-    if (ok) { ESP_LOGI(TAG, "gateway answers from the fixed address"); return; }
+    /* The cable came out during the round: that says nothing about the
+     * address. The next GOT_IP asks again. */
+    if (!ok && s_state != NETMGR_STA_CONNECTED) return;
+    switch (netmgr_proof_next(ok, &s_proof_fails)) {
+    case NETMGR_PROOF_KEEP:
+        s_static_proven = true;
+        ESP_LOGI(TAG, "gateway answers from the fixed address");
+        return;
+    case NETMGR_PROOF_AGAIN:
+        ESP_LOGW(TAG, "gateway %s did not answer from %s (%d of %d); asking again",
+                 s_ipcfg.gw, s_ipcfg.ip, s_proof_fails, NETMGR_PROOF_TRIES);
+        if (!s_proof_timer) {
+            const esp_timer_create_args_t a = { .callback = proof_timer_cb, .name = "static_proof" };
+            if (esp_timer_create(&a, &s_proof_timer) != ESP_OK) s_proof_timer = NULL;
+        }
+        /* Without a timer the next link-up asks again: netmgr_proof_needed. */
+        if (s_proof_timer) esp_timer_start_once(s_proof_timer, NETMGR_PROOF_GAP_US);
+        return;
+    case NETMGR_PROOF_FALL_BACK:
+        break;
+    }
     ESP_LOGE(TAG, "gateway %s did not answer from %s; using DHCP until restart",
              s_ipcfg.gw, s_ipcfg.ip);
     s_static_failed = true;
@@ -248,12 +291,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
     mdns_bring_up();
     netmgr_names_mdns_alias(ev->ip_info.ip.addr);
     netmgr_ip6_link_up();   /* IPv6 follows IPv4, never instead of it */
-    /* Prove a fixed address once per session, on the first time it is used. */
-    static bool checked;
-    if (s_ipcfg.is_static && !s_static_failed && !checked) {
-        checked = true;
-        gw_check_start(s_ipcfg.gw, static_checked);
-    }
+    static_proof_start();   /* a fixed address, until the gateway has answered */
 }
 
 /* ---- start ----------------------------------------------------------------- */
@@ -398,6 +436,12 @@ esp_err_t netmgr_factory_reset(void)
             nvs_close(h);
         }
     }
+#if CONFIG_UPSA_TAILSCALE
+    /* Node and machine keys and the peer cache: a handed-on board must not
+     * register as the previous owner's machine. */
+    microlink_factory_reset();
+#endif
+    /* The outage log and history: when the previous owner's power failed. */
     netmgr_wipe_logs();
     esp_restart();
     return ESP_OK;

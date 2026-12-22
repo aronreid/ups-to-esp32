@@ -5,6 +5,7 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- Dev boards: the firmware can be built for the Waveshare ESP32-P4-ETH and ESP32-P4-POE-ETH, on wired Ethernet with optional PoE. Build from source only, like the ESP32-S3 dev boards; see `docs/dev-board.md`.
 - USB: a rare restart in the USB driver no longer happens. When a finished transfer from the UPS did not read back the way the driver expects, the driver stopped the board (an assert in its interrupt handler), most often seen during an update. The board now drops that one transfer, asks for the next report as usual, and records what it read, and a board running release candidates sends its log so the cause can be found.
 - UPS support updated to Network UPS Tools as of 20 December 2026: Fenice Power BK 1000 (3876:ffff) gets its own table. A UPS that no table claims now also reads `battery.charge.low` and `battery.capacity.full` when it reports them.
 
