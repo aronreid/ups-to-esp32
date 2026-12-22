@@ -172,8 +172,9 @@ typedef struct {
 static void serial_cmd_feed(serial_cmd_t *s, uint8_t c)
 {
     if (c != '\r' && c != '\n') {
-        if (s->n < sizeof(s->line) - 1) s->line[s->n++] = (char)c;
-        else s->n = sizeof(s->line);                  /* too long: never matches */
+        if (!c && !s->n) return;             /* line noise as the cable goes in */
+        if (c && s->n < sizeof(s->line) - 1) s->line[s->n++] = (char)c;
+        else s->n = sizeof(s->line);         /* too long, or a NUL: never matches */
         return;
     }
     if (s->n < sizeof(s->line)) {

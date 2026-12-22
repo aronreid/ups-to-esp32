@@ -220,10 +220,9 @@ esp_err_t microlink_factory_reset(void) {
         ESP_LOGI(TAG, "Factory reset: keys erased");
     }
 
-    /* Erase cached peers */
-    ml_peer_nvs_init();
-    ml_peer_nvs_clear();
-    ml_peer_nvs_deinit();
+    /* Erase cached peers. local patch: was init, clear, deinit, which freed
+     * the table under a running instance's wg_mgr task. */
+    ml_peer_nvs_wipe();
 
     ESP_LOGI(TAG, "Factory reset complete");
     return ESP_OK;

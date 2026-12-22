@@ -108,8 +108,8 @@ and USB differently.
 - The UPS goes on the 4-pin USB connector (J3, MX1.25), marked `V D- D+ G`. Its pins
   are 5 V, D-, D+ and GND in that order. Wire them to a USB-A socket, or to a USB-B
   plug for the UPS, and check the order against your cable: colours vary.
-- The USB-C port is for power, flashing and the console only. A UPS there is not
-  seen.
+- The USB-C port is for power, flashing and the console only: it goes to a CH343P
+  USB-to-UART chip on the console UART. A UPS there is not seen.
 - Ethernet to your router or switch. PoE powers the UPS port as well.
 - Connect the UPS directly, not through a hub. The port is high speed, and ESP-IDF
   cannot talk to a full or low speed device, which a UPS is, behind a high speed hub.

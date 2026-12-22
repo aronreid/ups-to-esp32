@@ -122,7 +122,11 @@ const char *tailnet_state_name(tailnet_state_t s)
     switch (s) {
     case TAILNET_OFF:        return "off";
     case TAILNET_NO_KEY:     return "no key";
+#ifdef CONFIG_UPSA_NET_ETHERNET
+    case TAILNET_WAITING:    return "waiting for the network";
+#else
     case TAILNET_WAITING:    return "waiting for Wi-Fi";
+#endif
     case TAILNET_CONNECTING: return "connecting";
     case TAILNET_CONNECTED:  return "connected";
     case TAILNET_ERROR:      return "error";
@@ -490,7 +494,9 @@ static void tailnet_task(void *arg)
         }
 
         microlink_state_t ms = microlink_get_state(s_ml);
-        bool connected = ms == ML_STATE_CONNECTED;
+        /* MicroLink goes on saying connected for a while after the network has
+         * gone. The instance stays, to be rebound when the address is back. */
+        bool connected = online && ms == ML_STATE_CONNECTED;
         if (connected && !was_connected) {
             tailnet_status_t st;
             set_state(TAILNET_CONNECTED);

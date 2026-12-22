@@ -839,6 +839,7 @@ esp_err_t ml_peer_nvs_remove(const uint8_t public_key[32]);
 /* local patch (T6): save/remove mark dirty; this writes NVS once. */
 esp_err_t ml_peer_nvs_flush(void);
 esp_err_t ml_peer_nvs_clear(void);
+esp_err_t ml_peer_nvs_wipe(void);   /* local patch */
 
 #ifdef CONFIG_ML_ZERO_COPY_WG
 /* ml_zerocopy.c */
