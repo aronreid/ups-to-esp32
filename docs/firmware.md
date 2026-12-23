@@ -146,7 +146,7 @@ board never sets `RB` for this. Without a set clock nothing is due.
 | `LIST VAR ups` | every populated variable |
 | `LIST RW ups` | the writable variables |
 | `LIST CMD ups` | the commands the attached UPS implements |
-| `LIST CLIENT ups` | connected clients |
+| `LIST CLIENT ups` | the address of each client that has sent `LOGIN` |
 | `GET VAR ups <var>` | one variable, or `ERR VAR-NOT-SUPPORTED` |
 | `GET DESC ups <var>` | short description |
 | `GET UPSDESC ups` / `GET CMDDESC ups <cmd>` | descriptions |

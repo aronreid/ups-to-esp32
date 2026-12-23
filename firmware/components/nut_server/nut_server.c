@@ -105,6 +105,55 @@ _Static_assert(NUT_WORKERS <= sizeof(s_peer_addr) / sizeof(s_peer_addr[0]),
 static QueueHandle_t s_accepted;
 static int s_workers;               /* made so far; only nut_listen touches it */
 
+/* The address of each connection that has sent LOGIN ("" = free slot), for
+ * GET NUMLOGINS and LIST CLIENT: a primary upsmon waits for the others to go
+ * before it does. Not the same as s_clients: upsc and the like read without
+ * logging in, and upsd does not count them. */
+#define NUT_ADDR_MAX    48
+static EXT_RAM_BSS_ATTR char s_login[NUT_WORKERS][NUT_ADDR_MAX];
+static portMUX_TYPE s_login_mux = portMUX_INITIALIZER_UNLOCKED;
+
+/* Take a slot for this address. Its number from 1, or 0 if none is free,
+ * which cannot happen while there is a slot per worker. */
+static int login_add(const char *addr)
+{
+    int slot = 0;
+    taskENTER_CRITICAL(&s_login_mux);
+    for (int i = 0; i < NUT_WORKERS && !slot; i++) {
+        if (s_login[i][0]) continue;
+        strlcpy(s_login[i], addr[0] ? addr : "unknown", NUT_ADDR_MAX);
+        slot = i + 1;
+    }
+    taskEXIT_CRITICAL(&s_login_mux);
+    return slot;
+}
+
+static void login_release(int slot)
+{
+    if (!slot) return;
+    taskENTER_CRITICAL(&s_login_mux);
+    s_login[slot - 1][0] = '\0';
+    taskEXIT_CRITICAL(&s_login_mux);
+}
+
+/* The address in slot i (from 0); false if nobody is logged in on it. */
+static bool login_get(int i, char out[NUT_ADDR_MAX])
+{
+    taskENTER_CRITICAL(&s_login_mux);
+    memcpy(out, s_login[i], NUT_ADDR_MAX);
+    taskEXIT_CRITICAL(&s_login_mux);
+    return out[0];
+}
+
+static int login_count(void)
+{
+    int n = 0;
+    taskENTER_CRITICAL(&s_login_mux);
+    for (int i = 0; i < NUT_WORKERS; i++) if (s_login[i][0]) n++;
+    taskEXIT_CRITICAL(&s_login_mux);
+    return n;
+}
+
 /* A client's buffers: PSRAM where there is some, internal RAM otherwise. */
 static void *conn_calloc(size_t n, size_t size)
 {
@@ -209,10 +258,8 @@ static bool stale(const ups_data_t *d)
     return d->status == UPS_STATUS_UNKNOWN;
 }
 
-/* A primary upsmon's forced shutdown (nut_fsd.h), and how many connections
- * have sent LOGIN: a primary waits for the others to go before it does. */
+/* A primary upsmon's forced shutdown (nut_fsd.h). */
 static nut_fsd_t s_fsd;
-static atomic_int s_logins;
 
 static void ups_status_string(const ups_data_t *d, char *out, size_t cap)
 {
@@ -449,8 +496,8 @@ typedef struct {
     bool have_user, have_pass;
     bool dead;              /* a send failed or timed out: end the connection */
     bool seen_cmd;          /* one complete command so far: NUT_IDLE_S applies */
-    bool logged_in;         /* sent LOGIN: counted in s_logins */
     uint32_t peer;          /* its address, for the per-peer count */
+    int login;              /* its slot from login_add(), 0 before LOGIN */
     char user[AUTH_USER_MAX + 1];
     char pass[AUTH_PASS_MAX + 1];
     /* Reply buffers, on the heap, one pair per connection. They were on
@@ -637,13 +684,17 @@ static bool handle_line(nut_conn_t *c, char *line)
         /* Counted for GET NUMLOGINS until the connection ends, once each, as
          * upsd does. Open to anyone, like a read: the most a stranger's LOGIN
          * can do is make a primary wait out its HOSTSYNC (15 s). */
-        if (c->logged_in) {
+        if (c->login) {
             sendall(c, "ERR ALREADY-LOGGED-IN\n");
         } else if (argc < 2 || strcmp(a[1], NUT_UPS_NAME)) {
             sendall(c, "ERR UNKNOWN-UPS\n");
         } else {
-            c->logged_in = true;
-            s_logins++;
+            struct sockaddr_storage peer;
+            socklen_t plen = sizeof(peer);
+            char who[NUT_ADDR_MAX] = "";
+            if (getpeername(c->sock, (struct sockaddr *)&peer, &plen) == 0)
+                netmgr_sockaddr_str(&peer, plen, who, sizeof(who));
+            c->login = login_add(who);
             sendall(c, "OK\n");
         }
 
@@ -731,8 +782,16 @@ static bool handle_line(nut_conn_t *c, char *line)
 
     } else if (!strcmp(a[0], "LIST") && argc >= 3 && !strcmp(a[1], "CLIENT")) {
         if (!named_ok) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
-        snprintf(buf, NUT_BUF, "BEGIN LIST CLIENT %s\nEND LIST CLIENT %s\n",
-                 NUT_UPS_NAME, NUT_UPS_NAME);
+        /* Those that sent LOGIN, as upsd lists them. */
+        snprintf(buf, NUT_BUF, "BEGIN LIST CLIENT %s\n", NUT_UPS_NAME);
+        sendall(c, buf);
+        for (int i = 0; i < NUT_WORKERS; i++) {
+            char who[NUT_ADDR_MAX];
+            if (!login_get(i, who)) continue;
+            snprintf(buf, NUT_BUF, "CLIENT %s %s\n", NUT_UPS_NAME, who);
+            sendall(c, buf);
+        }
+        snprintf(buf, NUT_BUF, "END LIST CLIENT %s\n", NUT_UPS_NAME);
         sendall(c, buf);
 
     } else if (!strcmp(a[0], "GET") && argc == 3 && !strcmp(a[1], "VAR")) {
@@ -814,7 +873,7 @@ static bool handle_line(nut_conn_t *c, char *line)
 
     } else if (!strcmp(a[0], "GET") && argc >= 3 && !strcmp(a[1], "NUMLOGINS")) {
         if (!named_ok) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
-        snprintf(buf, NUT_BUF, "NUMLOGINS %s %d\n", NUT_UPS_NAME, (int)s_logins);
+        snprintf(buf, NUT_BUF, "NUMLOGINS %s %d\n", NUT_UPS_NAME, login_count());
         sendall(c, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "CMDDESC")) {
@@ -914,7 +973,7 @@ static void conn_end(nut_conn_t *c)
     if (c->lb) memset(c->lb, 0, sizeof(*c->lb));    /* may hold a PASSWORD line */
     free(c->lb);
     peer_release(c->peer);
-    if (c->logged_in) s_logins--;
+    login_release(c->login);
     memset(c, 0, sizeof(*c));                       /* and the password itself */
     free(c);
     s_clients--;

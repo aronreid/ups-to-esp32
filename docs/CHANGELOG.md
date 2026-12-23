@@ -9,6 +9,7 @@ release are listed under Unreleased.
 - UPS support updated to Network UPS Tools as of 20 December 2026: Fenice Power BK 1000 (3876:ffff) gets its own table. A UPS that no table claims now also reads `battery.charge.low` and `battery.capacity.full` when it reports them.
 
 - NUT: with several machines on one UPS, a primary `upsmon` now waits for the others to log out before it shuts down. The board always answered `GET NUMLOGINS` with 1, so the primary never waited. It also takes `FSD`, the primary's order to shut down now, which it refused as unknown. `FSD` needs the board's login, the same one in `upsmon.conf`, and it ends by itself once the UPS is back on mains.
+- NUT: `LIST CLIENT` now lists the address of each client that is logged in. It was always an empty list.
 - Diagnostic log (boards running release candidates): it now says why the board last restarted, and after a crash it is sent before an automatic update can restart the board and lose it.
 
 ## v0.20.8 -- 2026-12-19
