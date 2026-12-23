@@ -140,7 +140,7 @@ board never sets `RB` for this. Without a set clock nothing is due.
 | Command | Behaviour |
 |---|---|
 | `VER` | `My UPS Pal <version>` |
-| `NETVER` / `PROTVER` | `1.2` |
+| `NETVER` / `PROTVER` | `1.3` |
 | `HELP` | the command list |
 | `LIST UPS` | one entry, `ups` unless the owner renamed it on the Names row, with a description |
 | `LIST VAR ups` | every populated variable |
