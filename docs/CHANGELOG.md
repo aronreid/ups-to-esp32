@@ -10,6 +10,7 @@ release are listed under Unreleased.
 
 - NUT: with several machines on one UPS, a primary `upsmon` now waits for the others to log out before it shuts down. The board always answered `GET NUMLOGINS` with 1, so the primary never waited. It also takes `FSD`, the primary's order to shut down now, which it refused as unknown. `FSD` needs the board's login, the same one in `upsmon.conf`, and it ends by itself once the UPS is back on mains.
 - Diagnostic log (boards running release candidates): it now says why the board last restarted, and after a crash it is sent before an automatic update can restart the board and lose it.
+- Page: **Keep this version** now looks greyed out for the first two minutes after an update, while it cannot be used yet. It looked ready, and pressing it did nothing.
 
 ## v0.20.8 -- 2026-12-19
 
