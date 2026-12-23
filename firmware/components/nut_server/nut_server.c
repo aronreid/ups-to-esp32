@@ -6,6 +6,7 @@
 #include "board.h"
 #include "auth.h"
 #include "nut_line.h"
+#include "nut_fsd.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -208,7 +209,12 @@ static bool stale(const ups_data_t *d)
     return d->status == UPS_STATUS_UNKNOWN;
 }
 
-static void nut_status_string(const ups_data_t *d, char *out, size_t cap)
+/* A primary upsmon's forced shutdown (nut_fsd.h), and how many connections
+ * have sent LOGIN: a primary waits for the others to go before it does. */
+static nut_fsd_t s_fsd;
+static atomic_int s_logins;
+
+static void ups_status_string(const ups_data_t *d, char *out, size_t cap)
 {
     out[0] = '\0';
     char al[8];
@@ -224,6 +230,14 @@ static void nut_status_string(const ups_data_t *d, char *out, size_t cap)
     if (d->status & UPS_STATUS_OVERLOAD)     strlcat(out, "OVER ", cap);
     size_t n = strlen(out);
     if (n && out[n - 1] == ' ') out[n - 1] = '\0';
+}
+
+/* ups.status as clients see it. */
+static void nut_status_string(const ups_data_t *d, char *out, size_t cap)
+{
+    ups_status_string(d, out, cap);
+    if (nut_fsd_active(&s_fsd, (uint32_t)(esp_timer_get_time() / 1000000),
+                       nut_status_on_mains(out))) nut_fsd_prefix(out, cap);
 }
 
 /* "Maker Model", quoted, for LIST UPS and GET UPSDESC. */
@@ -435,6 +449,7 @@ typedef struct {
     bool have_user, have_pass;
     bool dead;              /* a send failed or timed out: end the connection */
     bool seen_cmd;          /* one complete command so far: NUT_IDLE_S applies */
+    bool logged_in;         /* sent LOGIN: counted in s_logins */
     uint32_t peer;          /* its address, for the per-peer count */
     char user[AUTH_USER_MAX + 1];
     char pass[AUTH_PASS_MAX + 1];
@@ -514,9 +529,10 @@ static const char *echo_word(char *out, size_t cap, const char *name)
     return name;
 }
 
-/* INSTCMD and SET VAR go through here. Without a login on the board they are
- * refused; with one, the connection's USERNAME and PASSWORD must match it. */
-static bool nut_may_write(nut_conn_t *c)
+/* INSTCMD, SET VAR and FSD go through here. Without a login on the board they
+ * are refused; with one, the connection's USERNAME and PASSWORD must match it.
+ * `hangup`: a wrong login also ends the connection. */
+static bool nut_may_write(nut_conn_t *c, bool hangup)
 {
     uint32_t src = netmgr_fd_local(c->sock) ? auth_src_of_fd(c->sock) : AUTH_SRC_NUT_ROUTED;
     switch (auth_nut_write(src, c->have_user ? c->user : NULL, c->have_pass ? c->pass : NULL)) {
@@ -528,7 +544,7 @@ static bool nut_may_write(nut_conn_t *c)
         /* One wrong password per connection: with a login set, the connection
          * ends, so a client cannot try again on it without a new connection
          * (and the per-source count that goes with one). */
-        if (auth_enabled()) c->dead = true;
+        if (hangup && auth_enabled()) c->dead = true;
         break;
     }
     return false;
@@ -568,7 +584,7 @@ static bool handle_line(nut_conn_t *c, char *line)
 
     } else if (!strcmp(a[0], "HELP")) {
         sendall(c, "Commands: HELP VER NETVER LIST GET SET INSTCMD "
-                      "LOGIN LOGOUT USERNAME PASSWORD"
+                      "FSD LOGIN LOGOUT USERNAME PASSWORD"
 #if CONFIG_UPSA_TLS
                       " STARTTLS"
 #endif
@@ -618,8 +634,31 @@ static bool handle_line(nut_conn_t *c, char *line)
         }
 
     } else if (!strcmp(a[0], "LOGIN")) {
-        sendall(c, argc >= 2 && !strcmp(a[1], NUT_UPS_NAME)
-                      ? "OK\n" : "ERR UNKNOWN-UPS\n");
+        /* Counted for GET NUMLOGINS until the connection ends, once each, as
+         * upsd does. Open to anyone, like a read: the most a stranger's LOGIN
+         * can do is make a primary wait out its HOSTSYNC (15 s). */
+        if (c->logged_in) {
+            sendall(c, "ERR ALREADY-LOGGED-IN\n");
+        } else if (argc < 2 || strcmp(a[1], NUT_UPS_NAME)) {
+            sendall(c, "ERR UNKNOWN-UPS\n");
+        } else {
+            c->logged_in = true;
+            s_logins++;
+            sendall(c, "OK\n");
+        }
+
+    } else if (!strcmp(a[0], "FSD")) {
+        /* Shuts down every machine watching this UPS, so it needs the login.
+         * A wrong one does not end the connection here: upsmon asks for
+         * NUMLOGINS next on the same one, and an error there makes it go
+         * down without waiting for the others. It is still one password per
+         * connection, since PASSWORD can be given only once. */
+        if (argc != 2) { sendall(c, "ERR INVALID-ARGUMENT\n"); return true; }
+        if (!nut_may_write(c, false)) return true;
+        if (strcmp(a[1], NUT_UPS_NAME)) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
+        nut_fsd_set(&s_fsd, (uint32_t)(esp_timer_get_time() / 1000000));
+        ESP_LOGW(TAG, "a client set FSD: every NUT client is told to shut down");
+        sendall(c, "OK FSD-SET\n");
 
     } else if (!strcmp(a[0], "PRIMARY") || !strcmp(a[0], "MASTER")) {
         /* upsmon asks for this on every connect when it is the primary. It was
@@ -774,7 +813,8 @@ static bool handle_line(nut_conn_t *c, char *line)
         sendall(c, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 3 && !strcmp(a[1], "NUMLOGINS")) {
-        snprintf(buf, NUT_BUF, "NUMLOGINS %s 1\n", NUT_UPS_NAME);
+        if (!named_ok) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
+        snprintf(buf, NUT_BUF, "NUMLOGINS %s %d\n", NUT_UPS_NAME, (int)s_logins);
         sendall(c, buf);
 
     } else if (!strcmp(a[0], "GET") && argc >= 4 && !strcmp(a[1], "CMDDESC")) {
@@ -793,7 +833,7 @@ static bool handle_line(nut_conn_t *c, char *line)
          * client without it gets the same refusal whatever it names, so a
          * scanner sending a made-up command does not read "not supported" as
          * "got past the login". */
-        if (!nut_may_write(c))              { /* refusal already sent */ }
+        if (!nut_may_write(c, true))        { /* refusal already sent */ }
         else if (strcmp(a[1], NUT_UPS_NAME)) sendall(c, "ERR UNKNOWN-UPS\n");
         else if (!cmd)                      sendall(c, "ERR CMD-NOT-SUPPORTED\n");
         else {
@@ -810,7 +850,7 @@ static bool handle_line(nut_conn_t *c, char *line)
         }
 
     } else if (!strcmp(a[0], "SET") && argc >= 5 && !strcmp(a[1], "VAR")) {
-        if (!nut_may_write(c)) return true;     /* the login first, as INSTCMD */
+        if (!nut_may_write(c, true)) return true;   /* the login first, as INSTCMD */
         if (strcmp(a[2], NUT_UPS_NAME)) { sendall(c, "ERR UNKNOWN-UPS\n"); return true; }
         if (strcmp(a[3], "battery.charge.low")) {
             sendall(c, "ERR VAR-NOT-SUPPORTED\n");
@@ -874,6 +914,7 @@ static void conn_end(nut_conn_t *c)
     if (c->lb) memset(c->lb, 0, sizeof(*c->lb));    /* may hold a PASSWORD line */
     free(c->lb);
     peer_release(c->peer);
+    if (c->logged_in) s_logins--;
     memset(c, 0, sizeof(*c));                       /* and the password itself */
     free(c);
     s_clients--;
