@@ -5,9 +5,13 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- NUT: `LIST CLIENT` now lists the address of each client that is logged in. It was always an empty list. Thanks to platima for the fix (#32).
+- Page: **Keep this version** now looks greyed out for the first two minutes after an update, while it cannot be used yet. It looked ready, and pressing it did nothing. Thanks to platima for the fix (#33).
+
+## v0.20.9 -- 2026-12-24
+
 - USB: a rare restart in the USB driver no longer happens. When a finished transfer from the UPS did not read back the way the driver expects, the driver stopped the board (an assert in its interrupt handler), most often seen during an update. The board now drops that one transfer, asks for the next report as usual, and records what it read, and a board running release candidates sends its log so the cause can be found.
 - UPS support updated to Network UPS Tools as of 20 December 2026: Fenice Power BK 1000 (3876:ffff) gets its own table. A UPS that no table claims now also reads `battery.charge.low` and `battery.capacity.full` when it reports them.
-
 - NUT: with several machines on one UPS, a primary `upsmon` now waits for the others to log out before it shuts down. The board always answered `GET NUMLOGINS` with 1, so the primary never waited. It also takes `FSD`, the primary's order to shut down now, which it refused as unknown. `FSD` needs the board's login, the same one in `upsmon.conf`, and it ends by itself once the UPS is back on mains.
 - Diagnostic log (boards running release candidates): it now says why the board last restarted, and after a crash it is sent before an automatic update can restart the board and lose it.
 
