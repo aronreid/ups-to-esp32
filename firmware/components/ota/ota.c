@@ -391,6 +391,18 @@ static bool is_release_version(const char *v)
     return !strstr(v, "-g") && !strstr(v, "dirty");
 }
 
+/* Set while the log of a crash waits to be sent (fleet.c). An update that
+ * installed first restarted the board, and the log of the crash was gone.
+ * Never for long: the update may be the fix. */
+#define AUTO_HOLD_MAX_S  180
+static volatile bool s_auto_hold;
+static volatile bool s_auto_held;       /* an install was put off by it */
+
+static bool auto_hold_now(void)
+{
+    return s_auto_hold && esp_timer_get_time() < (int64_t)AUTO_HOLD_MAX_S * 1000000;
+}
+
 /* Dev and debug boards, and a production board whose owner turned on release
  * candidates, take what they are offered without waiting for a person. Not
  * over a local build (a board being tested by hand), not
@@ -411,6 +423,11 @@ static void maybe_auto_install(const char *tag)
     named = s_st.target[0] != '\0';
     xSemaphoreGive(s_lock);
     if (!go) return;
+    if (auto_hold_now()) {
+        ESP_LOGI(TAG, "%s offered; it waits for the crash log to be sent", tag);
+        s_auto_held = true;
+        return;
+    }
     /* The owner's switch only ever moves a board forward. It is stored on the
      * board, so the fleet server has nothing to confirm. */
     if (own && !ota_tag_newer(tag, s_st.running)) {
@@ -924,7 +941,9 @@ static void ota_task(void *arg)
     for (;;) {
         req_t req;
         bool offline = false;
-        if (xQueueReceive(s_q, &req, wait) == pdTRUE) {
+        bool asked = xQueueReceive(s_q, &req, wait) == pdTRUE;
+        s_auto_held = false;            /* this look decides again */
+        if (asked) {
             if (req == REQ_CHECK)           do_check(true);    /* a person asked */
             else if (req == REQ_CHECK_AUTO) do_check(false);   /* the fleet moved us */
             else                            do_install();
@@ -943,6 +962,7 @@ static void ota_task(void *arg)
             else if (may) offline = true;
         }
         wait = S_TO_TICKS(offline ? OFFLINE_RETRY_S
+                                  : s_auto_held ? AUTO_HOLD_MAX_S
                                   : s_st.auto_install ? AUTO_INTERVAL_S : CHECK_INTERVAL_S);
         /* An automatic install runs the new image at once: nobody is there to
          * press Restart. It goes on trial and rolls back by itself if bad. */
@@ -1137,6 +1157,13 @@ void ota_note_proven(void)
 {
     if (s_requests < CONFIRM_MIN_REQUESTS) s_requests = CONFIRM_MIN_REQUESTS;
 }
+
+void ota_hold_auto_install(bool hold)
+{
+    s_auto_hold = hold;
+    if (!hold && s_auto_held) (void)enqueue(REQ_CHECK_AUTO);
+}
+
 esp_err_t ota_install(void) { return enqueue(REQ_INSTALL); }
 
 void ota_note_request_served(void) { s_requests++; }

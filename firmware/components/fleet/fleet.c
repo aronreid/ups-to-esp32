@@ -50,6 +50,9 @@ static const char *TAG = "fleet";
  * full of boards powering up together does not arrive in one second. */
 #define FIRST_DELAY_S       180
 #define FIRST_SPREAD_S      120
+/* After a crash, on a board that sends its log: before the update check a
+ * minute in, which may install and restart, and the log is only in memory. */
+#define CRASH_DELAY_S       30
 /* Attached, descriptor read, no readings for this long: send the descriptor. */
 #define UNREADABLE_SEND_S   300
 /* Skipped, not waited for: below these the board keeps its memory for its job.
@@ -710,12 +713,20 @@ void fleet_descriptor_result(char *out, size_t n)
     xSemaphoreGive(s_lock);
 }
 
+static bool crashed_last_boot(void)
+{
+    esp_reset_reason_t rr = esp_reset_reason();
+    return rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT ||
+           rr == ESP_RST_WDT;
+}
+
 static void fleet_task(void *arg)
 {
     /* Seconds until the next attempt, counted only while connected. */
     uint8_t mac[6];
     esp_read_mac(mac, BOARD_ID_MAC_TYPE);
     int32_t due = FIRST_DELAY_S + (mac[5] * 256 + mac[4]) % FIRST_SPREAD_S;
+    if (crashed_last_boot() && diaglog_enabled()) due = CRASH_DELAY_S;
     int32_t interval = FLEET_DEFAULT_INTERVAL_S;
     int fails = 0;
     int unreadable_s = 0;   /* how long the UPS has been attached yet unreadable */
@@ -801,11 +812,7 @@ static void fleet_task(void *arg)
              * per check-in, under the same TLS gate. */
             if (!log_boot_done && diaglog_enabled()) {
                 log_boot_done = true;
-                esp_reset_reason_t rr = esp_reset_reason();
-                if (rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT ||
-                    rr == ESP_RST_WDT) {
-                    diaglog_request_upload("crash");
-                }
+                if (crashed_last_boot()) diaglog_request_upload("crash");
             }
             int64_t now = esp_timer_get_time() / 1000000;
             if (diaglog_enabled() && now - last_daily_s >= DIAGLOG_DAY_S) {
@@ -814,7 +821,7 @@ static void fleet_task(void *arg)
             }
             if (s_want_log) { s_want_log = false; diaglog_request_upload("asked"); }
             const char *why = diaglog_take_request();
-            if (why) upload_log(why);
+            if (why && upload_log(why)) ota_hold_auto_install(false);
         }
         if (got > 0 && mb_owed) {
             /* An APC Smart-UPS's Modbus capture, once per boot per UPS. Tried
@@ -858,8 +865,11 @@ esp_err_t fleet_start(void)
     }
 
     diaglog_set_kick(fleet_checkin_soon);
+    if (s_st.configured && s_st.enabled && crashed_last_boot() && diaglog_enabled())
+        ota_hold_auto_install(true);
     /* Priority 1: below every task that does the board's job. */
     if (xTaskCreate(fleet_task, "fleet", 6144, NULL, 1, NULL) != pdPASS) return ESP_ERR_NO_MEM;
+    ESP_LOGI(TAG, "last restart: %s", reset_reason());
     ESP_LOGI(TAG, "%s; heartbeat %s, stats %s",
              s_st.configured ? "configured" : "no endpoint built in",
              s_st.enabled ? "on" : "off", s_st.stats ? "on" : "off");

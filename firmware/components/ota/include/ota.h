@@ -119,6 +119,10 @@ void ota_get_notes(char *tag, size_t tag_cap, char *url, size_t url_cap,
                    char *notes, size_t notes_cap);
 esp_err_t ota_check(void);              /* ask GitHub, non-blocking */
 esp_err_t ota_install(void);            /* download and write, non-blocking */
+/* Put off automatic installs while a crash log waits to be sent; false looks
+ * again at once if one was put off. Ends by itself 3 minutes after boot. A
+ * person pressing Install is never held. */
+void ota_hold_auto_install(bool hold);
 
 /* Install an image uploaded from the page, for a board with no internet access
  * (GitHub #19). The web server streams the request body through these, in

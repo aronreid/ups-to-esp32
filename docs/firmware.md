@@ -140,18 +140,19 @@ board never sets `RB` for this. Without a set clock nothing is due.
 | Command | Behaviour |
 |---|---|
 | `VER` | `My UPS Pal <version>` |
-| `NETVER` / `PROTVER` | `1.2` |
+| `NETVER` / `PROTVER` | `1.3` |
 | `HELP` | the command list |
 | `LIST UPS` | one entry, `ups` unless the owner renamed it on the Names row, with a description |
 | `LIST VAR ups` | every populated variable |
 | `LIST RW ups` | the writable variables |
 | `LIST CMD ups` | the commands the attached UPS implements |
-| `LIST CLIENT ups` | connected clients |
+| `LIST CLIENT ups` | the address of each client that has sent `LOGIN` |
 | `GET VAR ups <var>` | one variable, or `ERR VAR-NOT-SUPPORTED` |
 | `GET DESC ups <var>` | short description |
 | `GET UPSDESC ups` / `GET CMDDESC ups <cmd>` | descriptions |
-| `GET NUMLOGINS ups` | answers 1 |
+| `GET NUMLOGINS ups` | how many connections have sent `LOGIN` |
 | `USERNAME` / `PASSWORD` / `LOGIN` / `LOGOUT` | accepted; credentials are checked at a write |
+| `FSD ups` | needs the login; `ups.status` starts with `FSD`, which tells every client to shut down |
 | `INSTCMD ups <cmd>` / `SET VAR ups <var> <value>` | need the login |
 | `STARTTLS` | `OK STARTTLS` and a TLS handshake on the same socket when the board has a certificate; otherwise `ERR FEATURE-NOT-CONFIGURED` |
 | anything else | `ERR UNKNOWN-COMMAND` |
@@ -159,6 +160,13 @@ board never sets `RB` for this. Without a set clock nothing is due.
 Errors use NUT's own vocabulary: `ERR UNKNOWN-UPS`, `ERR VAR-NOT-SUPPORTED`,
 `ERR CMD-NOT-SUPPORTED`. `GET VAR` is answered from the same string `LIST VAR`
 builds, so the two always agree.
+
+A primary `upsmon` waits for the other machines to log out before it shuts
+down, up to its `HOSTSYNC`, and sends `FSD` so they go at once. Without a login
+on the board, or with a different one in `upsmon.conf`, `FSD` is refused and
+each secondary shuts down by itself after its own `HOSTSYNC` (15 s by default)
+on a low battery. `FSD` ends when the UPS is on mains, at the earliest 60
+seconds after it was set, so machines that start again stay up.
 
 Reads need no login. `INSTCMD` and `SET VAR` are refused without it, in
 `upsd`'s words and order: `ERR USERNAME-REQUIRED`, `ERR PASSWORD-REQUIRED`,
