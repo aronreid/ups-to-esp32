@@ -292,7 +292,12 @@ unencrypted. Provisioning restarts the board 1.2 s after replying. NUT and
 
 Pressing BOOT five times within four seconds clears Wi-Fi, the login and the
 settings in NVS namespace `upsa`, and restarts into setup. There is no
-factory-reset route over the network.
+factory-reset route over the network. On a board whose BOOT pin cannot be read
+while it runs (`BOARD_HAS_FACTORY_BTN 0`), `factory-reset` typed on the serial
+console does the same.
+
+A board on wired Ethernet (`UPSA_NET_ETHERNET`) has no setup access point: it
+takes an address from DHCP and the login is created on the page.
 
 ## Prometheus metrics
 

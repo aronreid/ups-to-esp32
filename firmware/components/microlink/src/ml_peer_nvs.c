@@ -128,8 +128,9 @@ esp_err_t ml_peer_nvs_init(void) {
         return err;
     }
 
-    s_initialized = true;
     load_table();
+    s_dirty = false;   /* local patch: a table kept by ml_peer_nvs_wipe() */
+    s_initialized = true;
 
     ESP_LOGI(TAG, "Peer NVS initialized: %d cached peers (max %d)",
              s_table ? s_table->count : 0, ML_NVS_MAX_PEERS);
@@ -317,6 +318,29 @@ esp_err_t ml_peer_nvs_remove(const uint8_t public_key[32]) {
 
     s_dirty = true;   /* local patch (T6): written by ml_peer_nvs_flush() */
     return ESP_OK;
+}
+
+/* local patch: the factory reset's erase, safe while an instance is running.
+ * The wg_mgr task may be inside save/remove/flush, so the table is neither
+ * freed nor zeroed under it. The cache is closed first: from then on save and
+ * flush refuse, and a flush already past that check fails on the closed handle
+ * (NVS takes its own lock) or lands before the erase. load_table() reuses the
+ * table on the next init. */
+esp_err_t ml_peer_nvs_wipe(void) {
+    if (s_initialized) {
+        s_initialized = false;
+        nvs_close(s_nvs);
+    }
+    s_dirty = false;
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(PEER_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = nvs_erase_all(h);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    if (err == ESP_OK) ESP_LOGI(TAG, "Peer NVS erased");
+    return err;
 }
 
 esp_err_t ml_peer_nvs_clear(void) {

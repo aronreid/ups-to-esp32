@@ -1,8 +1,12 @@
-# Running the firmware on an ESP32-S3 dev board
+# Running the firmware on a dev board
 
 The firmware also builds for a generic ESP32-S3 dev board. You build and flash it
 yourself; these builds are not released and do not update over the air. To update,
 pull the code and build again.
+
+It also builds for one ESP32-P4 board, on wired Ethernet instead of Wi-Fi: see
+[Waveshare ESP32-P4-ETH and ESP32-P4-POE-ETH](#waveshare-esp32-p4-eth-and-esp32-p4-poe-eth).
+The sections before that one are about the S3.
 
 ## What you need
 
@@ -92,10 +96,74 @@ On first boot the board starts its setup network. Join it and open
 - Tested less. Every release is tested on Rev A and Rev B; the dev builds run the
   same code and are checked to compile, but not every release is tried on one.
 
+## Waveshare ESP32-P4-ETH and ESP32-P4-POE-ETH
+
+An ESP32-P4 board with 100 Mbit Ethernet and no Wi-Fi. The POE-ETH is the same
+board with a PoE module fitted, so one build serves both. It has the features of
+the `dev-s3-psram` build. Only these two boards: other P4 boards may wire Ethernet
+and USB differently.
+
+### Connect it
+
+- The UPS goes on the 4-pin USB connector (J3, MX1.25), marked `V D- D+ G`. Its pins
+  are 5 V, D-, D+ and GND in that order. Wire them to a USB-A socket, or to a USB-B
+  plug for the UPS, and check the order against your cable: colours vary.
+- The USB-C port is for power, flashing and the console only: it goes to a CH343P
+  USB-to-UART chip on the console UART. A UPS there is not seen.
+- Ethernet to your router or switch. PoE powers the UPS port as well.
+- Connect the UPS directly, not through a hub. The port is high speed, and ESP-IDF
+  cannot talk to a full or low speed device, which a UPS is, behind a high speed hub.
+
+### Find the chip revision
+
+ESP32-P4 chips before revision 3.0 need a different build from later ones. With the
+board on USB-C:
+
+```sh
+esptool.py --chip esp32p4 -p /dev/cu.usbmodem-XXXX chip_id
+```
+
+It prints a line such as `Chip is ESP32-P4 (revision v1.3)`. The wrong build does no
+harm: esptool refuses to flash it.
+
+### Build and flash
+
+The P4 tools are a separate install: run `install.sh esp32p4` in the ESP-IDF folder
+once, then `export.sh` again.
+
+```sh
+cd firmware
+
+# revision 3.0 and later
+idf.py -B build-ws-p4-eth -DIDF_TARGET=esp32p4 -DSDKCONFIG=build-ws-p4-eth/sdkconfig \
+    -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.ws-p4-eth;sdkconfig.defaults.tailscale" \
+    -DUPSA_IMAGE_NAME=ups-adaptor-ws-p4-eth build
+
+# revision 1.x
+idf.py -B build-ws-p4-eth-rev1 -DIDF_TARGET=esp32p4 -DSDKCONFIG=build-ws-p4-eth-rev1/sdkconfig \
+    -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.ws-p4-eth;sdkconfig.defaults.p4-rev1;sdkconfig.defaults.tailscale" \
+    -DUPSA_IMAGE_NAME=ups-adaptor-ws-p4-eth build
+```
+
+Then `idf.py -B <the same directory> -p PORT flash monitor`.
+
+There is no setup network. The board takes an address from DHCP; open
+`http://ups-esp32-XXXX.local/` or the address your router shows, and create the
+login. Do that promptly: until a login exists, anyone on your network can create it.
+
+### What is different
+
+- Everything under [What is different from a My UPS Pal board](#what-is-different-from-a-my-ups-pal-board)
+  applies.
+- The BOOT button does nothing while the firmware runs, because its pin is also an
+  Ethernet data line. Do not press it then: it interrupts the network. To clear every
+  setting, type `factory-reset` on the USB-C serial console (115200 baud).
+  `clear-login` works as on the other boards.
+
 ## Check-in
 
 Like a My UPS Pal board, a dev board sends a short check-in by default: a hardware
-ID, which build it runs (`ups-adaptor-dev-s3` or `ups-adaptor-dev-s3-psram`), the
+ID, which build it runs (`ups-adaptor-dev-s3`, for example), the
 firmware version, uptime, why it last restarted, and which optional features are
 switched on (on or off only). It tells the project how many people use these builds. One click on the page turns it off; see
 [`privacy.md`](privacy.md).

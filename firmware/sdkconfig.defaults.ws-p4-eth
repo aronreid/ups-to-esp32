@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Waveshare ESP32-P4-ETH and ESP32-P4-POE-ETH, loaded AFTER sdkconfig.defaults
+# AND sdkconfig.defaults.revb:
+#   idf.py -DIDF_TARGET=esp32p4 \
+#     -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.ws-p4-eth;sdkconfig.defaults.tailscale" ...
+#
+# Layered on Rev B, like the PSRAM dev board, so Rev B's flash layout, TLS and
+# memory settings reach it without a second copy. Settings there that name the
+# S3 or its Wi-Fi do not exist on the P4 and are ignored. Build from source
+# only; see docs/dev-board.md.
+#
+# This file is for ESP32-P4 chips of revision 3.0 and later. An older chip
+# needs sdkconfig.defaults.p4-rev1 on top: Espressif supports the two only as
+# separate builds.
+
+CONFIG_IDF_TARGET="esp32p4"
+CONFIG_UPSA_BOARD_WS_P4_ETH=y
+CONFIG_UPSA_HAVE_OLED=n
+
+# ESP-IDF's own default is 3.1, which would refuse a 3.0 chip.
+CONFIG_ESP32P4_REV_MIN_300=y
+
+# 32 MB of 16-line PSRAM in the package. 200 MHz is ESP-IDF's default for it;
+# Rev B's file asks for 80.
+CONFIG_SPIRAM_MODE_HEX=y
+CONFIG_SPIRAM_SPEED_200M=y
+
+# The flash is 32 MB, but Rev B's partition table is 16 MB and nothing here
+# needs more, so the image says 16 (inherited) and the upper half is unused.
+# The bootloader notes the difference in its log.
+
+# Task stacks sdkconfig.defaults trims to measured use on the S3. Not measured
+# on this chip, which has RAM to spare: back to ESP-IDF's sizes.
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=3584
+CONFIG_MDNS_TASK_STACK_SIZE=4096

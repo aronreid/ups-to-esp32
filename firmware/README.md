@@ -29,8 +29,10 @@ generates `sdkconfig`, so a reused directory keeps the first board's settings.
 | Rev B | `sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.tailscale` | `ups-adaptor-revb` |
 | ESP32-S3 dev board | `sdkconfig.defaults;sdkconfig.defaults.dev-s3` | `ups-adaptor-dev-s3` |
 | ESP32-S3 dev board, N16R8 | `sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.dev-s3-psram;sdkconfig.defaults.tailscale` | `ups-adaptor-dev-s3-psram` |
+| Waveshare ESP32-P4-ETH, ESP32-P4-POE-ETH | `sdkconfig.defaults;sdkconfig.defaults.revb;sdkconfig.defaults.ws-p4-eth;sdkconfig.defaults.tailscale` | `ups-adaptor-ws-p4-eth` |
 
-The dev board builds get no updates over the air; see
+The P4 board also needs `-DIDF_TARGET=esp32p4`, and one more file on chips before
+revision 3.0. The dev board builds get no updates over the air; see
 [`../docs/dev-board.md`](../docs/dev-board.md).
 
 ```sh
@@ -92,7 +94,7 @@ After the first flash, join the `ups-esp32-XXXX` access point and open
 | `components/nut_server` | the NUT protocol server on TCP 3493 |
 | `components/snmp` | the SNMP v2c agent and trap sender |
 | `components/webui` | the web page, its JSON API and `/metrics` |
-| `components/netmgr` | Wi-Fi, the setup access point, the fixed address, names |
+| `components/netmgr` | Wi-Fi or wired Ethernet, the setup access point, the fixed address, names |
 | `components/ota` | update checks, download, verification and rollback |
 | `components/auth`, `tlscert` | the login and the board's HTTPS certificate |
 | `components/history`, `outagelog` | Rev B's history and outage log |

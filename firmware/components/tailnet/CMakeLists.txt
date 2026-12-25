@@ -11,5 +11,5 @@ idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "include"
     REQUIRES netmgr
-    PRIV_REQUIRES microlink nvs_flash esp_wifi esp_netif esp_event esp_timer
+    PRIV_REQUIRES microlink nvs_flash esp_wifi esp_eth esp_netif esp_event esp_timer
 )

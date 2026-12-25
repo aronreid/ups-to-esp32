@@ -157,7 +157,12 @@ static cJSON *diag_object(void)
     esp_chip_info_t ci;
     esp_chip_info(&ci);
     char s[72];
-    snprintf(s, sizeof(s), "ESP32-S3 rev %d.%d, %d cores",
+#if CONFIG_IDF_TARGET_ESP32P4
+#define CHIP_NAME "ESP32-P4"
+#else
+#define CHIP_NAME "ESP32-S3"
+#endif
+    snprintf(s, sizeof(s), CHIP_NAME " rev %d.%d, %d cores",
              ci.revision / 100, ci.revision % 100, ci.cores);
     cJSON_AddStringToObject(g, "chip", s);
     uint32_t flash = 0;

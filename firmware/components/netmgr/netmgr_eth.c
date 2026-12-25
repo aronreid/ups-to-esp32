@@ -19,6 +19,10 @@
 #include "netmgr_name.h"
 #include "netmgr_ip6_int.h"
 #include "netmgr_wipe.h"
+#include "netmgr_decide.h"
+#if CONFIG_UPSA_TAILSCALE
+#include "microlink.h"
+#endif
 #include "board.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -34,6 +38,7 @@
 #include "esp_mac.h"
 #include "lwip/sockets.h"
 #include "ping/ping_sock.h"
+#include <stdatomic.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -59,7 +64,7 @@ static int64_t s_last_online_us;
 static esp_timer_handle_t s_offline_timer, s_restart_timer;
 static netmgr_ipcfg_t s_ipcfg;          /* stored; is_static false = DHCP */
 static bool s_static_failed;            /* this session fell back to DHCP */
-static void (*s_gw_done)(bool ok);
+static atomic_uint s_link_losses;       /* times the cable link has gone down */
 
 static void offline_watchdog_cb(void *arg)
 {
@@ -146,23 +151,23 @@ bool netmgr_ipcfg_check(const netmgr_ipcfg_t *c, char *why, size_t n)
     return true;
 }
 
+static void static_checked(bool ok);
+
 static void gw_ping_end(esp_ping_handle_t hdl, void *args)
 {
     uint32_t received = 0;
     esp_ping_get_profile(hdl, ESP_PING_PROF_REPLY, &received, sizeof(received));
     esp_ping_delete_session(hdl);
-    void (*done)(bool) = s_gw_done;
-    s_gw_done = NULL;
-    if (done) done(received > 0);
+    static_checked(received > 0);
 }
 
-/* Three pings to the gateway, from the ping task; done() runs there. */
-static void gw_check_start(const char *gw, void (*done)(bool ok))
+/* Three pings to the gateway, from the ping task; static_checked() runs there. */
+static void gw_check_start(const char *gw)
 {
     esp_ping_config_t cfg = ESP_PING_DEFAULT_CONFIG();
     ip_addr_t target = {0};
     esp_ip4_addr_t g;
-    if (!parse4(gw, &g)) { done(false); return; }
+    if (!parse4(gw, &g)) { static_checked(false); return; }
     target.type = IPADDR_TYPE_V4;
     target.u_addr.ip4.addr = g.addr;
     cfg.target_addr = target;
@@ -172,16 +177,63 @@ static void gw_check_start(const char *gw, void (*done)(bool ok))
     cfg.task_stack_size = 2560;
     esp_ping_callbacks_t cbs = { .on_ping_end = gw_ping_end };
     esp_ping_handle_t h;
-    s_gw_done = done;
     if (esp_ping_new_session(&cfg, &cbs, &h) != ESP_OK || esp_ping_start(h) != ESP_OK) {
-        s_gw_done = NULL;
-        done(false);
+        static_checked(false);
     }
 }
 
+/* The fixed address's proof, decided by netmgr_decide.h as in netmgr.c. It
+ * matters as much on a cable: the link is up long before the path is when a
+ * switch port sits out spanning tree (about 30 s), or when the router starts
+ * more slowly than the board after a power cut. */
+static bool s_static_proven;
+static int  s_proof_fails;
+static esp_timer_handle_t s_proof_timer;
+/* One round at a time: GOT_IP (event task) and the retry timer (timer task)
+ * can both ask for one, and whoever takes this first runs it. */
+static atomic_bool s_proof_busy;
+static unsigned s_proof_link;           /* s_link_losses when the round began */
+
+static void static_proof_start(void)
+{
+    if (s_proof_timer) esp_timer_stop(s_proof_timer);
+    /* Read before the state: a cable that comes out after this is noticed. */
+    unsigned link = atomic_load(&s_link_losses);
+    if (s_state != NETMGR_STA_CONNECTED ||
+        !netmgr_proof_needed(s_ipcfg.is_static, s_static_failed, s_static_proven)) return;
+    if (atomic_exchange(&s_proof_busy, true)) return;
+    s_proof_link = link;
+    gw_check_start(s_ipcfg.gw);
+}
+
+static void proof_timer_cb(void *arg) { static_proof_start(); }
+
 static void static_checked(bool ok)
 {
-    if (ok) { ESP_LOGI(TAG, "gateway answers from the fixed address"); return; }
+    /* The cable came out during the round: that says nothing about the
+     * address, even if the link is back by now. Ask again; with the link
+     * still down this does nothing, and the next GOT_IP asks. */
+    bool stale = s_proof_link != atomic_load(&s_link_losses);
+    atomic_store(&s_proof_busy, false);
+    if (stale) { static_proof_start(); return; }
+    switch (netmgr_proof_next(ok, &s_proof_fails)) {
+    case NETMGR_PROOF_KEEP:
+        s_static_proven = true;
+        ESP_LOGI(TAG, "gateway answers from the fixed address");
+        return;
+    case NETMGR_PROOF_AGAIN:
+        ESP_LOGW(TAG, "gateway %s did not answer from %s (%d of %d); asking again",
+                 s_ipcfg.gw, s_ipcfg.ip, s_proof_fails, NETMGR_PROOF_TRIES);
+        if (!s_proof_timer) {
+            const esp_timer_create_args_t a = { .callback = proof_timer_cb, .name = "static_proof" };
+            if (esp_timer_create(&a, &s_proof_timer) != ESP_OK) s_proof_timer = NULL;
+        }
+        /* Without a timer the next link-up asks again: netmgr_proof_needed. */
+        if (s_proof_timer) esp_timer_start_once(s_proof_timer, NETMGR_PROOF_GAP_US);
+        return;
+    case NETMGR_PROOF_FALL_BACK:
+        break;
+    }
     ESP_LOGE(TAG, "gateway %s did not answer from %s; using DHCP until restart",
              s_ipcfg.gw, s_ipcfg.ip);
     s_static_failed = true;
@@ -223,6 +275,7 @@ static void on_eth_event(void *arg, esp_event_base_t base, int32_t id, void *dat
          * to retry from here. */
         ESP_LOGW(TAG, "link down");
         s_state = NETMGR_STA_RETRYING;
+        atomic_fetch_add(&s_link_losses, 1);
         strlcpy(s_ip, "0.0.0.0", sizeof(s_ip));
         break;
     case ETHERNET_EVENT_START:
@@ -248,12 +301,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
     mdns_bring_up();
     netmgr_names_mdns_alias(ev->ip_info.ip.addr);
     netmgr_ip6_link_up();   /* IPv6 follows IPv4, never instead of it */
-    /* Prove a fixed address once per session, on the first time it is used. */
-    static bool checked;
-    if (s_ipcfg.is_static && !s_static_failed && !checked) {
-        checked = true;
-        gw_check_start(s_ipcfg.gw, static_checked);
-    }
+    static_proof_start();   /* a fixed address, until the gateway has answered */
 }
 
 /* ---- start ----------------------------------------------------------------- */
@@ -398,6 +446,12 @@ esp_err_t netmgr_factory_reset(void)
             nvs_close(h);
         }
     }
+#if CONFIG_UPSA_TAILSCALE
+    /* Node and machine keys and the peer cache: a handed-on board must not
+     * register as the previous owner's machine. */
+    microlink_factory_reset();
+#endif
+    /* The outage log and history: when the previous owner's power failed. */
     netmgr_wipe_logs();
     esp_restart();
     return ESP_OK;

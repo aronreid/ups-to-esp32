@@ -5,6 +5,7 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- Dev boards: the firmware can be built for the Waveshare ESP32-P4-ETH and ESP32-P4-POE-ETH, on wired Ethernet with optional PoE. Build from source only, like the ESP32-S3 dev boards; see `docs/dev-board.md`.
 - NUT: `LIST CLIENT` now lists the address of each client that is logged in. It was always an empty list. Thanks to platima for the fix (#32).
 - Page: **Keep this version** now looks greyed out for the first two minutes after an update, while it cannot be used yet. It looked ready, and pressing it did nothing. Thanks to platima for the fix (#33).
 

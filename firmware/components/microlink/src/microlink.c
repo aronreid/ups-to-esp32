@@ -220,10 +220,9 @@ esp_err_t microlink_factory_reset(void) {
         ESP_LOGI(TAG, "Factory reset: keys erased");
     }
 
-    /* Erase cached peers */
-    ml_peer_nvs_init();
-    ml_peer_nvs_clear();
-    ml_peer_nvs_deinit();
+    /* Erase cached peers. local patch: was init, clear, deinit, which freed
+     * the table under a running instance's wg_mgr task. */
+    ml_peer_nvs_wipe();
 
     ESP_LOGI(TAG, "Factory reset complete");
     return ESP_OK;
@@ -493,12 +492,14 @@ esp_err_t microlink_start(microlink_t *ml) {
 
     ml->state = ML_STATE_WIFI_WAIT;
 
+#if CONFIG_ESP_WIFI_ENABLED     /* local patch: no such call on a chip with no radio */
     /* Set WiFi TX power if configured */
     if (ml->config.wifi_tx_power_dbm > 0) {
         int8_t power_quarter_dbm = ml->config.wifi_tx_power_dbm * 4;
         esp_wifi_set_max_tx_power(power_quarter_dbm);
         ESP_LOGI(TAG, "WiFi TX power set to %d dBm", ml->config.wifi_tx_power_dbm);
     }
+#endif
 
 #ifdef CONFIG_ML_ZERO_COPY_WG
     /* Zero-copy mode: raw lwIP PCB replaces BSD socket for DISCO/WG UDP.

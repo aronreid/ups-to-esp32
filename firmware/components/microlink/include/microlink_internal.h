@@ -28,6 +28,7 @@
 #include "mbedtls/entropy.h"
 #include "mbedtls/ctr_drbg.h"
 #include "esp_heap_caps.h"
+#include "esp_netif.h"           /* local patch: ml_lan_netif() */
 /* Forward-declare esp_tls_t so we can hold a pointer without pulling in
  * the full esp_tls.h header (esp-tls REQUIRES added in CMakeLists). */
 struct esp_tls;
@@ -838,6 +839,7 @@ esp_err_t ml_peer_nvs_remove(const uint8_t public_key[32]);
 /* local patch (T6): save/remove mark dirty; this writes NVS once. */
 esp_err_t ml_peer_nvs_flush(void);
 esp_err_t ml_peer_nvs_clear(void);
+esp_err_t ml_peer_nvs_wipe(void);   /* local patch */
 
 #ifdef CONFIG_ML_ZERO_COPY_WG
 /* ml_zerocopy.c */
@@ -1005,6 +1007,13 @@ static inline bool ml_drop_log_due(int64_t *last)
     if (*last && now - *last < ML_DROP_LOG_PERIOD_US) return false;
     *last = now;
     return true;
+}
+
+/* My UPS Pal local patch: the LAN interface, the station or, on a board with
+ * wired Ethernet, that. Upstream looks up the station only. */
+static inline esp_netif_t *ml_lan_netif(void) {
+    esp_netif_t *n = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    return n ? n : esp_netif_get_handle_from_ifkey("ETH_DEF");
 }
 
 /* PSRAM allocation helper */

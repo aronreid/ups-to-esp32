@@ -303,6 +303,17 @@ patches above, and upstream restructured the files they touch.
   out of `remove_peer`) before the new key is installed. The rotated-out key
   stayed installed and accepted until a full netmap swept it.
   `tools/test/test_tailnet_peer_table.py`.
+- `include/microlink_internal.h`, `src/ml_coord.c`, `src/ml_netcheck.c`,
+  `src/ml_wg_mgr.c`: the LAN interface is looked up with `ml_lan_netif()`,
+  the Wi-Fi station or, on a board with wired Ethernet, the Ethernet
+  interface. Upstream asks for the station only, so on such a board the LAN
+  address was never offered to peers and they could only reach it by its
+  public address or the relay. `src/microlink.c`: the Wi-Fi transmit power
+  setting is compiled out on a chip with no radio (ESP32-P4).
+- `src/microlink.c`, `src/ml_peer_nvs.c`: `microlink_factory_reset()` erases
+  the peer cache with `ml_peer_nvs_wipe()`, which closes it but does not free
+  the table. A factory reset runs while the instance does, and the old
+  init/clear/deinit freed the table while `ml_wg_mgr` could be writing to it.
 - Upstream commits looked at and not taken: bf528f8 (`ml_udp.c` close-drain;
   that socket layer is not used here), 1cb8d1c (host tests only; the cases
   it covers, replay before roaming and cookie replies, are in

@@ -46,6 +46,9 @@
 #include "esp_system.h"
 #include "esp_ota_ops.h"
 #include "driver/uart.h"
+#if CONFIG_UPSA_NET_ETHERNET
+#include "bootloader_random.h"
+#endif
 
 static const char *TAG = "main";
 
@@ -157,7 +160,10 @@ static void factory_gesture_poll(factory_gesture_t *g)
  * for a new login. The same trust as the BOOT gesture -- someone with the
  * board's cable in hand -- without opening a case or losing the network,
  * which is what a forgotten password on a board in a closet otherwise costs.
- * A whole line must match, so log noise or a terminal's echo cannot trip it. */
+ * A whole line must match, so log noise or a terminal's echo cannot trip it.
+ *
+ * On a board with no button to read (BOARD_HAS_FACTORY_BTN), "factory-reset"
+ * does what five BOOT presses do elsewhere. */
 typedef struct {
     char line[32];
     size_t n;
@@ -166,8 +172,9 @@ typedef struct {
 static void serial_cmd_feed(serial_cmd_t *s, uint8_t c)
 {
     if (c != '\r' && c != '\n') {
-        if (s->n < sizeof(s->line) - 1) s->line[s->n++] = (char)c;
-        else s->n = sizeof(s->line);                  /* too long: never matches */
+        if (!c && !s->n) return;             /* line noise as the cable goes in */
+        if (c && s->n < sizeof(s->line) - 1) s->line[s->n++] = (char)c;
+        else s->n = sizeof(s->line);         /* too long, or a NUL: never matches */
         return;
     }
     if (s->n < sizeof(s->line)) {
@@ -183,8 +190,17 @@ static void serial_cmd_feed(serial_cmd_t *s, uint8_t c)
             bool on = strcmp(s->line, "bench-on") == 0;
             esp_err_t err = fleet_set_bench(on);
             ESP_LOGW(TAG, "serial: bench board %s", err == ESP_OK ? (on ? "on" : "off") : esp_err_to_name(err));
+#if !BOARD_HAS_FACTORY_BTN
+        } else if (strcmp(s->line, "factory-reset") == 0) {
+            ESP_LOGW(TAG, "serial: clearing the login and all settings, restarting");
+            netmgr_factory_reset();                   /* restarts */
+#endif
         } else if (s->n) {
-            ESP_LOGI(TAG, "serial: unknown command (try clear-login, bench-on, bench-off)");
+            ESP_LOGI(TAG, "serial: unknown command (try clear-login, "
+#if !BOARD_HAS_FACTORY_BTN
+                          "factory-reset, "
+#endif
+                          "bench-on, bench-off)");
         }
     }
     s->n = 0;
@@ -334,6 +350,14 @@ void fleet_features(fleet_features_t *out)
 
 void app_main(void)
 {
+#if CONFIG_UPSA_NET_ETHERNET
+    /* esp_random() is only true random while a noise source feeds it. On the
+     * other boards that is the running Wi-Fi radio. With no radio it is the
+     * SAR ADC, which the bootloader turns off before it starts the app. On
+     * again here, before the first key, salt or token, and left on: nothing
+     * in this firmware uses the ADC. */
+    bootloader_random_enable();
+#endif
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());

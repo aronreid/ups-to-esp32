@@ -549,7 +549,8 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
         restarts) need this username and password, and so do UPS commands over NUT
         (<code>upscmd -u</code>). Watching the UPS over NUT, and <code>/metrics</code>, need none.</p>
       <details class="more"><summary>more</summary>Forgot it? Type <code>clear-login</code> into the board's USB-C
-        serial console (115200), or press BOOT five times, which clears Wi-Fi too.</details>
+        serial console (115200), or press BOOT five times, which clears Wi-Fi too. On a board with
+        wired Ethernet, type <code>factory-reset</code> there instead of pressing BOOT.</details>
       <label for="au-old">Current password</label>
       <input id="au-old" type="password" autocomplete="current-password">
       <label for="au-user">New username</label>
@@ -751,7 +752,8 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
   <p class="note">This board needs its username and password. Forgot them? Plug a
     computer into its USB-C port, open the serial console at 115200 and type
     <code>clear-login</code>: that removes only the login. Or press its BOOT button five
-    times within four seconds, which clears its Wi-Fi too and starts it over in setup.</p>
+    times within four seconds, which clears its Wi-Fi too and starts it over in setup. A
+    board with wired Ethernet takes <code>factory-reset</code> on that console instead.</p>
   <label for="lg-user">Username</label>
   <input id="lg-user" autocomplete="username">
   <label for="lg-pass">Password</label>
