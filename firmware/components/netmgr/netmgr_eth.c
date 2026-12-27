@@ -344,6 +344,11 @@ int netmgr_scan(netmgr_ap_t *out, int max) { return -1; }
 
 netmgr_join_t netmgr_join_state(void) { return NETMGR_JOIN_IDLE; }
 const char *netmgr_join_ip(void) { return ""; }
+netmgr_try_t netmgr_try_state(void) { return NETMGR_TRY_NONE; }
+void netmgr_try_mark_serial(void) { }
+bool netmgr_try_serial(void) { return false; }
+const char *netmgr_try_ssid(void) { return ""; }
+const char *netmgr_try_error(void) { return ""; }
 const char *netmgr_join_error(void) { return "this board has no Wi-Fi; it uses its Ethernet cable"; }
 
 esp_err_t netmgr_provision(const char *ssid, const char *pass, const netmgr_ipcfg_t *ip)

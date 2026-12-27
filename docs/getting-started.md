@@ -89,7 +89,8 @@ command. The first login can only be created from the board's own network.
 | Situation | What to do |
 |---|---|
 | No readings | Reseat the UPS's USB cable and check the UPS is on. The board recovers by itself. |
-| Moved house or changed Wi-Fi | Press BOOT five times within four seconds: the setup access point returns |
+| New Wi-Fi, old one still on | On the board's page, open Board, then Wi-Fi, and enter the new network. If the board cannot join it, it comes back on the old one |
+| Moved house or changed Wi-Fi | Connect the board to a computer and open https://myupspal.com/flash in Chrome or Edge, or press BOOT five times within four seconds: the setup access point returns |
 | Forgot the login | Type `clear-login` on the USB-C serial console (115200 baud), which removes only the login, or press BOOT five times, which also clears Wi-Fi |
 | Page unreachable after an update | Wait: the board rolls back a version that does not come up within minutes |
 | Nothing responds | Flash the `-full` image over USB (see Flashing); this erases the settings |

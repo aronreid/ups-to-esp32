@@ -37,6 +37,9 @@ typedef enum {
     VCONV_CPS_OUTFREQ,
     VCONV_TEMP_NOSENSOR,  /* vertiv-hid.c: 65534 and up, or 0 and below, is no reading */
     VCONV_RUNTIME_UNKNOWN,/* ugreen-hid.c: 65535 is "unknown" (on mains), no reading */
+    /* mge-hid.c: PowerSummary's voltage is the battery's only on some series. */
+    VCONV_MGE_BATTVOLT,
+    VCONV_MGE_BATTVOLT_NOM,
 } ups_vconv_t;
 
 /* How often NUT reads it: every poll, now and then, or once at enumeration. */
@@ -67,6 +70,25 @@ extern const size_t           ups_vartab_id_count;
  * parser keeps fields on exactly these and drops the rest of a vendor page. */
 extern const uint32_t ups_vartab_vendor_usages[];
 extern const size_t   ups_vartab_vendor_usage_count;
+
+/* mge-hid.c's model names: an Eaton/MGE names its range in the USB product
+ * string ("Ellipse PRO") and the unit in a second string, iModel ("1600").
+ * NUT looks the pair up for the series type and, for some, the name the unit
+ * is sold under ("Eaton 5S1600"). Only rows that give a name, or a series one
+ * of the battery-voltage conversions accepts, are kept. */
+/* Packed, to stay small: groups of
+ *     product string, NUL; row count (1 byte); then per row:
+ *     type (NUT's models_type_t, 2 bytes, high first); iModel with trailing
+ *     spaces stripped, NUL; name, NUL (empty: "<product> <imodel>")
+ * ending at an empty product string. Read by ups_vars_mge_model(). */
+extern const uint8_t         ups_mge_models[];
+extern const uint16_t        ups_mge_type_default;
+extern const uint16_t        ups_mge_battvolt_series[];
+extern const size_t          ups_mge_battvolt_series_count;
+extern const uint16_t        ups_mge_battnom_series[];
+extern const size_t          ups_mge_battnom_series_count;
+extern const uint16_t        ups_mge_battnom_fixed_type;
+extern const float           ups_mge_battnom_fixed_volts;
 
 /* NUT's status collectors ("BOOL" rows): a HID path whose value, through one
  * of NUT's lookups, sets or clears a status token (ups_nutstatus.h). */

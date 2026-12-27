@@ -10,6 +10,7 @@
 #include "netmgr_wipe.h"
 #include "netmgr_ip6_int.h"
 #include "netmgr_decide.h"
+#include "netmgr_try.h"
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "nvs.h"
@@ -74,6 +75,11 @@ static const char *TAG = "netmgr";
 /* Reasons that mean "wrong password" rather than "try again", and how many to
  * see before saying so: a single handshake timeout can be radio noise. */
 #define JOIN_AUTH_STRIKES  2
+/* How long a move to another network may take, from the restart onto it,
+ * before the board goes back. The browser installer waits 45 s in all. */
+#define TRY_TIMEOUT_US     ((int64_t)30 * 1000000)
+/* Between giving up and restarting: the serial console gets its answer. */
+#define TRY_BACK_US        ((int64_t)1000 * 1000)
 
 /* Rescue: a board whose stored network will not have it, opened up again.
  *
@@ -96,7 +102,13 @@ static const char *TAG = "netmgr";
 #define RESCUE_AFTER       2
 #define RESCUE_WINDOW_US   ((int64_t)5 * 60 * 1000000)
 #define RESCUE_MAGIC       0x52455343u     /* "RESC" */
-static RTC_NOINIT_ATTR struct { uint32_t magic; uint32_t offline_restarts; } s_rtc;
+/* One variable, because older images read the first two fields after a
+ * rollback and the layout of this memory is pinned (.github/check_rtc_layout.py);
+ * as two, the compiler chose which came first. Add new fields at the end. */
+static RTC_NOINIT_ATTR struct {
+    uint32_t magic, offline_restarts;
+    netmgr_try_rec_t move;          /* a move to another network, across the restart */
+} s_rtc;
 static bool s_rescue;                       /* in setup because of the above */
 static esp_timer_handle_t s_rescue_timer;
 static int64_t s_rescue_until_us;
@@ -117,6 +129,12 @@ static char s_join_err[96] = "";
 static char s_join_pass[65];
 static int s_join_auth_fails;
 static int s_join_missing;
+/* Moving to another network: how it went this session, the details until they
+ * are stored, and what went wrong with the last one ("" if nothing did). */
+static netmgr_try_t s_try = NETMGR_TRY_NONE;
+static netmgr_try_rec_t *s_trying;
+static bool s_try_serial;
+static netmgr_try_rec_t *s_try_back;    /* only after one that failed */
 static esp_timer_handle_t s_join_timer;
 static bool s_mdns_up = false;
 static esp_timer_handle_t s_retry_timer;
@@ -319,6 +337,8 @@ static bool s_static_proven;
 static int  s_proof_fails;
 static esp_timer_handle_t s_proof_timer;
 static void static_checked(bool ok);
+static void try_commit(void);
+static void try_fail(const char *why);
 
 static void static_proof_start(void)
 {
@@ -332,6 +352,18 @@ static void proof_timer_cb(void *arg) { static_proof_start(); }
 
 static void static_checked(bool ok)
 {
+    if (s_try == NETMGR_TRY_RUNNING) {
+        if (ok) {
+            s_static_proven = true;
+            try_commit();
+        } else {
+            char why[96];
+            snprintf(why, sizeof(why), "joined, but the gateway %s did not answer from %s",
+                     s_ipcfg.gw, s_ipcfg.ip);
+            try_fail(why);
+        }
+        return;
+    }
     switch (netmgr_proof_next(ok, &s_proof_fails)) {
     case NETMGR_PROOF_KEEP:
         s_static_proven = true;
@@ -399,9 +431,57 @@ static void join_fail_decided(const char *why)
 
 static void join_timeout_cb(void *arg)
 {
-    join_fail(s_join_auth_fails ? "the password was not accepted"
-            : s_join_missing   ? "that network is not in range"
-                               : "no address from the network in 25 seconds");
+    bool moving = s_try == NETMGR_TRY_RUNNING;
+    const char *why = s_join_auth_fails ? "the password was not accepted"
+                    : s_join_missing   ? "that network is not in range"
+                    : moving           ? "no answer from the network in 30 seconds"
+                                       : "no address from the network in 25 seconds";
+    if (moving) try_fail(why);
+    else        join_fail(why);
+}
+
+/* A join under way was disconnected with this reason: words for a person if
+ * that settles it, NULL to try again. */
+static const char *join_drop(uint8_t r)
+{
+    bool auth = r == WIFI_REASON_AUTH_FAIL || r == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT
+             || r == WIFI_REASON_HANDSHAKE_TIMEOUT || r == WIFI_REASON_MIC_FAILURE;
+    if (auth && ++s_join_auth_fails >= JOIN_AUTH_STRIKES) return "the password was not accepted";
+    if (r == WIFI_REASON_NO_AP_FOUND && ++s_join_missing >= 3) return "that network is not in range";
+    return NULL;
+}
+
+/* ---- Moving to another network (netmgr_try.h) ------------------------------
+ * The board is running as a station on the new network and flash still holds
+ * the old one. try_commit() stores the new one; try_fail() restarts onto the
+ * old one. join_decide() lets only the first of them act. */
+static void try_end(netmgr_try_t how)
+{
+    esp_timer_stop(s_join_timer);
+    s_try = how;
+}
+
+static void try_fail(const char *why)
+{
+    if (s_try != NETMGR_TRY_RUNNING || !join_decide()) return;
+    ESP_LOGW(TAG, "could not move to \"%s\": %s; going back", s_ssid, why);
+    netmgr_try_fail(&s_rtc.move, s_ssid, why);
+    try_end(NETMGR_TRY_FAILED);
+    restart_in(TRY_BACK_US);
+}
+
+static void try_commit(void)
+{
+    if (s_try != NETMGR_TRY_RUNNING || !join_decide()) return;
+    if (store_credentials(s_ssid, s_trying->pass) != ESP_OK || store_ipcfg(&s_ipcfg) != ESP_OK) {
+        /* Half of it may be in flash. Nothing better to do than say so: the
+         * offline watchdog and rescue still stand behind this. */
+        ESP_LOGE(TAG, "joined \"%s\", but could not save it", s_ssid);
+    } else {
+        ESP_LOGI(TAG, "moved to \"%s\"", s_ssid);
+    }
+    memset(s_trying, 0, sizeof(*s_trying));
+    try_end(NETMGR_TRY_OK);
 }
 
 /* Wi-Fi and IP events while the setup AP is up. Only a join the person asked
@@ -441,15 +521,10 @@ static void on_setup_event(esp_event_base_t base, int32_t id, void *data)
 
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         uint8_t r = ((wifi_event_sta_disconnected_t *)data)->reason;
-        bool auth = r == WIFI_REASON_AUTH_FAIL || r == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT
-                 || r == WIFI_REASON_HANDSHAKE_TIMEOUT || r == WIFI_REASON_MIC_FAILURE;
         ESP_LOGI(TAG, "setup join: disconnected, reason %u", r);
-        if (auth && ++s_join_auth_fails >= JOIN_AUTH_STRIKES) {
-            join_fail("the password was not accepted");
-            return;
-        }
-        if (r == WIFI_REASON_NO_AP_FOUND && ++s_join_missing >= 3) {
-            join_fail("that network is not in range");
+        const char *why = join_drop(r);
+        if (why) {
+            join_fail(why);
             return;
         }
         /* From the timer, never from here: see retry_timer_cb. */
@@ -500,6 +575,10 @@ static void on_wifi_event(void *arg, esp_event_base_t base,
         s_state = NETMGR_STA_RETRYING;
         strlcpy(s_ip, "0.0.0.0", sizeof(s_ip));
         ESP_LOGW(TAG, "disconnected, retrying in %lums", (unsigned long)s_retry_ms);
+        if (s_try == NETMGR_TRY_RUNNING) {
+            const char *why = join_drop(((wifi_event_sta_disconnected_t *)data)->reason);
+            if (why) { try_fail(why); return; }
+        }
 
         /* Arm and return. Restarting an already-armed timer is harmless and
          * collapses a burst of disconnect events into one pending attempt. */
@@ -539,6 +618,9 @@ static void on_wifi_event(void *arg, esp_event_base_t base,
         mdns_bring_up();   /* idempotent: survives reconnects */
         netmgr_names_mdns_alias(e->ip_info.ip.addr);
         netmgr_ip6_link_up();   /* IPv6 follows IPv4, never instead of it */
+        /* A new network has proved itself by giving an address; with a fixed
+         * one, only once the gateway answers from it (static_checked). */
+        if (!s_ipcfg.is_static) try_commit();
         static_proof_start();
     }
 }
@@ -761,6 +843,28 @@ esp_err_t netmgr_start(void)
         s_rtc.magic = RESCUE_MAGIC;
         s_rtc.offline_restarts = 0;
     }
+    /* Asked to move to another network: this start tries it, in place of the
+     * stored one. The timer brings the board back if it does not work. */
+    bool sw = esp_reset_reason() == ESP_RST_SW;
+    if (s_rtc.move.magic == NETMGR_MOVE_ARMED) s_trying = calloc(1, sizeof(*s_trying));
+    if (s_trying && netmgr_try_take(&s_rtc.move, sw, s_trying)) {
+        ESP_LOGI(TAG, "moving to \"%s\"; \"%s\" stays stored until it works", s_trying->ssid, ssid);
+        strlcpy(ssid, s_trying->ssid, sizeof(ssid));
+        strlcpy(pass, s_trying->pass, sizeof(pass));
+        s_ipcfg = s_trying->ip;
+        s_try_serial = s_trying->serial;
+        s_rtc.offline_restarts = 0;
+        s_try = NETMGR_TRY_RUNNING;
+        esp_timer_start_once(s_join_timer, TRY_TIMEOUT_US);
+    } else {
+        free(s_trying);
+        s_trying = NULL;
+        if (s_rtc.move.magic == NETMGR_MOVE_FAILED && (s_try_back = calloc(1, sizeof(*s_try_back)))) {
+            netmgr_try_take_failed(&s_rtc.move, sw, s_try_back->ssid, sizeof(s_try_back->ssid),
+                                   s_try_back->why, sizeof(s_try_back->why));
+        }
+        netmgr_try_clear(&s_rtc.move);
+    }
     if (s_rtc.offline_restarts >= RESCUE_AFTER) {
         ESP_LOGW(TAG, "could not join \"%s\" for %u restarts: setup network up for "
                       "%llds", ssid, (unsigned)s_rtc.offline_restarts,
@@ -830,6 +934,11 @@ netmgr_join_t netmgr_join_state(void) { return s_join; }
 const char *netmgr_join_ip(void) { return s_join_ip; }
 const char *netmgr_join_error(void) { return s_join_err; }
 const char *netmgr_hostname(void) { return s_host; }
+netmgr_try_t netmgr_try_state(void) { return s_try; }
+bool netmgr_try_serial(void) { return s_try_serial; }
+void netmgr_try_mark_serial(void) { if (s_rtc.move.magic == NETMGR_MOVE_ARMED) s_rtc.move.serial = 1; }
+const char *netmgr_try_ssid(void) { return s_try_back ? s_try_back->ssid : ""; }
+const char *netmgr_try_error(void) { return s_try_back ? s_try_back->why : ""; }
 
 /* From the setup AP, join in place and report; see netmgr.h for why.
  *
@@ -882,14 +991,12 @@ esp_err_t netmgr_provision(const char *ssid, const char *pass, const netmgr_ipcf
     }
 
     /* Already on a network and asked to move. The page is reached over the
-     * network being left, so there is nothing to report to: store, restart,
-     * and let rescue (RESCUE_AFTER, above) catch a mistake: half an hour on,
-     * the setup network comes up to put it right. The delay lets the HTTP
-     * response leave first. */
-    esp_err_t err = store_credentials(ssid, pass);
-    if (err == ESP_OK) err = store_ipcfg(&cfg);
-    if (err != ESP_OK) return err;
-    ESP_LOGI(TAG, "credentials stored for \"%s\", restarting to connect", ssid);
+     * network being left, so the answer comes later: restart and try the new
+     * one, with the old one still stored (netmgr_try.h). The delay lets the
+     * HTTP response leave first. */
+    if (s_try == NETMGR_TRY_RUNNING || s_try == NETMGR_TRY_FAILED) return ESP_ERR_INVALID_STATE;
+    netmgr_try_arm(&s_rtc.move, ssid, pass, &cfg);
+    ESP_LOGI(TAG, "restarting to try \"%s\"", ssid);
     restart_in(1200 * 1000);
     return ESP_OK;
 }

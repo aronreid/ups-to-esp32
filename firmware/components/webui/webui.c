@@ -291,10 +291,14 @@ static esp_err_t get_status(httpd_req_t *req)
      * which is the only moment a person can be told it without a router. */
     n += snprintf(AT(n), ROOM(n),
                   "\"host\":\"%s\",\"join\":%d,\"join_ip\":\"%s\","
-                  "\"join_err\":\"%s\"},",
+                  "\"join_err\":\"%s\",",
                   jesc(netmgr_hostname(), S->e1, sizeof(S->e1)), (int)netmgr_join_state(),
                   jesc(netmgr_join_ip(), S->e2, sizeof(S->e2)),
                   jesc(netmgr_join_error(), S->e3, sizeof(S->e3)));
+    /* Back from a network it could not move to: which, and why. */
+    n += snprintf(AT(n), ROOM(n), "\"try_ssid\":\"%s\",\"try_err\":\"%s\"},",
+                  jesc(netmgr_try_ssid(), S->e1, sizeof(S->e1)),
+                  jesc(netmgr_try_error(), S->e2, sizeof(S->e2)));
     n += snprintf(AT(n), ROOM(n),
                   "\"nut\":{\"port\":%u,\"name\":\"%s\",\"clients\":%d},"
                   "\"ups\":{\"attached\":%s,\"mfr\":\"%s\",\"model\":\"%s\","

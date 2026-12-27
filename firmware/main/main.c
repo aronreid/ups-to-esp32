@@ -37,6 +37,7 @@
 #include "fleet.h"
 #include "crashlog.h"
 #include "diaglog.h"
+#include "improv.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -193,7 +194,12 @@ static void serial_cmd_feed(serial_cmd_t *s, uint8_t c)
 /* The BOOT gesture and the serial command share one task (they were two,
  * 2.5 KB of internal stack each): it waits for a console byte until the next
  * button sample is due. Both end in NVS writes (netmgr_factory_reset,
- * auth_set_credentials), so its stack stays in internal RAM. */
+ * auth_set_credentials), so its stack stays in internal RAM.
+ *
+ * It is also the console's only reader, so Improv Wi-Fi (improv.h, the
+ * browser installer setting Wi-Fi) is fed from here: a byte inside an Improv
+ * frame never reaches the line reader, and the line so far is dropped when
+ * a frame starts, so a frame cannot be read as a command. */
 static void local_cmd_task(void *arg)
 {
     const uart_port_t port = CONFIG_ESP_CONSOLE_UART_NUM;
@@ -206,12 +212,16 @@ static void local_cmd_task(void *arg)
         TickType_t now = xTaskGetTickCount();
         if ((int32_t)(next - now) <= 0) {
             factory_gesture_poll(&g);
+            if (serial) improv_serial_poll();
             next = now + pdMS_TO_TICKS(FACTORY_POLL_MS);
             continue;
         }
         uint8_t c;
         if (!serial) vTaskDelay(next - now);
-        else if (uart_read_bytes(port, &c, 1, next - now) == 1) serial_cmd_feed(&s, c);
+        else if (uart_read_bytes(port, &c, 1, next - now) == 1) {
+            if (improv_serial_byte(c)) s.n = 0;
+            else serial_cmd_feed(&s, c);
+        }
     }
 }
 
@@ -369,6 +379,10 @@ void app_main(void)
     display_line(0, "BOOTING");
 
     ESP_ERROR_CHECK(netmgr_start());
+    /* Right after the network: the browser installer asks for Improv within
+     * seconds of restarting the board, and everything the task touches
+     * (auth, netmgr, NVS) is up by now. */
+    xTaskCreate(local_cmd_task, "local_cmd", 2560, NULL, 2, NULL);
     /* Without the page, NUT and updates are still worth having. */
     if ((err = webui_start()) != ESP_OK) start_failed("web page", err);
     if ((err = display_start()) != ESP_OK) ESP_LOGE(TAG, "display did not start: %s", esp_err_to_name(err));
@@ -407,7 +421,6 @@ void app_main(void)
      * start it must still serve NUT, not boot-loop. */
     if (fleet_start() != ESP_OK) ESP_LOGE(TAG, "fleet heartbeat did not start");
 
-    xTaskCreate(local_cmd_task, "local_cmd", 2560, NULL, 2, NULL);
 #if CONFIG_UPSA_CRASH_TEST
     xTaskCreate(crash_test_task, "crashtest", 2048, NULL, 1, NULL);
 #endif

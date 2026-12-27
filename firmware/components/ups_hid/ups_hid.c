@@ -383,6 +383,8 @@ static esp_err_t execute_cmd(const cmd_req_t *r);
 static esp_err_t do_recover_ex(bool port_cycle);
 static inline esp_err_t do_recover(void) { return do_recover_ex(false); }
 static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *model);  /* NUT's tables */
+static void mge_name(ups_data_t *d);        /* an Eaton/MGE's model, as NUT names it */
+static uint16_t s_mge_type;                 /* and its series, for bind_vars() */
 static void vars_clear(void);
 
 static void ctrl_cb(usb_transfer_t *xfer)
@@ -1934,7 +1936,17 @@ static bool enumerate(void)
      * page shows a beeper state of zero for a UPS that answers perfectly. */
     local.caps = discover_caps();
     build_poll_plan();
-    bind_vars(local.vid, local.pid, local.mfr, local.model);
+    /* NUT's table and light polling are chosen by the USB strings as the UPS
+     * sent them; an Eaton/MGE's model is then renamed as NUT names it, which
+     * also gives the series the table's battery-voltage rows depend on. */
+    char usb_model[sizeof(local.model)];
+    strlcpy(usb_model, local.model, sizeof(usb_model));
+    s_mge_type = ups_mge_type_default;
+    {
+        int sub = ups_vars_sub_for(local.vid, local.pid, local.mfr, usb_model);
+        if (sub >= 0 && !strcmp(ups_vartab_subs[sub].name, "mge")) mge_name(&local);
+    }
+    bind_vars(local.vid, local.pid, local.mfr, usb_model);
     /* No status from HID and a USB ID that is known to carry Megatec Q1: try
      * that. Never on a UPS whose descriptor does give status, so the real HID
      * units that share these IDs stay on the HID path. */
@@ -1960,7 +1972,7 @@ static bool enumerate(void)
                  s_intr_out_ep ? "interrupt OUT" : "SET_REPORT");
     }
 
-    s_light = light_poll_choose(local.vid, local.pid, local.model,
+    s_light = light_poll_choose(local.vid, local.pid, usb_model,
                                 s_learned, s_learned_vid, s_learned_pid);
     s_light_tick = 0;
     if (s_light != LIGHT_POLL_NO) {
@@ -1970,7 +1982,6 @@ static bool enumerate(void)
                                              : "it went quiet earlier",
                  (unsigned)s_poll_status_n, LIGHT_POLL_FULL_EVERY);
     }
-
     local.attached = true;
     local.last_update_us = esp_timer_get_time();
 
@@ -2156,6 +2167,82 @@ static int get_feature(uint8_t report_id, uint8_t *out, uint8_t want)
     return report_payload(buf, n, report_id, out, want);
 }
 
+/* An Eaton/MGE's model, as NUT's mge-hid.c names it (GitHub #34): the USB
+ * product string names the range ("Ellipse PRO"), a second string the UPS
+ * points to from UPS.PowerSummary.iModel names the unit ("1600"), and NUT's
+ * table turns some pairs into the name on the box ("Eaton 5S1600"). Where
+ * the unit has no iModel string, NUT uses its nominal VA. The same lookup
+ * gives the series, which decides whether PowerSummary's voltage is the
+ * battery's (ups_vars.c).
+ *
+ * The model is what NUT clients key the UPS on, so it must not flip between
+ * two names when one read is missed on a later attachment: the last iModel
+ * read is kept for the same UPS, as identity_keep() does for the USB strings.
+ * ups_task, at attach. */
+static char s_mge_imodel[16];
+
+static const hid_field_t *mge_feature(const uint32_t *node, uint8_t depth)
+{
+    ups_vartab_row_t r = { .depth = depth };
+    memcpy(r.node, node, depth * sizeof(uint32_t));
+    for (size_t k = 0; k < s_map->count; k++) {
+        const hid_field_t *c = &s_map->fields[k];
+        if (c->item_type == HID_ITEM_FEATURE && ups_vars_row_matches(s_map, c, &r)) return c;
+    }
+    return NULL;
+}
+
+static int mge_read(const hid_field_t *f, uint8_t *pl)
+{
+    uint32_t need = ((uint32_t)f->bit_offset + f->bit_size + 7) / 8;
+    if (need > REPORT_BYTES_MAX) return -1;
+    int got = get_feature(f->report_id, pl, (uint8_t)need);
+    return field_fits(f, got) ? got : -1;
+}
+
+static void mge_name(ups_data_t *d)
+{
+    static const uint32_t imodel_path[] = { 0x00840004, 0x00840024, 0xffff00f0 };
+    /* UPS.Flow.[4].ConfigApparentPower, the ups.power.nominal row's path. */
+    static const uint32_t va_path[] = { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840043 };
+    char im[sizeof(s_mge_imodel)] = "";
+    uint8_t pl[REPORT_BYTES_MAX];
+    const hid_field_t *f;
+    int got;
+    /* s_id_same: the same VID:PID with no USB string that disagrees. */
+    bool same = s_id_same && s_mge_imodel[0];
+    bool ask = s_map && s_guard_level == USB_GUARD_NORMAL;
+
+    /* No iModel is "this unit has none" (NUT then uses the VA) only when the
+     * UPS said so: no such field, or a string index of 0. A read that failed
+     * is not that, or one missed read would name the unit by its VA now and
+     * by its string at the next attachment. */
+    bool none = ask;
+    if (ask && (f = mge_feature(imodel_path, 3))) {
+        none = false;
+        if ((got = mge_read(f, pl)) > 0) {
+            long ix = (long)hid_extract_raw(f, pl, (size_t)got);
+            if (ix > 0 && ix <= 255) read_string((uint8_t)ix, im, sizeof(im));
+            none = (ix == 0);
+        }
+    }
+    if (!im[0] && same) {
+        strlcpy(im, s_mge_imodel, sizeof(im));          /* as last read from this UPS */
+    } else if (!im[0] && none && (f = mge_feature(va_path, 4)) && (got = mge_read(f, pl)) > 0) {
+        double va = hid_extract(f, pl, (size_t)got);
+        if (va >= 1 && va < 1e6) snprintf(im, sizeof(im), "%d", (int)va);
+    }
+    strlcpy(s_mge_imodel, im, sizeof(s_mge_imodel));
+
+    char raw[sizeof(d->model)];
+    strlcpy(raw, d->model, sizeof(raw));
+    s_mge_type = ups_vars_mge_model(raw, im, d->model, sizeof(d->model));
+    if (im[0]) {
+        ESP_LOGI(TAG, "Eaton/MGE \"%s\" + \"%s\": model %s, series 0x%04x",
+                 raw, im, d->model, (unsigned)s_mge_type);
+    }
+}
+
 /* The every-poll reads' bytes (poll_values), kept so NUT's table variables
  * and status rows on the same reports use them rather than lag behind on the
  * slower rotation. A BE600M1's input.voltage stayed at 122 V through a whole
@@ -2326,6 +2413,7 @@ static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *m
     size_t count = 0;
     for (size_t i = 0; i < n && count < MAX_VARS; i++) {
         const ups_vartab_row_t *r = &ups_vartab_rows[list[i]];
+        if (!ups_vars_row_live(s_mge_type, r)) continue;
         bool have = false;                  /* the first row a UPS has wins */
         for (size_t k = 0; k < count && !have; k++) have = !strcmp(s_vars[k].row->name, r->name);
         if (have) continue;
@@ -2399,6 +2487,7 @@ static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *m
              (unsigned)s_st_rcount, s_st_power ? "" : " (no power state: fixed flags kept)");
     s_var_table = sub >= 0 ? ups_vartab_subs[sub].name : "common";
     ups_vars_state_init(&s_var_state, vid, pid, var_lookup, NULL);
+    s_var_state.mge_type = s_mge_type;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_var_count = count;
     xSemaphoreGive(s_lock);

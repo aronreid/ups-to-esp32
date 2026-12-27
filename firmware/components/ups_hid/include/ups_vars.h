@@ -29,6 +29,20 @@ int  ups_vars_sub_for(uint16_t vid, uint16_t pid, const char *vendor, const char
 void ups_vars_split_model(uint16_t vid, const char *product, char *model, size_t model_cap,
                           char *fw, size_t fw_cap);
 
+/* An Eaton/MGE's model as NUT's mge-hid.c mge_format_model() names it, from
+ * the USB product string and the UPS's own iModel string (or, where that is
+ * empty, its nominal VA as a whole number): the table's name for the pair
+ * ("Ellipse PRO" + "1600" is "Eaton 5S1600"), else "<product> <imodel>".
+ * An empty `imodel` leaves the product string as the model. Returns NUT's
+ * series type for the unit (ups_mge_type_default when the table has no row),
+ * which decides whether PowerSummary's voltage is the battery's. */
+uint16_t ups_vars_mge_model(const char *product, const char *imodel, char *out, size_t cap);
+
+/* Can row `r` ever give a value on an Eaton/MGE of series type `mge_type`?
+ * False only for the PowerSummary voltage rows on a series NUT does not take
+ * them from: such a row is not bound, so it costs no slot and no USB read. */
+bool ups_vars_row_live(uint16_t mge_type, const ups_vartab_row_t *r);
+
 /* Is field `f` of `map` the one row `r` names: same usage, same full path? */
 bool ups_vars_row_matches(const hid_report_map_t *map, const hid_field_t *f,
                           const ups_vartab_row_t *r);
@@ -56,6 +70,7 @@ typedef struct {
     uint16_t batt_waits;            /* reads held back waiting for the nominal */
     bool   freq_checked[2];         /* [0] input, [1] output */
     double freq_scale[2];
+    uint16_t mge_type;              /* mge-hid.c's mge_type, from ups_vars_mge_model() */
     bool (*lookup)(void *ctx, const char *name, double *value);
     void  *lookup_ctx;
 } ups_vars_state_t;

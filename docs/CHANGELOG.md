@@ -5,6 +5,12 @@ release are listed under Unreleased.
 
 ## Unreleased
 
+- Eaton and MGE units are named as NUT names them. An Eaton 5S reports itself over USB as "Ellipse PRO" and was shown under that name; it is now "Eaton 5S1600" (or 5S1200, 5S1500), and other Eaton and MGE models show their size after the range, such as "Ellipse ECO 1600" or "Eaton 3S 700". The name comes from a second string the UPS carries and NUT's own model table. For the series where NUT reads it (5P, 5PX, 5SC, 5S, 9E, 9SX, 9PX, Evolution, Pulsar M), the board now also reports the battery voltage. `ups.model` changes on these units, so Home Assistant may show the UPS as a new device once after the update. (GitHub #34)
+- Wi-Fi straight from the browser installer: after installing over USB from the /flash page, the installer offers to connect the board to your Wi-Fi, lists the networks it can see, and opens the board's page once it has joined. There is no setup network to join first. A board already on Wi-Fi shows as connected, with a link to its page, and the installer's Change Wi-Fi option moves it to another network. This uses Improv Wi-Fi over the USB-C serial port, so it needs the cable and works with any Improv tool.
+- Moving a board to another Wi-Fi network, from its page or the browser installer, no longer loses it if the new network does not work. The board keeps the old network stored, tries the new one, and saves it only once it has an address. With a wrong password, or a network out of range, it is back on the old network in about a minute and the Wi-Fi card says why. Before, the new details were saved first, and a mistake left the board unreachable for half an hour.
+
+## v0.20.10 -- 2026-12-24
+
 - NUT: `LIST CLIENT` now lists the address of each client that is logged in. It was always an empty list. Thanks to platima for the fix (#32).
 - Page: **Keep this version** now looks greyed out for the first two minutes after an update, while it cannot be used yet. It looked ready, and pressing it did nothing. Thanks to platima for the fix (#33).
 

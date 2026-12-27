@@ -47,8 +47,11 @@ bool netmgr_local_is_ap(uint32_t local_addr);
  *   Credentials are stored only once an address arrives. Progress is read
  *   with netmgr_join_state(). Returns ESP_ERR_INVALID_STATE mid-attempt.
  *
- *   Already on a network: store, then reboot into STA a beat later so the
- *   HTTP reply gets out first. */
+ *   Already on a network: restart a beat later, so the HTTP reply gets out
+ *   first, and try the new one with the old one still stored. It is stored
+ *   once it gives an address (netmgr_try_state); if it does not within half a
+ *   minute the board restarts onto the old one and says why
+ *   (netmgr_try_error). ESP_ERR_INVALID_STATE while such a move is under way. */
 /* A fixed IPv4 address, or DHCP. Strings, dotted quad; dns may be "" to use
  * the gateway. */
 typedef struct {
@@ -82,6 +85,23 @@ netmgr_join_t netmgr_join_state(void);
 const char *netmgr_join_ip(void);
 /* Why the last setup join failed, in words for a person; "" if it has not. */
 const char *netmgr_join_error(void);
+
+/* A move from one network to another, this session. */
+typedef enum {
+    NETMGR_TRY_NONE,
+    NETMGR_TRY_RUNNING,   /* on trial: the old network is still the stored one */
+    NETMGR_TRY_OK,        /* it worked, and is stored */
+    NETMGR_TRY_FAILED,    /* restarting onto the old network in a second */
+} netmgr_try_t;
+netmgr_try_t netmgr_try_state(void);
+/* The move was asked for over the serial console: mark it right after
+ * netmgr_provision(), read it after the restart. */
+void netmgr_try_mark_serial(void);
+bool netmgr_try_serial(void);
+/* Back on the old network after a move that failed: the network it could not
+ * join, and why. Both "" otherwise, and after the next restart. */
+const char *netmgr_try_ssid(void);
+const char *netmgr_try_error(void);
 
 /* This board's own name: ups-esp32-XXXX, the last four hex digits of its
  * AP MAC. The setup AP, the mDNS name and the DHCP hostname all use it, so

@@ -287,8 +287,17 @@ held for up to 2 s until one of its four ends, then refused.
 With no stored credentials the board brings up an open SoftAP
 `ups-esp32-XXXX` at 192.168.4.1, whose DNS answers every name with that address
 so phones show the setup page. Credentials and the login cross that network
-unencrypted. Provisioning restarts the board 1.2 s after replying. NUT and
-`/metrics` do not answer on the setup AP.
+unencrypted. NUT and `/metrics` do not answer on the setup AP.
+
+The browser installer can set the Wi-Fi over the USB-C cable instead, with
+[Improv Wi-Fi](https://www.improv-wifi.com/serial/) on the serial console. The
+login is then created the first time the board's page is opened.
+
+A board that already has a network restarts 1.2 s after replying and tries the
+new one with the old one still stored. The new one is stored once it gives an
+address (with a fixed address, once the gateway answers from it). If that does
+not happen within 30 seconds, or the password is refused, the board restarts
+onto the old network and the Wi-Fi card says why.
 
 Pressing BOOT five times within four seconds clears Wi-Fi, the login and the
 settings in NVS namespace `upsa`, and restarts into setup. There is no

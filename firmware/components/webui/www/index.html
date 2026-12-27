@@ -2120,7 +2120,9 @@ async function pollOnce(){
     $('statuscard').style.setProperty('--pf',`var(--${MOOD[m][0]})`);
     $('kick').textContent=MOOD[m][1];
     $('headline').textContent=head;
-    $('detail').textContent = u.attached && u.model ? `${u.mfr} ${u.model} · ${detail}` : detail;
+    // A model that already starts with its maker ("EATON" + "Eaton 5S1600") says it once.
+    const named = (u.model||'').toLowerCase().startsWith((u.mfr||'').toLowerCase()+' ') ? u.model : `${u.mfr} ${u.model}`;
+    $('detail').textContent = u.attached && u.model ? `${named} · ${detail}` : detail;
     $('codes').innerHTML = u.guard
       ? '<button class="btn" id="guard-retry">Try again</button>'
       : u.attached
@@ -2258,6 +2260,7 @@ async function pollOnce(){
       const q=w.rssi>=-55?'excellent':w.rssi>=-67?'good':w.rssi>=-75?'fair':'weak';
       // The network and its signal; the address has its own row below.
       $('wifi-sum').textContent=`${w.ssid||'connected'} · ${w.rssi} dBm (${q})`;
+      movedBack(w);
     } else {
       $('wifi-sum').textContent=w.ssid?`connecting to ${w.ssid}…`:'connecting…';
     }
@@ -2334,6 +2337,18 @@ function join(w){
   } else {
     el.innerHTML='';
   }
+}
+
+// A move to another network that did not work: the board is back on the one it
+// had, and says so here until it next restarts.
+function movedBack(w){
+  const key='back|'+(w.try_err?w.try_ssid+'|'+w.try_err:'');
+  if(key===joinBuilt) return;
+  joinBuilt=key;
+  $('join').className=w.try_err?'bad':'';
+  $('join').innerHTML=w.try_err?`<b>Could not join ${esc(w.try_ssid)}:</b> ${esc(w.try_err)}.
+    <span class="note">The board went back to ${esc(w.ssid)}. Check the network name and password and try again.</span>`:'';
+  if(w.try_err){ $('save').disabled=false; toast(`Could not join ${w.try_ssid}, back on ${w.ssid}`); }
 }
 
 // A fixed address, from one of the two forms ('w' in Wi-Fi setup, 'a' in Fixed
@@ -2709,8 +2724,10 @@ $('save').onclick=async()=>{
   if(!r.ok){ toast(r.error||'failed'); $('save').disabled=false; return; }
   if(r.joining){ joinBuilt=''; poll(); return; }
   // Moving an already-connected board: it restarts, and this page is reached
-  // over the network it is leaving.
-  $('sub').textContent=`saved, restarting to join "${ssid}"`;
+  // over the network it is leaving. If the new one does not work it comes back
+  // here and movedBack() says why.
+  const was=lastS&&lastS.wifi&&lastS.wifi.ssid;
+  $('sub').textContent=`restarting to join "${ssid}"`+(was?`. If that does not work, it is back on "${was}" in about a minute`:'');
   toast(`Restarting to join ${ssid}`);
 };
 $('reset').onclick=async()=>{
