@@ -43,6 +43,10 @@ uint16_t ups_vars_mge_model(const char *product, const char *imodel, char *out, 
  * them from: such a row is not bound, so it costs no slot and no USB read. */
 bool ups_vars_row_live(uint16_t mge_type, const ups_vartab_row_t *r);
 
+/* Is `f` the field `usage` under exactly these collections? */
+bool ups_vars_path_matches(const hid_report_map_t *map, const hid_field_t *f,
+                           const uint32_t *path, size_t depth, uint32_t usage);
+
 /* Is field `f` of `map` the one row `r` names: same usage, same full path? */
 bool ups_vars_row_matches(const hid_report_map_t *map, const hid_field_t *f,
                           const ups_vartab_row_t *r);

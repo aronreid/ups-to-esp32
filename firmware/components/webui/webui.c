@@ -149,37 +149,34 @@ static int json_num(char *p, size_t cap, const char *name, float v, bool last)
  * thirty seconds later, and the only trace is a reset reason nobody reads.
  * One did exactly that here and it was found by chance.
  *
- * Counted once per boot, on the first request served -- /api/status or
- * /metrics, whichever comes first -- and only for the reasons that mean
- * something went wrong, not for an ordinary power-on or a deliberate restart
- * after an update. */
+ * Counted by crashlog_init() at boot, before this can be asked. */
 static uint32_t crash_count(void)
 {
     static bool counted;
     static uint32_t crashes;
     if (!counted) {
         counted = true;
-        esp_reset_reason_t rr = esp_reset_reason();
         nvs_handle_t h;
-        if (nvs_open("upsa", NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_open("upsa", NVS_READONLY, &h) == ESP_OK) {
             nvs_get_u32(h, "crashes", &crashes);
-            if (rr == ESP_RST_PANIC || rr == ESP_RST_TASK_WDT ||
-                rr == ESP_RST_INT_WDT || rr == ESP_RST_WDT ||
-                rr == ESP_RST_BROWNOUT) {
-                crashes++;
-                nvs_set_u32(h, "crashes", crashes);
-                nvs_commit(h);
-            }
             nvs_close(h);
         }
     }
     return crashes;
 }
 
+/* A reply sent a buffer at a time: "Streamed replies", below. */
+typedef struct {
+    httpd_req_t *req;
+    size_t       n;
+    bool         failed;
+    char         buf[1024];
+} out_t;
+
 /* Scratch for the larger replies below (status, update notes, network,
- * names, SNMP). They run only through route(), one at a time under
+ * names, SNMP) and the streamed ones. They run only through route(), one at a time under
  * s_req_lock, use their part only during the call and rewrite it in full
- * each time: one union instead of a static each (~3 KB of Rev A's RAM).
+ * each time: one union instead of a static each (~4.5 KB of Rev A's RAM).
  * send_err() is called from inside other handlers, so it keeps its own. */
 static EXT_RAM_BSS_ATTR union {
     struct {
@@ -192,9 +189,10 @@ static EXT_RAM_BSS_ATTR union {
         char e1[200], e2[200], e3[200], e4[200], e5[24];
     } status;
     struct { char tag[48], url[160], notes[1024]; } notes;
-    struct { char out[1024]; } network;
+    struct { char out[1024], a[40], b[40], d[40], e[40], f[40], g[40], h[40], i[40]; } network;
     struct { char out[256]; } names;
     struct { char out[640]; } snmp;
+    struct { out_t out; ups_data_t ups; } stream;       /* ups: /metrics reads it as it streams */
 } s_scratch;
 
 static esp_err_t get_status(httpd_req_t *req)
@@ -483,12 +481,7 @@ static esp_err_t get_status(httpd_req_t *req)
  * first send that fails nothing more is sent: out_end() reports it and the
  * server closes the connection. One reply at a time: handlers run under
  * s_req_lock. */
-static EXT_RAM_BSS_ATTR struct {
-    httpd_req_t *req;
-    size_t       n;
-    bool         failed;
-    char         buf[1024];
-} s_out;
+#define s_out s_scratch.stream.out
 
 static void out_begin(httpd_req_t *req)
 {
@@ -548,11 +541,11 @@ static esp_err_t get_metrics(httpd_req_t *req)
 {
     /* Not on the open setup/rescue AP: anyone in radio range could read it. */
     if (req_on_ap(req)) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, NULL);
-    static ups_data_t d;                /* static for the stack; one server task */
-    ups_hid_get(&d);
+    ups_data_t *const d = &s_scratch.stream.ups;        /* under s_req_lock */
+    ups_hid_get(d);
     const esp_app_desc_t *app = esp_app_get_description();
     metrics_src_t m = {
-        .ups = &d,
+        .ups = d,
         .ups_name = nut_server_ups_name(),
         .board = BOARD_NAME,
         .version = app->version,
@@ -565,8 +558,8 @@ static esp_err_t get_metrics(httpd_req_t *req)
         .crashes = crash_count(),
     };
     battdate_t bd;
-    battdate_get(&d, &bd);
-    m.batt_due_known = d.attached && bd.clock && bd.due[0];
+    battdate_get(d, &bd);
+    m.batt_due_known = d->attached && bd.clock && bd.due[0];
     m.batt_days_left = bd.days_left;
     m.batt_overdue = bd.overdue;
     httpd_resp_set_type(req, "text/plain; version=0.0.4; charset=utf-8");
@@ -1225,7 +1218,7 @@ static esp_err_t post_cmd(httpd_req_t *req)
 static esp_err_t get_descriptor(httpd_req_t *req)
 {
     if (!may_read(req)) return ESP_OK;
-    const uint8_t *desc = NULL;
+    uint8_t *desc = NULL;
     size_t len = ups_hid_report_descriptor(&desc);
     if (!len) {
         httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "no UPS attached");
@@ -1234,7 +1227,9 @@ static esp_err_t get_descriptor(httpd_req_t *req)
     httpd_resp_set_type(req, "application/octet-stream");
     httpd_resp_set_hdr(req, "Content-Disposition",
                        "attachment; filename=\"report-descriptor.bin\"");
-    return httpd_resp_send(req, (const char *)desc, len);
+    esp_err_t sent = httpd_resp_send(req, (const char *)desc, len);
+    free(desc);
+    return sent;
 }
 
 /* What the board and an APC Smart-UPS said to each other over Modbus
@@ -1439,8 +1434,7 @@ static esp_err_t post_fleet_descriptor(httpd_req_t *req)
 {
     if (!may_write(req)) return ESP_OK;
     httpd_resp_set_type(req, "application/json");
-    const uint8_t *d;
-    if (!ups_hid_report_descriptor(&d)) {
+    if (!ups_hid_report_descriptor(NULL)) {
         return httpd_resp_send(req, "{\"ok\":false,\"error\":\"no UPS attached\"}",
                                HTTPD_RESP_USE_STRLEN);
     }
@@ -1458,16 +1452,15 @@ static esp_err_t get_network(httpd_req_t *req)
     bool fell_back;
     netmgr_ipcfg_get(&c, &fell_back);
     netmgr_ipcfg_current(&cur);
-    static char a[40], b[40], d[40], e[40], f[40], g[40], h[40], i[40];
     int n = snprintf(S->out, sizeof(S->out),
              "{\"static\":%s,\"ip\":\"%s\",\"mask\":\"%s\",\"gw\":\"%s\",\"dns\":\"%s\","
              "\"fell_back\":%s,\"current\":{\"static\":%s,\"ip\":\"%s\",\"mask\":\"%s\","
              "\"gw\":\"%s\",\"dns\":\"%s\"},\"ip6\":%s,\"ip6_routed\":%s,"
              "\"ip6_routed_active\":%s,\"ip6_addrs\":[",
-             c.is_static ? "true" : "false", jesc(c.ip, a, sizeof(a)), jesc(c.mask, b, sizeof(b)),
-             jesc(c.gw, d, sizeof(d)), jesc(c.dns, e, sizeof(e)), fell_back ? "true" : "false",
-             cur.is_static ? "true" : "false", jesc(cur.ip, f, sizeof(f)),
-             jesc(cur.mask, g, sizeof(g)), jesc(cur.gw, h, sizeof(h)), jesc(cur.dns, i, sizeof(i)),
+             c.is_static ? "true" : "false", jesc(c.ip, S->a, sizeof(S->a)), jesc(c.mask, S->b, sizeof(S->b)),
+             jesc(c.gw, S->d, sizeof(S->d)), jesc(c.dns, S->e, sizeof(S->e)), fell_back ? "true" : "false",
+             cur.is_static ? "true" : "false", jesc(cur.ip, S->f, sizeof(S->f)),
+             jesc(cur.mask, S->g, sizeof(S->g)), jesc(cur.gw, S->h, sizeof(S->h)), jesc(cur.dns, S->i, sizeof(S->i)),
              netmgr_ip6_enabled() ? "true" : "false", netmgr_ip6_routed() ? "true" : "false",
              netmgr_ip6_routed_active() ? "true" : "false");
     /* The addresses only lwIP wrote: hex digits, colons and dots. */

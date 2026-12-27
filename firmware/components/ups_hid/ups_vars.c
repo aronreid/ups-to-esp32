@@ -70,22 +70,24 @@ void ups_vars_st_apply(uint32_t *bits, const ups_st_row_t *r, long v)
     }
 }
 
+bool ups_vars_path_matches(const hid_report_map_t *map, const hid_field_t *f,
+                           const uint32_t *path, size_t depth, uint32_t usage)
+{
+    if ((((uint32_t)f->usage_page << 16) | f->usage) != usage) return false;
+    const hid_path_t *p = hid_path(map, f->path);
+    return p->depth == depth && memcmp(p->node, path, depth * sizeof(uint32_t)) == 0;
+}
+
 bool ups_vars_row_matches(const hid_report_map_t *map, const hid_field_t *f,
                           const ups_vartab_row_t *r)
 {
-    if ((((uint32_t)f->usage_page << 16) | f->usage) != r->node[r->depth - 1]) return false;
-    const hid_path_t *p = &map->paths[f->path];
-    if (p->depth != r->depth - 1) return false;
-    return memcmp(p->node, r->node, p->depth * sizeof(uint32_t)) == 0;
+    return ups_vars_path_matches(map, f, &ups_vartab_paths[r->path], r->depth - 1u, r->usage);
 }
 
 bool ups_vars_st_matches(const hid_report_map_t *map, const hid_field_t *f,
                          const ups_st_row_t *r)
 {
-    if ((((uint32_t)f->usage_page << 16) | f->usage) != r->node[r->depth - 1]) return false;
-    const hid_path_t *p = &map->paths[f->path];
-    if (p->depth != r->depth - 1) return false;
-    return memcmp(p->node, r->node, p->depth * sizeof(uint32_t)) == 0;
+    return ups_vars_path_matches(map, f, &ups_vartab_paths[r->path], r->depth - 1u, r->usage);
 }
 
 /* A number NUT would publish, unless it is one no working UPS reports. NUT's

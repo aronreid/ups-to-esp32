@@ -305,11 +305,17 @@ static bool mb_store_get(void);
 static tl_config_t              s_tl;
 /* EXT_RAM_BSS_ATTR: in PSRAM on a board that has it (it is a no-op without
  * CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY, so Rev A keeps them internal).
- * Safe for this and the other ups_hid statics marked so: no ISR touches
+ * Safe for the ups_hid statics marked so: no ISR touches
  * them, no USB transfer reads or writes them directly (ctrl_in() and
  * intr_in() copy out of the transfer's own buffer), and they are not used
  * while the cache is off. */
-static EXT_RAM_BSS_ATTR uint8_t s_report_desc[REPORT_DESC_MAX];
+
+/* The report descriptor, as the UPS returned it. As large as the largest one
+ * read since start (most are 1 to 2 KB), in PSRAM where there is some, and
+ * kept through replugs. ups_task writes it; others copy it under s_lock
+ * (ups_hid_report_descriptor()). */
+static uint8_t                 *s_report_desc;
+static uint16_t                 s_report_desc_cap;
 
 /* Worked out at enumeration; defined with the M1 polling code below. */
 static void build_poll_plan(void);
@@ -1014,6 +1020,24 @@ static int report_desc_in(uint16_t iface, uint16_t len, uint8_t *out)
     return n;
 }
 
+/* Room for a descriptor of `len` bytes. */
+static bool report_desc_room(uint16_t len)
+{
+    if (len <= s_report_desc_cap) return true;
+    uint8_t *b = heap_caps_malloc_prefer(len, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
+    if (!b) {
+        ESP_LOGE(TAG, "no memory for a %u-byte report descriptor", len);
+        return false;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint8_t *old = s_report_desc;
+    s_report_desc = b;
+    s_report_desc_cap = len;
+    xSemaphoreGive(s_lock);
+    free(old);
+    return true;
+}
+
 /* With more than one HID interface, the first whose report descriptor is a
  * UPS's (hid_is_power_device()). None is: keep the first, as before. */
 static void choose_hid_interface(void)
@@ -1021,7 +1045,7 @@ static void choose_hid_interface(void)
     if (s_hid_cand_n < 2) return;
     for (size_t k = 0; k < s_hid_cand_n; k++) {
         uint16_t len = s_hid_cand[k].desc_len;
-        if (!len || len > REPORT_DESC_MAX) continue;
+        if (!len || len > REPORT_DESC_MAX || !report_desc_room(len)) continue;
         int n = report_desc_in(s_hid_cand[k].iface, len, s_report_desc);
         if (n > 0 && hid_is_power_device(s_report_desc, (size_t)n)) {
             s_hid_iface = s_hid_cand[k].iface;
@@ -1756,6 +1780,9 @@ static void str_cache_put(const ups_vartab_row_t *row, const char *v)
  * s_date_field, the variable slots) points into it: callers clear those too. */
 static void map_free(void)
 {
+    /* These point into the map: none may outlive it. */
+    memset(s_ctrl_field, 0, sizeof(s_ctrl_field));
+    s_date_field = NULL;
     free(s_map);
     s_map = NULL;
 }
@@ -1779,7 +1806,7 @@ static bool map_parse(const uint8_t *desc, size_t len, uint16_t vid, uint16_t pi
     }
     hid_parse_report_descriptor(desc, len, m);
     hid_apply_quirks(m, vid, pid);
-    size_t used = hid_map_used_size(m);
+    size_t used = hid_map_compact(m);
     /* Shrinking keeps the block where it is; if it ever cannot, the
      * full-size one is kept and works the same. */
     hid_report_map_t *small = heap_caps_realloc(m, used, MALLOC_CAP_8BIT);
@@ -1895,6 +1922,8 @@ static bool enumerate(void)
                  want, REPORT_DESC_MAX);
         return false;
     }
+
+    if (!report_desc_room(want)) return false;      /* tried again, as a failed read */
 
     /* GET_DESCRIPTOR(Report) on the interface. */
     int n = report_desc_in(s_hid_iface, want, s_report_desc);
@@ -2181,13 +2210,13 @@ static int get_feature(uint8_t report_id, uint8_t *out, uint8_t want)
  * ups_task, at attach. */
 static char s_mge_imodel[16];
 
+/* The feature at a whole path: `depth` nodes, the last the field's usage. */
 static const hid_field_t *mge_feature(const uint32_t *node, uint8_t depth)
 {
-    ups_vartab_row_t r = { .depth = depth };
-    memcpy(r.node, node, depth * sizeof(uint32_t));
     for (size_t k = 0; k < s_map->count; k++) {
         const hid_field_t *c = &s_map->fields[k];
-        if (c->item_type == HID_ITEM_FEATURE && ups_vars_row_matches(s_map, c, &r)) return c;
+        if (c->item_type == HID_ITEM_FEATURE && 
+            ups_vars_path_matches(s_map, c, node, depth - 1u, node[depth - 1])) return c;
     }
     return NULL;
 }
@@ -3411,29 +3440,35 @@ static bool poll_values(ups_data_t *d, bool full)
  * normal, and printing 0 for it would be a lie. */
 static void log_readings(const ups_data_t *d)
 {
-    static ups_data_t prev;
+    /* As last logged. */
+    static struct { uint32_t status; float charge, runtime, in_v, batt_v, load; } prev;
     static int64_t    last_us;
     static bool       first = true;
 
     bool changed = first ||
         d->status != prev.status ||
-        fabsf(d->battery_charge  - prev.battery_charge)  >= 1.0f ||
-        fabsf(d->battery_runtime - prev.battery_runtime) >= 60.0f ||
+        fabsf(d->battery_charge  - prev.charge)  >= 1.0f ||
+        fabsf(d->battery_runtime - prev.runtime) >= 60.0f ||
         /* 3V: measured mains wanders 120<->121 all day and at 1V that logged
          * on nearly every poll. A transfer to battery shows up in the status
          * bits, which always log, so nothing important is lost by being deaf
          * to normal supply wander. */
-        fabsf(d->input_voltage   - prev.input_voltage)   >= 3.0f ||
+        fabsf(d->input_voltage   - prev.in_v)   >= 3.0f ||
         /* 0.5V, not 0.1: a float charger ripples ~0.3V and at 0.1 this logged
          * on every single poll -- the exact spam this function exists to
          * avoid. A discharging battery moves far more than 0.5V. */
-        fabsf(d->battery_voltage - prev.battery_voltage) >= 0.5f ||
-        fabsf(d->ups_load        - prev.ups_load)        >= 1.0f;
+        fabsf(d->battery_voltage - prev.batt_v) >= 0.5f ||
+        fabsf(d->ups_load        - prev.load)        >= 1.0f;
 
     int64_t now = esp_timer_get_time();
     if (!changed && now - last_us < 30 * 1000000LL) return;
     first = false;
-    prev = *d;
+    prev.status = d->status;
+    prev.charge = d->battery_charge;
+    prev.runtime = d->battery_runtime;
+    prev.in_v = d->input_voltage;
+    prev.batt_v = d->battery_voltage;
+    prev.load = d->ups_load;
     last_us = now;
 
     char st[48];
@@ -3891,7 +3926,6 @@ static void ups_task(void *arg)
                 fresh.runtime_changed_us = fresh.last_update_us;
             }
             s_data = fresh;
-            log_readings(&fresh);
             do_vars = true;
             if (!s_answering_since_us) s_answering_since_us = fresh.last_update_us;
             if (s_recover_attempt) {
@@ -3942,6 +3976,7 @@ static void ups_task(void *arg)
         uint32_t failures = s_data.poll_failures;
         xSemaphoreGive(s_lock);
         if (do_vars) {                      /* each takes s_lock itself */
+            log_readings(&fresh);           /* the console is slow: never under s_lock */
             poll_status(s_data.battery_charge);
             if (full) poll_vars();          /* a light poll: status only */
             table_fill();
@@ -4274,16 +4309,20 @@ esp_err_t ups_hid_command(ups_cmd_t cmd, int32_t arg)
  * buffer can be refilled. It used to read s_dev and s_report_desc_len with no
  * lock, and s_dev is set on enumerate()'s first line while the buffer still
  * holds the last UPS's bytes and s_report_desc_len survives a detach, so a
- * capture taken during a re-enumeration mixed two descriptors. (A reader
- * still sending the bytes when the UPS is replugged can see them change; the
- * buffer is static, so that is a torn capture at worst, never a bad read.) */
-size_t ups_hid_report_descriptor(const uint8_t **out)
+ * capture taken during a re-enumeration mixed two descriptors. The caller
+ * gets a copy, made under the lock, so a replug cannot change it. */
+size_t ups_hid_report_descriptor(uint8_t **out)
 {
+    if (out) *out = NULL;
     if (!s_lock) return 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     size_t len = s_data.desc_len;
+    if (len && out) {
+        *out = malloc(len);
+        if (*out) memcpy(*out, s_report_desc, len);
+        else len = 0;
+    }
     xSemaphoreGive(s_lock);
-    if (len && out) *out = s_report_desc;
     return len;
 }
 

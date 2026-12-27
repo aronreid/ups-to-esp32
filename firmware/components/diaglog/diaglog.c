@@ -51,23 +51,29 @@ static const char *const s_usb_tags[] = { "ENUM", "HUB", "USBH", "USB HOST" };
  * the line is formatted into one static buffer, not on the caller's stack.
  * A task that finds it in use (another is formatting at that instant) skips
  * the ring for that line; it still reaches the console below. */
-static char          s_line[LINE_MAX_B];
 static volatile bool s_line_busy;
-static dl_filter_t   s_filter;       /* dl_filter_init() at enable; guarded by s_line_busy */    /* guarded by s_line_busy */
+/* Allocated with the ring, in front of it: a board whose diagnostic log never
+ * runs does not carry it. Guarded by s_line_busy. */
+typedef struct {
+    char        line[LINE_MAX_B];
+    dl_filter_t filter;                 /* dl_filter_init() at enable */
+} work_t;
+static work_t       *s_work;
 
 static int hook(const char *fmt, va_list ap)
 {
     if (s_on && !__atomic_test_and_set(&s_line_busy, __ATOMIC_ACQUIRE)) {
+        char *line = s_work->line;      /* there before s_on is set, and never freed */
         va_list cp;
         va_copy(cp, ap);
-        int n = vsnprintf(s_line, sizeof(s_line), fmt, cp);
+        int n = vsnprintf(line, LINE_MAX_B, fmt, cp);
         va_end(cp);
-        size_t len = n <= 0 ? 0 : (size_t)n < sizeof(s_line) ? (size_t)n : sizeof(s_line) - 1;
-        if (len && (size_t)n >= sizeof(s_line)) s_line[len - 1] = '\n';   /* cut line still ends */
-        if (len && dl_keep_line(&s_filter, s_line, len, esp_timer_get_time() / 1000000)) {
-            dl_redact_line(s_line, len);
+        size_t len = n <= 0 ? 0 : n < LINE_MAX_B ? (size_t)n : LINE_MAX_B - 1;
+        if (len && n >= LINE_MAX_B) line[len - 1] = '\n';   /* cut line still ends */
+        if (len && dl_keep_line(&s_work->filter, line, len, esp_timer_get_time() / 1000000)) {
+            dl_redact_line(line, len);
             portENTER_CRITICAL_SAFE(&s_mux);
-            dl_ring_put(&s_ring, s_line, len);
+            dl_ring_put(&s_ring, line, len);
             portEXIT_CRITICAL_SAFE(&s_mux);
         }
         __atomic_clear(&s_line_busy, __ATOMIC_RELEASE);
@@ -88,11 +94,12 @@ void diaglog_poll(void)
     if (want == s_on) return;
     if (want) {
         if (!s_ring.buf) {
-            char *b = heap_caps_malloc(RING_BYTES, RING_CAPS);
-            if (!b) { ESP_LOGW(TAG, "no memory for the log ring"); return; }
+            work_t *w = heap_caps_malloc(sizeof(*w) + RING_BYTES, RING_CAPS);
+            if (!w) { ESP_LOGW(TAG, "no memory for the log ring"); return; }
             portENTER_CRITICAL(&s_mux);
-            dl_ring_init(&s_ring, b, RING_BYTES);
-            dl_filter_init(&s_filter);
+            dl_ring_init(&s_ring, (char *)(w + 1), RING_BYTES);
+            dl_filter_init(&w->filter);
+            s_work = w;
             dl_limit_init(&s_limit);
             portEXIT_CRITICAL(&s_mux);
         }
@@ -132,21 +139,28 @@ void diaglog_request_upload(const char *reason)
     ok = dl_request_ok(&s_limit, reason, esp_timer_get_time() / 1000000);
     portEXIT_CRITICAL(&s_mux);
     if (!ok) return;
-    s_pending |= (uint8_t)(1u << bit);
+    __atomic_fetch_or(&s_pending, (uint8_t)(1u << bit), __ATOMIC_SEQ_CST);
     if (s_kick) s_kick();
+}
+
+void diaglog_upload_failed(const char *reason)
+{
+    if (!s_on || !reason) return;
+    for (size_t i = 0; i < N_REASONS; i++) {
+        if (!strcmp(reason, s_reasons[i])) __atomic_fetch_or(&s_pending, (uint8_t)(1u << i), __ATOMIC_SEQ_CST);
+    }
 }
 
 const char *diaglog_take_request(void)
 {
     if (!s_on) { s_pending = 0; return NULL; }
-    uint8_t p = s_pending;
-    if (!p) return NULL;
+    if (!s_pending) return NULL;
     bool ok;
     portENTER_CRITICAL(&s_mux);
     ok = dl_send_ok(&s_limit, esp_timer_get_time() / 1000000);
     portEXIT_CRITICAL(&s_mux);
     if (!ok) return NULL;               /* over the day's limit: keep it pending */
-    s_pending = 0;
+    uint8_t p = __atomic_exchange_n(&s_pending, 0, __ATOMIC_SEQ_CST);
     for (size_t i = 0; i < N_REASONS; i++) if (p & (1u << i)) return s_reasons[i];
     return NULL;
 }

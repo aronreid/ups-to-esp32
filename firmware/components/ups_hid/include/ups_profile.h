@@ -21,24 +21,23 @@
 #ifndef UPSA_UPS_PROFILE_H
 #define UPSA_UPS_PROFILE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "hid_parser.h"
-
-/* Matches any product ID from a vendor. Use when a quirk is known to affect a
- * vendor's range and the exact PID list is not worth tracking. */
-#define UPS_PID_ANY 0xFFFF
 
 /* Tagged, not anonymous: hid_parser.h forward-declares `struct ups_profile`
  * to return one without pulling this header in. */
 typedef struct ups_profile {
     uint16_t    vid;
-    uint16_t    pid;        /* or UPS_PID_ANY */
+    uint16_t    pid;
+    /* Every product ID of the vendor, for a quirk known to affect its range.
+     * A flag, not a reserved pid: 0xFFFF is a real product ID (EcoFlow). */
+    bool        any_pid;
     const char *name;       /* shown in logs, /api/status and ups.model */
-    const char *note;       /* what was actually observed, and where */
     void      (*fixup)(hid_report_map_t *map);
 } ups_profile_t;
 
-/* Most specific match wins: exact VID+PID, then VID + UPS_PID_ANY, then NULL
+/* Most specific match wins: exact VID+PID, then an any_pid entry for the VID, then NULL
  * for the generic path. NULL is a normal, expected outcome. */
 const ups_profile_t *ups_profile_find(uint16_t vid, uint16_t pid);
 

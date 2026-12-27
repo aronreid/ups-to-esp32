@@ -178,7 +178,7 @@ static cJSON *diag_object(void)
     nvs_handle_t h;
     uint32_t crashes = 0;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
-        nvs_get_u32(h, "crashes", &crashes);          /* webui.c counts them */
+        nvs_get_u32(h, "crashes", &crashes);          /* crashlog.c counts them */
         nvs_close(h);
     }
     cJSON_AddNumberToObject(g, "crashes", crashes);
@@ -484,22 +484,25 @@ static bool post_rpc(const char *fn, const char *body)
 
 static bool upload_descriptor(void)
 {
-    const uint8_t *desc;
+    uint8_t *desc;
     size_t len = ups_hid_report_descriptor(&desc);
     ups_data_t d;
     ups_hid_get(&d);
     if (!len || !d.desc_hash[0]) {
+        free(desc);
         strlcpy(s_upload_why, "no UPS descriptor to send", sizeof(s_upload_why));
         return false;
     }
     if (len > 4096) {
+        free(desc);
         snprintf(s_upload_why, sizeof(s_upload_why), "descriptor too large (%u bytes)", (unsigned)len);
         return false;
     }
     strlcpy(s_upload_why, "out of memory", sizeof(s_upload_why));
     char *hex = malloc(len * 2 + 1);
+    for (size_t i = 0; hex && i < len; i++) snprintf(hex + 2 * i, 3, "%02x", desc[i]);
+    free(desc);
     if (!hex) return false;
-    for (size_t i = 0; i < len; i++) snprintf(hex + 2 * i, 3, "%02x", desc[i]);
     cJSON *b = cJSON_CreateObject();
     char id[10];
     snprintf(id, sizeof(id), "%04x:%04x", d.vid, d.pid);
@@ -816,7 +819,10 @@ static void fleet_task(void *arg)
             }
             if (s_want_log) { s_want_log = false; diaglog_request_upload("asked"); }
             const char *why = diaglog_take_request();
-            if (why && upload_log(why)) ota_hold_auto_install(false);
+            if (why) {
+                if (upload_log(why)) ota_hold_auto_install(false);
+                else diaglog_upload_failed(why);    /* the next check-in tries again */
+            }
         }
         if (got > 0 && mb_owed) {
             /* An APC Smart-UPS's Modbus capture, once per boot per UPS. Tried

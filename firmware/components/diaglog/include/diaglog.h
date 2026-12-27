@@ -42,6 +42,10 @@ void diaglog_request_upload(const char *reason);
  * asked, the gate closed, or 12 uploads already went in the last day. */
 const char *diaglog_take_request(void);
 
+/* The upload for a reason diaglog_take_request() gave did not get there: ask
+ * again at the next check-in. Tries count towards the 12 a day. */
+void diaglog_upload_failed(const char *reason);
+
 /* The newest log text, scrubbed, oldest line first, NUL-terminated, at most
  * cap - 1 bytes. Returns its length. */
 size_t diaglog_snapshot(char *out, size_t cap);

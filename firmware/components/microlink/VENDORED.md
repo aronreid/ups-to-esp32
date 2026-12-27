@@ -46,6 +46,17 @@ Build and configuration:
 
 Tasks and memory:
 
+- `src/microlink.c`: the six queues are made by `queue_create()`, their items in
+  PSRAM and only the control part internal (6.5 KB of internal RAM). No
+  interrupt uses one.
+- `src/ml_filter.c`: `s_sets` in PSRAM, as `s_flows`.
+- `src/ml_derp.c`: `ml_derp_disconnect()` copes with a queue that was never
+  made, which is how `microlink_init()` cleans up when memory is short.
+- `src/ml_wg_mgr.c` `add_peer_as()`: a new peer's slot is cleared first, and a
+  known peer whose tailnet address changed gets a new WireGuard entry (the old
+  one keeps the old address as the only allowed source).
+- `src/ml_peer_nvs.c` `ml_peer_nvs_flush()`: a failed write waits a minute.
+
 - `src/ml_derp.c`, DERP payload read loop: `vTaskDelay(pdMS_TO_TICKS(10))`,
   upstream 5. At this firmware's 100 Hz tick, 5 ms is 0 ticks, and the loop
   would spin at priority 5 and starve IDLE0 into the task watchdog. Upstream

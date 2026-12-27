@@ -165,6 +165,16 @@ void crashlog_init(void)
     bool panicked = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
                     rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT;
     nvs_handle_t h;
+    /* Counted here, once per boot, so a crash nobody opened the page after
+     * still counts. Only what means something went wrong, not a power-on or
+     * a restart after an update. */
+    if ((panicked || rr == ESP_RST_BROWNOUT) && nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        uint32_t crashes = 0;
+        nvs_get_u32(h, "crashes", &crashes);
+        nvs_set_u32(h, "crashes", crashes + 1);
+        nvs_commit(h);
+        nvs_close(h);
+    }
     if (panicked && s_rec.magic == MAGIC) {
         /* IDF's reasons for the watchdogs already name the CPU. */
         int n = strstr(s_rec.reason, "CPU")

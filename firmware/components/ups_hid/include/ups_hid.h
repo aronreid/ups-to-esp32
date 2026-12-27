@@ -59,9 +59,10 @@ void ups_hid_test_seen(uint16_t *n, bool *seen);
  * the bytes means a person with an unsupported UPS can send the exact input
  * this firmware saw, and tools/decode-hid.py reads the same file.
  *
- * Returns the length and points `out` at the buffer, or 0 with `out` untouched
- * when nothing is attached. The buffer lives as long as the attachment. */
-size_t ups_hid_report_descriptor(const uint8_t **out);
+ * Returns the length and a copy in `out`, for the caller to free(), or 0 with
+ * `out` NULL when nothing is attached (or there is no memory for the copy).
+ * With `out` NULL, only the length. */
+size_t ups_hid_report_descriptor(uint8_t **out);
 
 /* Stop all USB traffic to the UPS (true) until called again with false: no
  * interrupt pipe, no polls, no enumeration, no commands. Blocks until the

@@ -274,9 +274,10 @@ static esp_err_t store_ipcfg(const netmgr_ipcfg_t *c)
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
-    if (c && c->is_static) nvs_set_blob(h, NVS_KEY_IPCFG, c, sizeof(*c));
-    else                   nvs_erase_key(h, NVS_KEY_IPCFG);
-    err = nvs_commit(h);
+    if (c && c->is_static) err = nvs_set_blob(h, NVS_KEY_IPCFG, c, sizeof(*c));
+    else                   err = nvs_erase_key(h, NVS_KEY_IPCFG);
+    if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;     /* nothing to erase */
+    if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
     return err;
 }
@@ -393,9 +394,20 @@ static esp_err_t store_credentials(const char *ssid, const char *pass)
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
-    nvs_set_str(h, NVS_KEY_SSID, ssid);
-    nvs_set_str(h, NVS_KEY_PASS, pass ? pass : "");
-    err = nvs_commit(h);
+    /* Both or neither: a network name kept with another one's password could
+     * not be joined after the next restart. */
+    char was[33] = "";
+    size_t n = sizeof(was);
+    bool had = nvs_get_str(h, NVS_KEY_SSID, was, &n) == ESP_OK;
+    err = nvs_set_str(h, NVS_KEY_SSID, ssid);
+    if (err == ESP_OK) {
+        err = nvs_set_str(h, NVS_KEY_PASS, pass ? pass : "");
+        if (err != ESP_OK) {
+            if (had) nvs_set_str(h, NVS_KEY_SSID, was);
+            else nvs_erase_key(h, NVS_KEY_SSID);
+        }
+    }
+    if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
     return err;
 }
@@ -1014,7 +1026,10 @@ int netmgr_scan(netmgr_ap_t *out, int max)
     if (found == 0) return 0;
 
     wifi_ap_record_t *recs = calloc(found, sizeof(*recs));
-    if (!recs) return -1;
+    if (!recs) {
+        esp_wifi_clear_ap_list();       /* the driver holds the list until it is read */
+        return -1;
+    }
     esp_wifi_scan_get_ap_records(&found, recs);
 
     /* IDF returns these strongest-first. Collapse duplicate SSIDs -- a mesh

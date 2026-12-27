@@ -1130,6 +1130,7 @@ static int add_peer_as(microlink_t *ml, const ml_peer_update_t *update, int inco
 
     /* Check if peer already exists */
     int idx = find_peer_by_key(ml, update->public_key);
+    bool is_new = idx < 0;
     if (idx >= 0) {
         ESP_LOGI(TAG, "Updating existing peer %s (idx=%d)", update->hostname, idx);
     } else {
@@ -1241,6 +1242,16 @@ static int add_peer_as(microlink_t *ml, const ml_peer_update_t *update, int inco
     }
 
     ml_peer_t *p = &ml->peers[idx];
+    if (is_new) {
+        /* local patch: nothing of the slot's last peer stays behind. */
+        memset(p, 0, sizeof(*p));
+        p->wg_peer_index = -1;
+    } else if (p->vpn_ip != update->vpn_ip && p->wg_peer_index >= 0 && ml->wg_netif) {
+        /* local patch: WireGuard keeps the address a peer was added with as
+         * the only one it may send from, so a new address needs a new entry. */
+        wg_tcpip_remove_peer((struct netif *)ml->wg_netif, (u8_t)p->wg_peer_index);
+        p->wg_peer_index = -1;
+    }
     p->vpn_ip = update->vpn_ip;
     memcpy(p->public_key, update->public_key, 32);
     memcpy(p->disco_key, update->disco_key, 32);

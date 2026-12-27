@@ -45,15 +45,19 @@ typedef enum {
 /* How often NUT reads it: every poll, now and then, or once at enumeration. */
 enum { VPOLL_NORMAL = 0, VPOLL_SEMI = 1, VPOLL_STATIC = 2 };
 
-#define UPS_VARTAB_MAX_NODES 11   /* HID_PATH_MAX_DEPTH + the field's usage */
+/* A row's HID path is the collections above its field, outermost first, then
+ * the field's own usage. The collections are depth - 1 entries of
+ * ups_vartab_paths from `path`: the rows share a few dozen of them. */
+extern const uint32_t ups_vartab_paths[];
 
 typedef struct {
     const char *name;             /* NUT variable */
+    uint32_t    usage;            /* the field's: page << 16 | id */
+    uint16_t    path;             /* index into ups_vartab_paths */
     uint8_t     conv;             /* ups_vconv_t */
-    uint8_t     decimals;
-    uint8_t     poll;             /* VPOLL_* */
-    uint8_t     depth;            /* nodes used, the last is the field's usage */
-    uint32_t    node[UPS_VARTAB_MAX_NODES];
+    uint8_t     depth : 4;        /* the collections, and the field itself */
+    uint8_t     decimals : 2;
+    uint8_t     poll : 2;         /* VPOLL_* */
 } ups_vartab_row_t;
 
 typedef struct { const char *name; int index; } ups_vartab_sub_t;
@@ -101,9 +105,10 @@ typedef struct { int32_t value; uint8_t token; uint8_t clear; } ups_st_lkp_t;
 #define UPS_ST_NONZERO_OFFLINE (INT32_MIN + 1)
 typedef struct {
     const ups_st_lkp_t *lk;
+    uint32_t            usage;    /* as in ups_vartab_row_t */
+    uint16_t            path;
     uint8_t             nlk;
     uint8_t             depth;
-    uint32_t            node[UPS_VARTAB_MAX_NODES];
 } ups_st_row_t;
 extern const ups_st_row_t ups_st_rows[];
 /* The ordered status row list for subdriver `sub`, or the common one for -1. */

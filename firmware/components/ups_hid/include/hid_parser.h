@@ -71,7 +71,7 @@ typedef struct {
     bool            is_signed;
     bool            found;
     /* The full collection path above this field, as NUT writes it:
-     * map->paths[path]. NUT's variable tables name fields by path
+     * hid_path(map, path). NUT's variable tables name fields by path
      * ("UPS.PowerConverter.Input.Voltage"), and `collection` alone cannot
      * tell Input from PowerConverter.Input, or an Eaton's Input.[1] (the
      * utility) from Input.[2] (the bypass). */
@@ -100,21 +100,32 @@ typedef struct {
  * keeps the fields in use (hid_map_used_size()), PSRAM where there is some. */
 #define HID_MAX_FIELDS 256
 
-/* fields[] is last so that a copy holding only the fields in use is a prefix
- * of the struct: hid_map_used_size(). Code that reads a map never goes past
+/* Full size only while parsing. hid_map_compact() then moves the paths in use
+ * up against the fields in use, and what a board keeps is that prefix of the
+ * struct. So paths are read through hid_path(), never paths[]. cursor[] is
+ * the parser's own working space. Code that reads a map never goes past
  * fields[count - 1]; only the parser fills a full-size one. */
 typedef struct {
     size_t      count;
     size_t      path_count;
-    hid_path_t  paths[HID_MAX_PATHS];   /* distinct paths, shared by fields */
+    size_t      paths_at;               /* where the paths are, in bytes from the start */
     hid_field_t fields[HID_MAX_FIELDS];
+    hid_path_t  paths[HID_MAX_PATHS];   /* distinct paths, shared by fields */
+    uint16_t    cursor[256][HID_ITEM_TYPE_COUNT];   /* next bit, per report ID and type */
 } hid_report_map_t;
 
-/* Bytes of `map` that matter once it is parsed: everything up to and
- * including fields[count - 1]. A board keeps that much and frees the rest
- * (an APC Back-UPS uses 86 of the 256 slots). Never memset, copy or
- * sizeof() such a copy as a whole hid_report_map_t. */
-size_t hid_map_used_size(const hid_report_map_t *map);
+/* Path `i` of `map`, full size or compacted. */
+static inline const hid_path_t *hid_path(const hid_report_map_t *map, size_t i)
+{
+    return (const hid_path_t *)((const char *)map + map->paths_at) + i;
+}
+
+/* Close the gap between the fields and the paths in use, and return the bytes
+ * of `map` that then matter. A board keeps that much and frees the rest (an
+ * APC Back-UPS uses 86 of the 256 fields and 10 of the 64 paths). Once, after
+ * the last change to the fields. Never memset, copy or sizeof() such a copy
+ * as a whole hid_report_map_t. */
+size_t hid_map_compact(hid_report_map_t *map);
 
 /* Walk a raw report descriptor and record every Power Device / Battery System
  * field found. Returns the number of fields recorded. */
