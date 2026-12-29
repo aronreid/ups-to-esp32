@@ -165,6 +165,12 @@ input,select{width:100%;padding:10px 12px;border:2px solid var(--line);border-ra
   background:var(--soft);color:var(--fg);font:inherit;font-size:15px}
 input:focus,select:focus{outline:none;border-color:var(--accent)}
 input[type=number]{width:100px}
+.pwf{display:block;position:relative}
+.pwf input{min-height:46px;padding-right:76px!important}
+.pwf input::-ms-reveal{display:none}
+.pwf button{position:absolute;top:4px;bottom:4px;right:4px;width:62px;border:2px solid var(--line);
+  border-radius:11px;background:var(--card);color:var(--fg);font:inherit;font-size:13px;font-weight:700;
+  padding:0;cursor:pointer}
 hr{border:0;border-top:2px dashed var(--line);margin:16px 0}
 .danger-card{border-color:var(--bad);box-shadow:0 4px 0 var(--bad)}
 .pw-meter{display:flex;align-items:center;gap:8px;margin:4px 0 2px;font-size:12px;color:var(--dim)}
@@ -1449,21 +1455,22 @@ function askLogin(gate){
   if(!loginP) loginP=new Promise(res=>{ loginWait=res; });
   return loginP;
 }
-/* Every password field gets a show button in its label. Sending anything, or
+/* Every password field gets a Show button inside its box. Sending anything, or
    closing the login, hides them all again. */
 document.querySelectorAll('input[type=password]').forEach(i=>{
-  const b=document.createElement('button');
-  b.type='button'; b.className='link'; b.dataset.for=i.id;
+  const b=document.createElement('button'), w=document.createElement('span');
+  b.type='button'; b.dataset.for=i.id; w.className='pwf';
   b.onclick=()=>showPw(b,i.type==='password');
-  i.labels[0].append(' ',b);
+  i.replaceWith(w); w.append(i,b);
   // Shown, it is a text field: keep a phone's keyboard from changing it.
   for(const [k,v] of [['autocapitalize','none'],['autocorrect','off'],['spellcheck','false']]) i.setAttribute(k,v);
   showPw(b,false);
 });
 function showPw(b,on){
-  $(b.dataset.for).type=on?'text':'password';
-  b.textContent=on?'hide':'show';
-  b.setAttribute('aria-pressed',on);
+  const i=$(b.dataset.for);
+  i.type=on?'text':'password';
+  b.textContent=on?'Hide':'Show';
+  b.setAttribute('aria-label',b.textContent+': '+i.labels[0].firstChild.textContent.trim());
 }
 function hidePws(){ document.querySelectorAll('[data-for]').forEach(b=>showPw(b,false)); }
 function loginDone(ok){ hidePws(); $('login').hidden=true; $('lg-pass').value=''; const w=loginWait; loginWait=null; loginP=null; if(w) w(ok); }

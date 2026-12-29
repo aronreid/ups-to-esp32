@@ -510,7 +510,7 @@ the first is in double-size text, to be read from a few steps away:
 | Top, small | What the UPS is doing: `ON LINE`, `ON LINE  CHARGING`, `ON BATTERY`, `ON BATTERY  LOW`, `OVERLOAD`, `REPLACE BATTERY`, `LOW BATTERY`. Everything but on line is reversed. A VBUS fault takes this line, reversed, and takes turns with the UPS's own alarm if there are both |
 | 1 | `BATT 97%` |
 | 2 | `RUN 45 MIN` |
-| 3 | Watts and load, `61W  9%`; `~54W  9%` when the watts are worked out from the load; `LOAD 9%` with no watts to show |
+| 3 | Watts and load, `61W  9%`; `~54W  9%` when the watts are worked out from the load; `LOAD 9%` with no watts to show. A line with no room for the `%` leaves it out: `~1500W 100` |
 
 The second page is small text with the detail:
 

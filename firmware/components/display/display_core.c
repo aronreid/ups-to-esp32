@@ -45,7 +45,10 @@ void display_big_lines(const ups_data_t *d, char out[3][DISP_BIG_COLS + 1])
     int room = DISP_BIG_COLS - (int)strlen(watts) - (int)strlen(load);
     if (!watts[0])                 snprintf(t, sizeof(t), "%s%s", load[0] ? "LOAD " : "", load);
     else if (!load[0] || room < 0) snprintf(t, sizeof(t), "%s", watts);     /* watts, if only one fits */
-    else snprintf(t, sizeof(t), "%s%s%s", watts, room > 1 ? "  " : room ? " " : "", load);
+    else {
+        if (!room) load[strlen(load) - 1] = '\0';     /* a full line: the gap matters more than the % */
+        snprintf(t, sizeof(t), "%s%s%s", watts, room > 1 ? "  " : " ", load);
+    }
     put(out[2], DISP_BIG_COLS, t);
 }
 
