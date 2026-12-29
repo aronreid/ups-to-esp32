@@ -122,10 +122,20 @@ can arrive at a charge above `battery.charge.low`.
 ### Power, runtime and battery dates
 
 `battery.runtime` is the UPS's own `RunTimeToEmpty` estimate at present load.
-`ups.realpower` is published only when the UPS measures it. Otherwise
+`ups.realpower` is the UPS's measured value when it gives one. Otherwise
 `ups_power_watts` derives `PercentLoad% × ConfigActivePower`, which appears in
-`/api/status` marked estimated (1% granularity, no power factor) and never as
-a NUT variable. It returns `UPS_VALUE_ABSENT` when neither route exists.
+`/api/status` as `power` with `power_est` true (`realpower` is the measured
+value only), on the page with a `~`, and in MQTT marked estimated. Load is
+whole percent, so it moves in steps of 1% of the rating (6 W on a 600 W UPS)
+and is weak at light loads. It returns `UPS_VALUE_ABSENT` when neither route
+exists, or the rating is 0. NUT sends the estimate as `ups.realpower` too,
+since NUT has no name for an estimated value and Home Assistant makes a power
+sensor from that variable alone. **NUT** under Advanced on the Board page
+(`POST /api/nut {"estimate":false}`) turns that off, and `ups.realpower` is
+then left out unless measured. SNMP and Prometheus' `ups.realpower` series never
+carry that estimate. An APC read over Modbus is the exception to "measured":
+its `ups.realpower` is load times rating, as in NUT's own driver, and is not
+marked.
 
 `battery.date` is when the battery was fitted and `battery.date.maintenance`
 when it is due for replacement. A UPS that stores a fitted date keeps it;
@@ -316,7 +326,8 @@ mfr, model, serial and USB IDs.
 
 Board health is under `ups_esp32_`: `ups_attached`, `build_info`,
 `uptime_seconds`, `crashes_total`, `heap_free_bytes`, `heap_min_free_bytes`,
-`wifi_rssi_dbm`, `nut_clients`, and once a replace-by date is known,
+`wifi_rssi_dbm`, `nut_clients`, `power_estimated_watts` (load times the UPS's
+rating, only on a UPS that does not measure watts), and once a replace-by date is known,
 `battery_replace_due` (1 once it has passed) and `battery_replace_days` (days to
 it, negative when overdue).
 
@@ -474,7 +485,7 @@ off.
 
 ## Status indication
 
-| State | STATUS (yellow) | FAULT (red) | OLED line 3 |
+| State | STATUS (yellow) | FAULT (red) | OLED text |
 |---|---|---|---|
 | Booting | solid | off | `STATUS BOOTING` |
 | Provisioning AP up | fast blink | off | `STATUS SETUP` |
@@ -491,20 +502,32 @@ with a VCC, GND, SCL, SDA module. Plain Rev A firmware never drives a display.
 SSD1306 at I2C address 0x3C (some modules are 0x3D). An absent panel is logged
 and ignored.
 
+Two pages alternate every 5 seconds. With a UPS attached and Wi-Fi connected,
+the first is in double-size text, to be read from a few steps away:
+
+| Line | Shows |
+|---|---|
+| Top, small | What the UPS is doing: `ON LINE`, `ON LINE  CHARGING`, `ON BATTERY`, `ON BATTERY  LOW`, `OVERLOAD`, `REPLACE BATTERY`, `LOW BATTERY`. Everything but on line is reversed. A VBUS fault takes this line, reversed, and takes turns with the UPS's own alarm if there are both |
+| 1 | `BATT 97%` |
+| 2 | `RUN 45 MIN` |
+| 3 | Watts and load, `61W  9%`; `~54W  9%` when the watts are worked out from the load; `LOAD 9%` with no watts to show |
+
+The second page is small text with the detail:
+
 | Row | Shows |
 |---|---|
 | 0 | UPS model, or `MY UPS PAL` with none attached |
-| 1 | What the UPS is doing: `ON LINE`, `ON LINE  CHARGING`, `ON BATTERY`, `ON BATTERY  LOW`, `OVERLOAD`, `REPLACE BATTERY`, `LOW BATTERY`, or `UPS NOT FOUND`. Everything but on line is reversed |
+| 1 | What the UPS is doing, or `UPS NOT FOUND` |
 | 2 | The LED state, reversed when the red LED is lit |
+| 3 | Battery, input and output voltage, `26.7V IN 120 OUT 121` |
+| 4 | NUT clients and Wi-Fi signal, `NUT 2 CLIENTS -55DBM` |
+| 5 | NUT status words, `FLAGS OL CHRG` |
+| 6 | IP address |
+| 7 | `FW <version>`, or `UPDATE <tag>` when one is available |
 
-Rows 4-7 alternate every 5 seconds:
-
-| Row | Page 1 | Page 2 |
-|---|---|---|
-| 4 | `BATT 97%  RUN 45M` | `BATT 26.7V  OUT 120V` |
-| 5 | `IN 120V   LOAD 12%` | NUT status words, `FLAGS OL CHRG` |
-| 6 | IP address, or the setup AP | Wi-Fi signal, `WIFI -55 DBM` |
-| 7 | `NUT 2 CLIENTS` | `FW <version>`, or `UPDATE <tag>` when one is available |
+During setup, while Wi-Fi is connecting, or with no UPS attached, the first page
+is small text too: rows 0-2 as above, then the readings, the IP address or the
+setup AP's address, and the NUT clients.
 
 After 5 minutes with no change of state the screen dims, and every 2 minutes
 the text shifts one pixel (0-3 pixel cycle). A change of state restores full

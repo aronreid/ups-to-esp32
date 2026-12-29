@@ -181,9 +181,9 @@ typedef struct {
 static EXT_RAM_BSS_ATTR union {
     struct {
 #if CONFIG_UPSA_TAILSCALE || CONFIG_UPSA_OUTAGE_LOG || CONFIG_UPSA_TLS
-        char buf[3776];     /* + the tailscale, outagelog, history and tls objects */
+        char buf[3840];     /* + the tailscale, outagelog, history and tls objects */
 #else
-        char buf[3136];
+        char buf[3200];
 #endif
         /* Escape scratch: two bytes per input byte at worst, plus a terminator. */
         char e1[200], e2[200], e3[200], e4[200], e5[24];
@@ -298,14 +298,14 @@ static esp_err_t get_status(httpd_req_t *req)
                   jesc(netmgr_try_ssid(), S->e1, sizeof(S->e1)),
                   jesc(netmgr_try_error(), S->e2, sizeof(S->e2)));
     n += snprintf(AT(n), ROOM(n),
-                  "\"nut\":{\"port\":%u,\"name\":\"%s\",\"clients\":%d},"
+                  "\"nut\":{\"port\":%u,\"name\":\"%s\",\"clients\":%d,\"est_w\":%s},"
                   "\"ups\":{\"attached\":%s,\"mfr\":\"%s\",\"model\":\"%s\","
                   "\"vid\":\"%04x\",\"pid\":\"%04x\",\"status\":%lu,\"guard\":%d,"
                   /* The page's status bar: how the USB link is holding up.
                    * quiet_ago is -1 when the UPS has not gone quiet this boot. */
                   "\"link\":{\"quiet\":%lu,\"quiet_ago\":%ld,\"answering\":%s},",
                   NUT_DEFAULT_PORT, jesc(nut_server_ups_name(), S->e1, sizeof(S->e1)),
-                  nut_server_clients(),
+                  nut_server_clients(), nut_server_estimate_watts() ? "true" : "false",
                   d.attached ? "true" : "false", jesc(d.mfr, S->e2, sizeof(S->e2)),
                   jesc(d.model, S->e3, sizeof(S->e3)),
                   d.vid, d.pid, (unsigned long)d.status, ups_hid_guard_level(),
@@ -321,6 +321,11 @@ static esp_err_t get_status(httpd_req_t *req)
     n += json_num(AT(n), ROOM(n), "battery_voltage", d.battery_voltage, false);
     n += json_num(AT(n), ROOM(n), "input_frequency", d.input_frequency, false);
     n += json_num(AT(n), ROOM(n), "realpower",       d.ups_realpower,   false);
+    /* What the page shows: the measured watts, or load x rating, saying which. */
+    bool est;
+    const float watts = ups_power_watts(&d, &est);
+    n += json_num(AT(n), ROOM(n), "power",           watts,             false);
+    n += snprintf(AT(n), ROOM(n), "\"power_est\":%s,", est ? "true" : "false");
     n += json_num(AT(n), ROOM(n), "realpower_nom",   d.ups_realpower_nom, false);
     n += json_num(AT(n), ROOM(n), "apparentpower",   d.ups_apparentpower, false);
     n += json_num(AT(n), ROOM(n), "lowbatt_limit",   d.lowbatt_limit,   false);
@@ -1547,6 +1552,38 @@ static esp_err_t get_names(httpd_req_t *req)
     return httpd_resp_send(req, S->out, HTTPD_RESP_USE_STRLEN);
 }
 
+/* POST /api/nut {"estimate":true|false}: whether NUT sends watts worked out
+ * from load and rating when the UPS does not measure them. */
+static esp_err_t post_nut(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[48];
+    cJSON *root = read_json(req, body, sizeof(body));
+    if (!root) return ESP_FAIL;
+    const cJSON *e = cJSON_GetObjectItemCaseSensitive(root, "estimate");
+    bool valid = cJSON_IsBool(e);
+    bool on = cJSON_IsTrue(e);
+    cJSON_Delete(root);
+    httpd_resp_set_type(req, "application/json");
+    if (!valid) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"expected {\\\"estimate\\\":true|false}\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NUT_NVS_NS, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(h, NUT_NVS_EST_W, on ? 1 : 0);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"could not save the setting\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    nut_server_set_estimate_watts(on);
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
 /* {"host","ups"}: either may be "" for the default. Stores and restarts. The
  * names are checked (netmgr_name.h) to characters that need no JSON escape. */
 static esp_err_t post_names(httpd_req_t *req)
@@ -2359,7 +2396,7 @@ static esp_err_t route(httpd_req_t *req)
 #else
 #define ROUTES_OLED 0
 #endif
-#define ROUTE_COUNT (37 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS + ROUTES_OLED)
+#define ROUTE_COUNT (38 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS + ROUTES_OLED)
 
 /* Order matters: the server tries these in turn and the wildcard route
  * matches everything, so it has to be last or it swallows the API. */
@@ -2387,6 +2424,7 @@ static const struct { const char *uri; httpd_method_t method; handler_fn fn; } R
     { "/api/ipv6",             HTTP_POST, post_ipv6 },
     { "/api/names",            HTTP_GET,  get_names },
     { "/api/names",            HTTP_POST, post_names },
+    { "/api/nut",              HTTP_POST, post_nut },
     { "/api/debug",            HTTP_GET,  get_debug },
     { "/api/vars",             HTTP_GET,  get_vars },
     { "/api/reboot",           HTTP_POST, post_reboot },

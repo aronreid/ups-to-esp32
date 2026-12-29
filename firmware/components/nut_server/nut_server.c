@@ -404,6 +404,10 @@ static bool in_table(const char *name)
     return ups_hid_var_find(name, v, sizeof(v));
 }
 
+/* Send estimated watts as ups.realpower on a UPS that does not measure them.
+ * Home Assistant's NUT integration makes a power sensor of that variable only. */
+static volatile bool s_est_w = true;
+
 static int build_vars(const ups_data_t *d, char *buf, size_t cap)
 {
     const esp_app_desc_t *app = esp_app_get_description();
@@ -462,7 +466,7 @@ static int build_vars(const ups_data_t *d, char *buf, size_t cap)
     if (!in_table("input.frequency")) n += nut_emit_var(buf + n, cap - n, "input.frequency",       "%.1f", d->input_frequency);
     if (!in_table("output.voltage")) n += nut_emit_var(buf + n, cap - n, "output.voltage",        "%.1f", d->output_voltage);
     if (!in_table("ups.load")) n += nut_emit_var(buf + n, cap - n, "ups.load",              "%.0f", d->ups_load);
-    if (!in_table("ups.realpower")) n += nut_emit_var(buf + n, cap - n, "ups.realpower",         "%.0f", d->ups_realpower);
+    if (!in_table("ups.realpower")) n += nut_emit_var(buf + n, cap - n, "ups.realpower",         "%.0f", ups_nut_realpower(d, s_est_w));
     if (!in_table("ups.realpower.nominal")) n += nut_emit_var(buf + n, cap - n, "ups.realpower.nominal", "%.0f", d->ups_realpower_nom);
     if (!in_table("ups.power")) n += nut_emit_var(buf + n, cap - n, "ups.power",             "%.0f", d->ups_apparentpower);
     return n;
@@ -1304,6 +1308,10 @@ bool nut_server_ups_status(const ups_data_t *d, char *status, size_t cap)
 }
 
 const char *nut_server_ups_name(void) { return NUT_UPS_NAME; }
+
+bool nut_server_estimate_watts(void) { return s_est_w; }
+
+void nut_server_set_estimate_watts(bool on) { s_est_w = on; }
 
 esp_err_t nut_server_start(uint16_t port)
 {

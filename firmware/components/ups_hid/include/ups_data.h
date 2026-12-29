@@ -10,6 +10,7 @@
 #define UPSA_UPS_DATA_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* NAN-equivalent for "the UPS did not report this". Every consumer must check
@@ -153,19 +154,28 @@ static inline bool ups_valid(float v) { return v != UPS_VALUE_ABSENT; }
  *
  * Sets *estimated to true when the value was derived rather than measured, so
  * callers can label it honestly. Returns UPS_VALUE_ABSENT when neither route is
- * available -- never a fabricated zero. */
+ * available (a rating of 0 is no rating) -- never a fabricated zero. */
 static inline float ups_power_watts(const ups_data_t *d, bool *estimated)
 {
     if (ups_valid(d->ups_realpower)) {
         if (estimated) *estimated = false;
         return d->ups_realpower;
     }
-    if (ups_valid(d->ups_load) && ups_valid(d->ups_realpower_nom)) {
+    if (ups_valid(d->ups_load) && ups_valid(d->ups_realpower_nom) && d->ups_realpower_nom > 0) {
         if (estimated) *estimated = true;
         return d->ups_realpower_nom * (d->ups_load / 100.0f);
     }
     if (estimated) *estimated = false;
     return UPS_VALUE_ABSENT;
+}
+
+/* What NUT's ups.realpower carries: the measured watts, else the estimate where
+ * the owner allows one, else absent. NUT has no way to say "estimated", which
+ * is why it is a setting. */
+static inline float ups_nut_realpower(const ups_data_t *d, bool allow_est)
+{
+    return ups_valid(d->ups_realpower) || !allow_est ? d->ups_realpower
+                                                     : ups_power_watts(d, NULL);
 }
 
 #endif /* UPSA_UPS_DATA_H */

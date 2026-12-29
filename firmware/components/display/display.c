@@ -15,6 +15,7 @@ esp_err_t display_set_rotated(bool on) { (void)on; return ESP_ERR_NOT_SUPPORTED;
 
 #else
 
+#include "display_core.h"
 #include "font5x7.h"
 #include "board.h"
 #include "ups_hid.h"
@@ -187,7 +188,33 @@ static void nut_flags(uint32_t st, char *out, size_t n)
     }
 }
 
-/* Rows 0-2 are the same on both pages, so an alarm is never paged away:
+/* Page 0 in double size once there is a UPS to read and an address to read it
+ * at. Until then the small page says how to reach the board. */
+static bool big_page(int page, const ups_data_t *d)
+{
+    return page == 0 && d->attached && netmgr_state() == NETMGR_STA_CONNECTED;
+}
+
+/* A small top line and three double-size ones. The top line is what the UPS is
+ * doing, or the LED state when that is an alarm; with both alarming they take
+ * turns. Returns true for an alarm, as draw_header() does. */
+static bool draw_page_big(const ups_data_t *d)
+{
+    bool ups_alarm, dev_alarm;
+    const char *ups = power_text(d, &ups_alarm);
+    const char *dev = status_text(board_status_get(), &dev_alarm);
+    bool turn = pdTICKS_TO_MS(xTaskGetTickCount()) / REFRESH_MS % 2;
+
+    fb_text(0, 0, dev_alarm && (!ups_alarm || turn) ? dev : ups);
+    if (ups_alarm || dev_alarm) fb_invert_row(0);
+
+    char big[3][DISP_BIG_COLS + 1];
+    display_big_lines(d, big);
+    for (int i = 0; i < 3; i++) display_fb_text2x(s_fb, 2 + 2 * i, s_xshift, big[i]);
+    return ups_alarm || dev_alarm;
+}
+
+/* Rows 0-2 of the small pages, so an alarm is never paged away:
  *   0  the UPS model, or MY UPS PAL with none attached
  *   1  what the UPS is doing (on line / on battery / ...)
  *   2  what the LEDs are showing (design rule 5)
@@ -254,20 +281,20 @@ static void draw_page_detail(const ups_data_t *d)
     char line[32];
 
     if (d->attached) {
-        char a[12] = "", b[12] = "";
-        if (ups_valid(d->battery_voltage))
-            snprintf(a, sizeof(a), "BATT %.1fV", (double)d->battery_voltage);
-        if (ups_valid(d->output_voltage))
-            snprintf(b, sizeof(b), "OUT %dV", (int)d->output_voltage);
-        snprintf(line, sizeof(line), "%-11s%s", a, b);
-        fb_text(4, 0, line);
-
+        display_volts_line(d, line);
+        fb_text(3, 0, line);
         nut_flags(d->status, line, sizeof(line));
         fb_text(5, 0, line);
     }
 
-    if (netmgr_state() == NETMGR_STA_CONNECTED) {
-        snprintf(line, sizeof(line), "WIFI %d DBM", netmgr_rssi());
+    /* The double-size page has no room for these two. */
+    int n = nut_server_clients();
+    bool up = netmgr_state() == NETMGR_STA_CONNECTED;
+    int len = snprintf(line, sizeof(line), "NUT %d CLIENT%s", n, n == 1 ? "" : "S");
+    if (up) snprintf(line + len, sizeof(line) - len, " %dDBM", netmgr_rssi());
+    fb_text(4, 0, line);
+    if (up) {
+        snprintf(line, sizeof(line), "IP %s", netmgr_ip());
         fb_text(6, 0, line);
     }
 
@@ -377,8 +404,13 @@ static void display_task(void *arg)
             }
 
             fb_clear();
-            bool alarm = draw_header(&d);
-            if (page == 0) draw_page_main(&d); else draw_page_detail(&d);
+            bool alarm;
+            if (big_page(page, &d)) {
+                alarm = draw_page_big(&d);
+            } else {
+                alarm = draw_header(&d);
+                if (page == 0) draw_page_main(&d); else draw_page_detail(&d);
+            }
             if (oled_flush() == ESP_OK) {
                 flush_fails = 0;
             } else if (++flush_fails == FLUSH_FAILS_MAX) {

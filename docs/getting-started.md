@@ -18,6 +18,23 @@ You need a USB-connected UPS, a 5 V USB-C phone charger, and a phone or laptop w
 A board that arrived flashed needs nothing else. The sections below cover flashing,
 the login, naming, addresses and recovery.
 
+## Home Assistant
+
+Home Assistant offers a new NUT device by itself only while it has no NUT device set up
+and no other one waiting to be added. If this board is not offered, or it is your second,
+use **Add to Home Assistant** on the Board page, or in Home Assistant choose Settings,
+Devices & services, Add integration, NUT. Enter the board's address and port 3493 and
+leave the username and password empty.
+
+With MQTT on and its Home Assistant discovery ticked (Board page, Advanced, MQTT), every
+board appears by itself, however many you have.
+
+On a UPS that reports its load and rating but not watts, the board works the watts out
+and sends them over NUT as `ups.realpower`. Home Assistant keeps that sensor disabled:
+open the UPS's device page and enable it there. If the board was in Home Assistant before
+it sent watts, reload the NUT integration first, or the sensor is not listed. It is an estimate that moves in steps of
+1% of the rating.
+
 ## Flashing
 
 Download `ups-adaptor-<board>-full.bin` from [Releases](../../../releases): `reva` for

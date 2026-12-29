@@ -48,7 +48,7 @@ ESP32-S3 with USB host that you already have: see [Dev boards](docs/dev-board.md
 
 | Client | Configuration |
 |---|---|
-| Home Assistant | **NUT** integration, usually discovered. Host `ups-esp32-XXXX.local`, port `3493`, UPS `ups`, no credentials. |
+| Home Assistant | **NUT** integration, discovered if it is your first NUT device. Otherwise use **Add to Home Assistant** on the Board page. Host `ups-esp32-XXXX.local`, port `3493`, UPS `ups`, no credentials. |
 | Synology DSM | Control Panel → Hardware & Power → UPS → *Enable UPS support*, type *Synology UPS server*, the board's IP. |
 | TrueNAS / unraid | UPS service in "slave" or network mode, same address and port. |
 | Linux / Proxmox | `upsmon`, or `upsc ups@ups-esp32-XXXX.local` |

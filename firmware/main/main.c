@@ -390,6 +390,15 @@ void app_main(void)
      * no UPS reading still leaves the page and updates, and no NUT server
      * still leaves the page. ota_start() most of all, as the way out. */
     if ((err = ups_hid_start()) != ESP_OK) start_failed("USB host", err);
+    {
+        nvs_handle_t h;
+        uint8_t est = 1;
+        if (nvs_open(NUT_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_u8(h, NUT_NVS_EST_W, &est) != ESP_OK) est = 1;
+            nvs_close(h);
+        }
+        nut_server_set_estimate_watts(est != 0);
+    }
     if ((err = nut_server_start(NUT_DEFAULT_PORT)) != ESP_OK) start_failed("NUT server", err);
     /* An extra, like the fleet heartbeat: never start_failed()'s business. */
     if ((err = snmp_start()) != ESP_OK) ESP_LOGE(TAG, "SNMP did not start: %s", esp_err_to_name(err));

@@ -26,6 +26,15 @@ esp_err_t nut_server_start(uint16_t port);
 int nut_server_clients(void);
 const char *nut_server_ups_name(void);
 
+/* Whether ups.realpower carries load x rating on a UPS that does not measure
+ * watts. On unless turned off. The setter applies it at once and does not save:
+ * the workers here run on a PSRAM stack where there is some, so this file makes
+ * no flash calls. The caller keeps it in NVS (webui.c saves, main.c reads). */
+#define NUT_NVS_NS     "nut"
+#define NUT_NVS_EST_W  "est_w"      /* u8; on when missing */
+bool nut_server_estimate_watts(void);
+void nut_server_set_estimate_watts(bool on);
+
 /* ups.status exactly as a NUT client would get it, and true; or false (and
  * "") when NUT would answer DATA-STALE. Lets SNMP agree with NUT about what
  * the UPS is doing, on the same rules, without a second copy of them. */

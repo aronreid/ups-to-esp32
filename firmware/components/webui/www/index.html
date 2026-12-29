@@ -474,6 +474,9 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
         Tap a value to copy it.</p>
       <div class="items" id="nut-fields" style="margin-top:10px"></div>
       <p class="note" id="nut-example"></p>
+      <a class="btn" id="ha-add" href="https://my.home-assistant.io/redirect/config_flow_start/?domain=nut"
+        target="_blank" rel="noopener">Add to Home Assistant</a>
+      <p class="note" id="ha-note"></p>
     </div>
 
     <div class="gh"><span class="k">Network</span><i></i></div>
@@ -617,6 +620,15 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
           minute). Plain http, your password included, is not encrypted. Needs a login. Turning IPv6 off
           or removing the login turns this off too.</p>
       </div>
+    </details>
+    <details class="card" id="nutset-card">
+      <summary><span class="k">NUT</span><span id="nut-est-sum"> </span></summary>
+      <label class="chk" style="margin-top:10px"><input type="checkbox" id="nut-est"> send estimated watts
+        when the UPS does not measure them</label>
+      <p class="note">Worked out from the UPS's load and its rating, and sent as <code>ups.realpower</code>.
+        Home Assistant makes a power sensor of it, which is off until you enable it there. If the board is
+        already in Home Assistant, reload its NUT integration first. It is a guide,
+        not a meter: it moves in steps of 1% of the rating.</p>
     </details>
     <details class="card" id="mqtt-card">
       <summary><span class="k">MQTT</span><span id="mqtt-sum"> </span></summary>
@@ -1082,6 +1094,8 @@ function runtimeStale(u){
 const rt=v=>v>=3600?`${Math.floor(v/3600)} h ${Math.round(v%3600/60)} m`:`${Math.round(v/60)} min`;
 // Grouped by circuit rather than one flat grid. Absent readings are dropped,
 // not shown as a permanent dash.
+// Watts: ~ when the board worked them out from load, not the UPS's own reading.
+const watts=v=>(curU&&curU.power_est?'~':'')+num(v,' W');
 const GROUPS = [
   ['Battery', [
     ['battery_runtime','Runtime', v => rt(v) +
@@ -1111,7 +1125,8 @@ const GROUPS = [
   ['Output', [
     ['output_voltage','Voltage', v => num(v,' V')],
     ['load','Load', v => num(v,'%')],
-    ['realpower','Power', v => num(v,' W')],
+    ['power','Power', v => watts(v)+(curU.power_est?
+      ' <em style="color:var(--dim)" title="Load times the UPS\'s rating">estimated from load</em>':'')],
     ['apparentpower','Apparent', v => num(v,' VA')],
     ['realpower_nom','UPS rating', v => num(v,' W')],
   ]],
@@ -1119,7 +1134,7 @@ const GROUPS = [
 // The overview shows the first four of these the UPS has, in this order. A UPS
 // without load or input readings still fills the row with what it does have.
 const TILES=[['battery_runtime','Runtime',rt],['load','Load',v=>num(v,'%')],
-             ['realpower','Power',v=>num(v,' W')],['input_voltage','Input',v=>num(v,' V')],
+             ['power','Power',v=>watts(v)],['input_voltage','Input',v=>num(v,' V')],
              ['output_voltage','Output',v=>num(v,' V')],['battery_voltage','Battery V',v=>num(v,' V',1)],
              ['input_frequency','Frequency',v=>num(v,' Hz',1)],['lowbatt_limit','Warn below',v=>num(v,'%')]];
 const TILE_MAX=4;
@@ -1371,6 +1386,12 @@ function oledShow(o){
   if(document.activeElement!==$('oled-rot')) $('oled-rot').checked=o.rot180;
   $('oled-note').textContent=o.present?'':'No screen answered when the board started. The setting is kept for when one does.';
 }
+$('nut-est').onchange=async()=>{
+  const e=$('nut-est'), want=e.checked, r=await api('/api/nut',{estimate:want});
+  if(!r.ok) e.checked=!want;
+  toast(r.ok?'Saved':(r.error||'failed'));
+  poll();
+};
 $('oled-rot').onchange=async()=>{
   const r=await api('/api/oled',{rot180:$('oled-rot').checked});
   toast(r.ok?'Saved':(r.error||'failed'));
@@ -1428,7 +1449,24 @@ function askLogin(gate){
   if(!loginP) loginP=new Promise(res=>{ loginWait=res; });
   return loginP;
 }
-function loginDone(ok){ $('login').hidden=true; $('lg-pass').value=''; const w=loginWait; loginWait=null; loginP=null; if(w) w(ok); }
+/* Every password field gets a show button in its label. Sending anything, or
+   closing the login, hides them all again. */
+document.querySelectorAll('input[type=password]').forEach(i=>{
+  const b=document.createElement('button');
+  b.type='button'; b.className='link'; b.dataset.for=i.id;
+  b.onclick=()=>showPw(b,i.type==='password');
+  i.labels[0].append(' ',b);
+  // Shown, it is a text field: keep a phone's keyboard from changing it.
+  for(const [k,v] of [['autocapitalize','none'],['autocorrect','off'],['spellcheck','false']]) i.setAttribute(k,v);
+  showPw(b,false);
+});
+function showPw(b,on){
+  $(b.dataset.for).type=on?'text':'password';
+  b.textContent=on?'hide':'show';
+  b.setAttribute('aria-pressed',on);
+}
+function hidePws(){ document.querySelectorAll('[data-for]').forEach(b=>showPw(b,false)); }
+function loginDone(ok){ hidePws(); $('login').hidden=true; $('lg-pass').value=''; const w=loginWait; loginWait=null; loginP=null; if(w) w(ok); }
 /* A rough strength guide, not a guarantee: length counts most, mixing kinds of
    character helps, and the passwords every scanner tries first score nothing.
    No library -- zxcvbn alone is several times the size of this whole page. */
@@ -1460,6 +1498,7 @@ for(const pre of ['su','au','mk']){
   $(pre+'-pass').addEventListener('input',()=>pwMeter(pre));
 }
 async function login(user,pass){
+  hidePws();
   try{
     const res=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({user,pass})});
@@ -1548,6 +1587,7 @@ function pickUps(n){
 const forUps=url=>UPSI>1&&/^\/api\/(status|vars|cmd|descriptor|modbus)$/.test(url)?url+'?ups='+UPSI:url;
 const get=url=>fetch(forUps(url),{headers:tok?{'X-Auth-Token':tok}:{}});
 async function api(url,body){
+  hidePws();
   const go=()=>fetch(forUps(url),{method:'POST',
     headers:Object.assign({'Content-Type':'application/json'},tok?{'X-Auth-Token':tok}:{}),
     body:body===undefined?undefined:JSON.stringify(body)});
@@ -2202,6 +2242,8 @@ async function pollOnce(){
     // address does not. A hub lists every UPS's name: one NUT server, one
     // name per UPS.
     const nut=s.nut||{};
+    $('nut-est-sum').textContent=nut.est_w?'estimated watts sent':'estimated watts off';
+    if(document.activeElement!==$('nut-est')) $('nut-est').checked=!!nut.est_w;
     const host=s.wifi.ip;
     const fields=[['Host',`${s.wifi.host||'ups-esp32'}.local`],['or address',host],
                   ['Port',String(nut.port||3493)]];
@@ -2218,6 +2260,8 @@ async function pollOnce(){
         `<div class="stat copyable" data-copy="${esc(v)}"><span class="sk">${esc(k)}</span><span class="sv">${esc(v)}</span></div>`).join('');
       $('nut-example').innerHTML=`Test it from any machine with NUT installed: `+
         `<code>upsc ${esc(nut.name||'ups')}@${esc(host)}</code>`;
+      $('ha-note').textContent=`Opens NUT setup in your Home Assistant. Enter host ${host} and port ${nut.port||3493}; `+
+        `leave the username and password empty.`;
       document.querySelectorAll('#nut-fields .copyable').forEach(el=>el.onclick=async()=>{
         const t=el.dataset.copy;
         toast(await copyText(t,el.querySelector('.sv'))?'Copied '+t:'Selected, press copy');

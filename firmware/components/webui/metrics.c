@@ -74,6 +74,19 @@ void metrics_render(const metrics_src_t *m, metrics_write_fn w, void *ctx)
         ups_gauge(w, ctx, ups, "ups.realpower.nominal", "Nameplate real power, watts.", d->ups_realpower_nom);
         ups_gauge(w, ctx, ups, "ups.power", "Apparent power, VA.", d->ups_apparentpower);
 
+        /* Watts worked out from load and rating, where the UPS does not meter
+         * them. In the board's own namespace, so ups.realpower above stays a
+         * measurement. */
+        bool est;
+        float watts = ups_power_watts(d, &est);
+        if (est) {
+            help(w, ctx, "ups_esp32_power_estimated_watts", "gauge",
+                 "Power drawn, watts, estimated as load times the UPS's rating.");
+            snprintf(line, sizeof(line), "ups_esp32_power_estimated_watts{ups=\"%s\"} %g\n",
+                     ups, (double)watts);
+            w(ctx, line);
+        }
+
         /* The board's own battery reminder (GitHub #7). Not a NUT variable,
          * so in the board's own namespace: 1 once the replace-by date has
          * passed, and the days to it (negative when overdue). */

@@ -60,6 +60,7 @@ const uint8_t font5x7[FONT_GLYPH_COUNT][FONT_WIDTH] = {
     {0x63,0x14,0x08,0x14,0x63}, /* X     */
     {0x03,0x04,0x78,0x04,0x03}, /* Y     */
     {0x61,0x51,0x49,0x45,0x43}, /* Z     */
+    {0x08,0x04,0x08,0x10,0x08}, /* ~     */
 };
 
 int font_index(char c)
@@ -74,6 +75,7 @@ int font_index(char c)
     case '.': return 3;
     case '/': return 4;
     case ':': return 5;
+    case '~': return 43;
     default:  return 6;   /* '?' */
     }
 }
