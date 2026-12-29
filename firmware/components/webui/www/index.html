@@ -575,6 +575,9 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
     <!-- Shown only by firmware that drives a screen, which adds s.oled. -->
     <details class="card" id="oled-card" hidden>
       <summary><span class="k">Screen</span><span id="oled-sum"> </span></summary>
+      <p class="note">Large can be read from a few steps away. Small also shows the board's address.</p>
+      <label class="chk"><input type="radio" name="osz" id="oled-large"> large text</label>
+      <label class="chk"><input type="radio" name="osz" id="oled-small"> small text</label>
       <label class="chk" style="margin-top:10px"><input type="checkbox" id="oled-rot"> rotate the screen 180°,
         for a board mounted the other way up</label>
       <p class="note" id="oled-note"></p>
@@ -1384,12 +1387,13 @@ function tlsShow(t){
   $('tls-req').disabled=!t.on||(!t.https&&!t.require);
   $('tls-reqnote').textContent=t.https||t.require?'':'Open the HTTPS page to turn this on.';
 }
-// The screen's orientation. It turns as soon as the box is ticked.
+// The screen's orientation and text size. Both change as soon as they are picked.
 function oledShow(o){
   if(!o) return;
   $('oled-card').hidden=false;
-  $('oled-sum').textContent=!o.present?'no screen found':o.rot180?'rotated 180°':'normal';
+  $('oled-sum').textContent=!o.present?'no screen found':(o.small?'small text':'large text')+(o.rot180?', rotated 180°':'');
   if(document.activeElement!==$('oled-rot')) $('oled-rot').checked=o.rot180;
+  if(document.activeElement?.name!=='osz') $(o.small?'oled-small':'oled-large').checked=true;
   $('oled-note').textContent=o.present?'':'No screen answered when the board started. The setting is kept for when one does.';
 }
 $('nut-est').onchange=async()=>{
@@ -1400,6 +1404,12 @@ $('nut-est').onchange=async()=>{
 };
 $('oled-rot').onchange=async()=>{
   const r=await api('/api/oled',{rot180:$('oled-rot').checked});
+  toast(r.ok?'Saved':(r.error||'failed'));
+  poll();
+};
+for(const [id,small] of [['oled-large',false],['oled-small',true]]) $(id).onchange=async()=>{
+  const r=await api('/api/oled',{small});
+  if(!r.ok) $(small?'oled-large':'oled-small').checked=true;
   toast(r.ok?'Saved':(r.error||'failed'));
   poll();
 };

@@ -534,6 +534,12 @@ the text shifts one pixel (0-3 pixel cycle). A change of state restores full
 brightness; nothing dims while an alarm shows. A BOOT press wakes a dimmed
 screen or flips the page.
 
+To have the first page in small text all the time, choose **small text** (Board
+page, Settings, Screen). It shows the rows of the setup page above, with the
+IP address, and the second page stays as it is. Large is the default. The
+setting takes effect at once and is kept across restarts and updates
+(`POST /api/oled {"small": true}`).
+
 For a board mounted the other way up, **Rotate the screen 180°** (Board page,
 Settings, Screen) turns the image. The panel does the turning, so the layout
 is unchanged; the setting takes effect at once and is kept across restarts

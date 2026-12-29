@@ -446,8 +446,9 @@ static esp_err_t get_status(httpd_req_t *req)
 #endif
 #if CONFIG_UPSA_HAVE_OLED
     /* Only on firmware that drives a screen: the page shows its card then. */
-    n += snprintf(AT(n), ROOM(n), ",\"oled\":{\"present\":%s,\"rot180\":%s}",
-                  display_present() ? "true" : "false", display_rotated() ? "true" : "false");
+    n += snprintf(AT(n), ROOM(n), ",\"oled\":{\"present\":%s,\"rot180\":%s,\"small\":%s}",
+                  display_present() ? "true" : "false", display_rotated() ? "true" : "false",
+                  display_small() ? "true" : "false");
 #endif
 #if CONFIG_UPSA_TLS
     /* "https": whether this request came in over it, so the page can offer
@@ -2203,8 +2204,8 @@ static esp_err_t post_reboot(httpd_req_t *req)
 /* One place that knows how many routes there are, used both to size the
  * server's handler table and to walk it. */
 #if CONFIG_UPSA_HAVE_OLED
-/* The screen turned 180 degrees: {"rot180":true|false}. Saved, and the
- * panel turns at once. */
+/* The screen turned 180 degrees and its text size: {"rot180":true|false},
+ * {"small":true|false} or both. Saved, and shown at once. */
 static esp_err_t post_oled(httpd_req_t *req)
 {
     if (!may_write(req)) return ESP_OK;
@@ -2212,19 +2213,23 @@ static esp_err_t post_oled(httpd_req_t *req)
     cJSON *root = read_json(req, body, sizeof(body));
     if (!root) return ESP_FAIL;
     const cJSON *rot = cJSON_GetObjectItemCaseSensitive(root, "rot180");
-    bool valid = cJSON_IsBool(rot);
-    bool want = cJSON_IsTrue(rot);
+    const cJSON *sm = cJSON_GetObjectItemCaseSensitive(root, "small");
+    bool has_rot = rot != NULL, has_small = sm != NULL;
+    bool valid = (has_rot || has_small) && (!has_rot || cJSON_IsBool(rot))
+              && (!has_small || cJSON_IsBool(sm));
+    bool want_rot = cJSON_IsTrue(rot), want_small = cJSON_IsTrue(sm);
     cJSON_Delete(root);
     httpd_resp_set_type(req, "application/json");
     if (!valid) {
-        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"expected {\\\"rot180\\\":true|false}\"}",
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"expected {\\\"rot180\\\":true|false} or {\\\"small\\\":true|false}\"}",
                                HTTPD_RESP_USE_STRLEN);
     }
     /* Saved here, not in display.c, which runs on a PSRAM stack on Rev B. */
     nvs_handle_t h;
     esp_err_t err = nvs_open(DISPLAY_NVS_NS, NVS_READWRITE, &h);
     if (err == ESP_OK) {
-        err = nvs_set_u8(h, DISPLAY_NVS_ROT, want ? 1 : 0);
+        if (has_rot) err = nvs_set_u8(h, DISPLAY_NVS_ROT, want_rot ? 1 : 0);
+        if (err == ESP_OK && has_small) err = nvs_set_u8(h, DISPLAY_NVS_SMALL, want_small ? 1 : 0);
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
@@ -2232,8 +2237,14 @@ static esp_err_t post_oled(httpd_req_t *req)
         return httpd_resp_send(req, "{\"ok\":false,\"error\":\"could not save the setting\"}",
                                HTTPD_RESP_USE_STRLEN);
     }
-    display_set_rotated(want);
-    ESP_LOGI(TAG, "screen %s", want ? "rotated 180 degrees" : "the normal way up");
+    if (has_rot) {
+        display_set_rotated(want_rot);
+        ESP_LOGI(TAG, "screen %s", want_rot ? "rotated 180 degrees" : "the normal way up");
+    }
+    if (has_small) {
+        display_set_small(want_small);
+        ESP_LOGI(TAG, "screen text %s", want_small ? "small" : "large");
+    }
     return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
 }
 

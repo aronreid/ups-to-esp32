@@ -43,4 +43,11 @@ bool display_present(void);
 bool display_rotated(void);
 esp_err_t display_set_rotated(bool on);
 
+/* The first page in small text (more on it, the IP address included) instead
+ * of double size, which is the default. Set and kept the same way. */
+#define DISPLAY_NVS_SMALL "small"
+
+bool display_small(void);
+esp_err_t display_set_small(bool on);
+
 #endif /* UPSA_DISPLAY_H */

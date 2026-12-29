@@ -12,6 +12,8 @@ void display_line(int row, const char *text) { (void)row; (void)text; }
 bool display_present(void) { return false; }
 bool display_rotated(void) { return false; }
 esp_err_t display_set_rotated(bool on) { (void)on; return ESP_ERR_NOT_SUPPORTED; }
+bool display_small(void) { return false; }
+esp_err_t display_set_small(bool on) { (void)on; return ESP_ERR_NOT_SUPPORTED; }
 
 #else
 
@@ -69,6 +71,10 @@ static int s_xshift;                        /* burn-in walk, 0..3 px */
  * stack on Rev B and must make no flash calls. */
 static volatile bool s_rot;
 static volatile bool s_rot_pending;
+
+/* The first page in small text, chosen on the page; kept in NVS the same way. */
+static volatile bool s_small;
+static volatile bool s_small_pending;
 
 static esp_err_t oled_cmd(uint8_t c)
 {
@@ -188,11 +194,12 @@ static void nut_flags(uint32_t st, char *out, size_t n)
     }
 }
 
-/* Page 0 in double size once there is a UPS to read and an address to read it
- * at. Until then the small page says how to reach the board. */
+/* Page 0 in double size, unless small text is chosen, once there is a UPS to
+ * read and an address to read it at. Until then the small page says how to
+ * reach the board. */
 static bool big_page(int page, const ups_data_t *d)
 {
-    return page == 0 && d->attached && netmgr_state() == NETMGR_STA_CONNECTED;
+    return page == 0 && !s_small && d->attached && netmgr_state() == NETMGR_STA_CONNECTED;
 }
 
 /* A small top line and three double-size ones. The top line is what the UPS is
@@ -368,6 +375,14 @@ static void display_task(void *arg)
             force = true;
         }
 
+        /* Text size changed from the page: show the page it changes, now. */
+        if (s_small_pending) {
+            s_small_pending = false;
+            page = 0;
+            last_page = last_wake = now;
+            force = true;
+        }
+
         /* A press wakes the screen and flips the page. Five in four seconds
          * also clears Wi-Fi (main.c); flipping pages on the way is harmless. */
         bool button = board_factory_button_pressed();
@@ -483,6 +498,20 @@ esp_err_t display_set_rotated(bool on)
     if (on != s_rot) {
         s_rot = on;
         if (s_ready) s_rot_pending = true;  /* before init, oled_init_panel() uses it */
+    }
+    return ESP_OK;
+}
+
+bool display_small(void)
+{
+    return s_small;
+}
+
+esp_err_t display_set_small(bool on)
+{
+    if (on != s_small) {
+        s_small = on;
+        s_small_pending = true;
     }
     return ESP_OK;
 }
