@@ -392,6 +392,17 @@ void app_main(void)
     /* The rest of the board is still worth having without any one of these:
      * no UPS reading still leaves the page and updates, and no NUT server
      * still leaves the page. ota_start() most of all, as the way out. */
+#if CONFIG_UPSA_SERIAL_EXPERIMENTAL
+    {
+        nvs_handle_t h;
+        uint8_t on = 0;
+        if (nvs_open(UPS_SER_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_u8(h, UPS_SER_NVS_ON, &on) != ESP_OK) on = 0;
+            nvs_close(h);
+        }
+        ups_hid_serial_set(on != 0);
+    }
+#endif
     if ((err = ups_hid_start()) != ESP_OK) start_failed("USB host", err);
     {
         nvs_handle_t h;

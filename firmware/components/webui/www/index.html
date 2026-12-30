@@ -639,6 +639,21 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
         already in Home Assistant, reload its NUT integration first. It is a guide,
         not a meter: it moves in steps of 1% of the rating.</p>
     </details>
+    <!--serial>-->
+    <details class="card" id="ser-card" hidden>
+      <summary><span class="k">Serial UPS</span><span id="ser-sum"> </span></summary>
+      <p class="note"><b>Experimental.</b> For a UPS that has only a serial port: plug a USB-to-serial adapter
+        into the board's UPS port. The board only reads the UPS. It sends it no commands.</p>
+      <label class="chk"><input type="checkbox" id="ser-on"> read a UPS through a serial adapter</label>
+      <p class="note" id="ser-note"></p>
+      <p class="note"><b style="color:var(--bad)">APC: use APC's own serial cable</b> (940-0024C or the same
+        wiring). An ordinary one can switch the UPS off. The first time, unplug anything important from the UPS.</p>
+      <details class="more"><summary>more</summary>Works with CyberPower's text protocol and with older APC
+        Smart-UPS, Matrix-UPS and Back-UPS Pro. Newer APC Smart-UPS (SMT, SMX) use another protocol on their serial
+        port: connect those by USB. Adapters: Prolific PL2303, FTDI, Silicon Labs CP210x and WCH CH340.
+        Turning this on or off restarts the adapter, not the UPS.</details>
+    </details>
+    <!--<serial-->
     <details class="card" id="mqtt-card">
       <summary><span class="k">MQTT</span><span id="mqtt-sum"> </span></summary>
       <p class="note">Sends the UPS's readings and the Outputs to an MQTT broker, such as
@@ -788,6 +803,20 @@ const CAP_TEST=1, CAP_BEEPER=2, CAP_LOWBATT=4, CAP_SHUTDOWN=8, CAP_BATTDATE=16;
 const CODES=[[OL,'OL'],[OB,'OB'],[LB,'LB'],[CHRG,'CHRG'],[DISCHRG,'DISCHRG'],[RB,'RB'],[OVER,'OVER']];
 const PROVISIONING = 1;
 
+/*serial>*/
+// What a serial adapter in the UPS port is doing while no UPS is attached: a
+// headline, a sentence and a few words for its card. The states are ups_hid.h's.
+function serialSays(u){
+  const x=u.serial||{}, m=x.maker;
+  return {
+    1:['Serial adapter found, but turned off',`A ${m} serial adapter is plugged in. To use it, turn on Serial UPS under Board, Advanced.`,`${m} adapter found`],
+    2:['No UPS answering by serial',`The ${m} adapter is ready and the board asks every 10 seconds. Check that the UPS is on, and the cable between it and the adapter.`,'no UPS answering'],
+    3:['Something answered, but not a UPS this board knows',`The ${m} adapter is ready and something replies through it, but not in CyberPower's or APC's language.`,'unknown answer'],
+    4:['The serial adapter hears itself',`Whatever the board sends through the ${m} adapter comes straight back. Its send and receive pins are joined, or the cable is the wrong one.`,'hears itself'],
+    6:['Serial adapter not supported',`A ${m} device is plugged in, but it is not a serial adapter this board can use.`,`${m} adapter not supported`],
+    7:['The serial adapter is not working',`The ${m} adapter does not do what the board asks. Unplug it and plug it back in.`,'adapter not working']}[x.state];
+}
+/*<serial*/
 // Worst news first: a low battery matters more than which source feeds the load.
 function explain(u) {
   const s = u.status;
@@ -796,6 +825,7 @@ function explain(u) {
     'After five restarts in a row caused by the UPS, the board stopped using USB so it stays online and can be updated. Nothing is being monitored. Press Try again, or restart the board, to retry.'];
   if (u.guard===1) return ['bad','warn','Not reading this UPS: it kept crashing the board',
     'After three restarts in a row caused by the UPS, the board still identifies it but no longer reads it, so it stays online and can be updated. Please send its info to the developer under Power. Press Try again, or restart the board, to retry.'];
+  /*serial>*/ if(!u.attached&&serialSays(u)) return ['bad','off',...serialSays(u)]; /*<serial*/
   if (!u.attached) return ['bad','off','No UPS detected',
     'Check the USB cable to the UPS. The board keeps looking.'];
   if (s & OVER) return ['bad','warn','Overloaded',
@@ -1004,11 +1034,16 @@ function sbBuild(s){
     }
   }
   const lk=u.link||{}, q=lk.quiet||0;
+  let via='Connected over USB.';
+  /*serial>*/
+  if(u.serial&&u.serial.state===5) via=`Connected by serial, through a ${u.serial.maker} adapter.`;
+  if(!u.attached&&serialSays(u)) add('ups','ups','r','UPS','No UPS',serialSays(u)[1],'overview');
+  else /*<serial*/
   if(!u.attached) add('ups','ups','r','UPS','No UPS','Nothing is answering on the USB port. Check the cable to the UPS.','overview');
   else if(lk.answering===false) add('ups','ups','r','UPS','UPS not answering','The board is trying to get it back.','overview',0,'The board is trying to get it back.');
   else if(lk.quiet_ago>=0&&lk.quiet_ago<600)
     add('ups','ups','y','UPS','UPS link unsteady',`The UPS stopped answering ${q}× since the board started, last ${dur(lk.quiet_ago)} ago. The board got it back each time.`,'overview',0,'It keeps dropping off. The board gets it back each time.');
-  else add('ups','ups','g','UPS','UPS answering',q?`It stopped answering ${q}× since the board started and came back each time.`:'Connected over USB.','overview');
+  else add('ups','ups','g','UPS','UPS answering',q?`It stopped answering ${q}× since the board started and came back each time.`:via,'overview');
   const w=s.wifi||{};
   if(w.wired) add('net','lan','g','LAN','Ethernet','Connected by cable.','board','addr-card');
   else if(w.state===3){
@@ -1086,8 +1121,9 @@ function advReveal(id){
  * the status, the rest from each card's loader; a hidden card is not named. */
 const advOn={};
 function advSummary(s){
+  /*serial>*/ if(s) advOn.ser=s.ups&&s.ups.serial&&s.ups.serial.on; /*<serial*/
   if(s){ advOn.ts=s.tailscale&&s.tailscale.enabled; advOn.tls=s.tls&&s.tls.require; }
-  const on=[['addr','Fixed address'],['ip6','IPv6'],['mqtt','MQTT'],['snmp','SNMP'],['outset','Outputs'],
+  const on=[['addr','Fixed address'],['ip6','IPv6'],['mqtt','MQTT'],/*serial>*/['ser','Serial UPS'],/*<serial*/['snmp','SNMP'],['outset','Outputs'],
     ['ts','Tailscale'],['tls','Required HTTPS']].filter(([k])=>advOn[k]&&!$(k+'-card').hidden).map(x=>x[1]);
   $('adv-sum').textContent=on.length?on.join(', ').replace(/, ([^,]*)$/,' and $1')+' on':'nothing switched on';
 }
@@ -1396,6 +1432,27 @@ function oledShow(o){
   if(document.activeElement?.name!=='osz') $(o.small?'oled-small':'oled-large').checked=true;
   $('oled-note').textContent=o.present?'':'No screen answered when the board started. The setting is kept for when one does.';
 }
+/*serial>*/
+function serShow(u){
+  const x=u.serial;
+  if(!x) return;
+  const say=x.state===5?['','','UPS connected']:serialSays(u);
+  $('ser-card').hidden=false;
+  $('ser-sum').textContent=(x.on?'on':'off')+(say?', '+say[2]:x.on?', no adapter plugged in':'');
+  $('ser-note').textContent=say?say[1]:'';
+  if(!$('ser-on').disabled) $('ser-on').checked=x.on;
+}
+$('ser-on').onchange=async()=>{
+  // The answer takes a few seconds when an adapter is in: it is restarted first.
+  const e=$('ser-on'), want=e.checked;
+  e.disabled=true;
+  const r=await api('/api/serial',{on:want});
+  e.disabled=false;
+  if(!r.ok) e.checked=!want;
+  toast(!r.ok?(r.error||'failed'):r.replug?'Saved. Unplug the adapter and plug it back in':'Saved');
+  poll();
+};
+/*<serial*/
 $('nut-est').onchange=async()=>{
   const e=$('nut-est'), want=e.checked, r=await api('/api/nut',{estimate:want});
   if(!r.ok) e.checked=!want;
@@ -2328,6 +2385,7 @@ async function pollOnce(){
     tsShow(s.tailscale);
     tlsShow(s.tls);
     oledShow(s.oled);
+    /*serial>*/ serShow(u); /*<serial*/
     olShow(s.outagelog);
     histShow(s.history);
     if(histSpan && Date.now()-histT>60000) histLoad();

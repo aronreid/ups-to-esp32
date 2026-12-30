@@ -1,0 +1,11 @@
+menu "UPS serial port (experimental)"
+    config UPSA_SERIAL_EXPERIMENTAL
+        bool "Read a UPS through a USB-to-serial adapter"
+        default y
+        help
+            A Prolific, FTDI, Silicon Labs or WCH adapter in the UPS port,
+            2400 8N1, CyberPower's text protocol or APC's Smart signaling,
+            read-only. This builds it in and adds a switch to the page. The
+            switch is off until the owner turns it on, and until then the
+            board sends an adapter nothing.
+endmenu

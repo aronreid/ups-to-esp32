@@ -7,6 +7,10 @@ or joined, and every line break in the script stays, so an error in a
 browser's console still shows readable code. Text inside strings, template
 literals and regular expressions is left exactly as written.
 
+What stands between "serial>" and "<serial" comments is for a build that can
+read a serial UPS (CONFIG_UPSA_SERIAL_EXPERIMENTAL, --serial here). Every
+other build leaves it out.
+
 Then gzip, best compression, no name or timestamp in the header, so the same
 page always builds the same bytes."""
 import gzip
@@ -132,7 +136,16 @@ def strip_html(html):
     return _lines(re.sub(r"<!--.*?-->", "", html, flags=re.S))
 
 
-def strip_page(page):
+def drop_serial(page):
+    page, n = re.subn(r"/\*serial>\*/.*?/\*<serial\*/|<!--serial>-->.*?<!--<serial-->", "", page, flags=re.S)
+    if re.search(r"serial>(\*/|-->)|(/\*|<!--)<serial", page):
+        raise ValueError("a serial> or <serial mark has no partner")
+    return page
+
+
+def strip_page(page, serial=False):
+    if not serial:
+        page = drop_serial(page)
     parts = re.split(r"(<style>.*?</style>|<script>.*?</script>)", page, flags=re.S)
     done = []
     for p in parts:
@@ -151,7 +164,7 @@ def main():
     with open(src, encoding="utf-8") as f:
         page = f.read()
     with open(dst, "wb") as f:
-        f.write(gzip.compress(strip_page(page).encode(), compresslevel=9, mtime=0))
+        f.write(gzip.compress(strip_page(page, "--serial" in sys.argv[3:]).encode(), compresslevel=9, mtime=0))
 
 
 if __name__ == "__main__":

@@ -145,6 +145,29 @@ for up to eight UPSes. Replacement is due a number of years after fitting
 carries "Battery replacement due!", after any alarm the UPS raises itself. The
 board never sets `RB` for this. Without a set clock nothing is due.
 
+### Serial UPS (experimental)
+
+A UPS with only an RS-232 port can be read through a USB-to-serial adapter in
+the UPS port. **Serial UPS** under Advanced on the Board page
+(`POST /api/serial {"on":true}`) turns it on; it is off by default, and then
+the board recognises an adapter but sends it nothing.
+`CONFIG_UPSA_SERIAL_EXPERIMENTAL` builds it in.
+
+- **Adapters** (`serial_adapter.h`), by USB ID: Prolific PL2303, FTDI, Silicon
+  Labs CP2101 to CP2104, WCH CH340 and CH341. Opened at 2400 8N1, no flow
+  control, DTR and RTS low.
+- **UPSes**: CyberPower's text protocol (`powerpanel.c`) and APC's Smart
+  signalling (`apc_smart.c`). Until one identifies itself, only each protocol's
+  identity request is sent, every 10 seconds. After that only requests that
+  read a value are sent: no test, beeper or shutdown command. APC's Microlink
+  (Smart-UPS SMT and SMX) is not supported over serial.
+- **Cable**: APC's 9-pin ports are not wired as RS-232 usually is, and an
+  ordinary cable can switch the UPS off. Use APC's 940-0024C or the same wiring.
+
+`/api/status` has it as `ups.serial`: `on`, `maker`, and `state`, 0 no adapter,
+1 found but turned off, 2 no answer, 3 an unknown answer, 4 the board's own
+bytes came back, 5 a UPS answered, 6 adapter not supported, 7 adapter failed.
+
 ## NUT
 
 | Command | Behaviour |

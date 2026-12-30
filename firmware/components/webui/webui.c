@@ -367,6 +367,13 @@ static esp_err_t get_status(httpd_req_t *req)
                   "\"test_n\":%u,\"test_seen\":%s",
                   (unsigned long)d.caps, d.beeper, d.test_result,
                   (unsigned)test_n, test_seen ? "true" : "false");
+#if CONFIG_UPSA_SERIAL_EXPERIMENTAL
+    /* Only in a build that can read a serial UPS: the page shows its card then. */
+    ups_hid_serial_t ser;
+    ups_hid_serial_get(&ser);
+    n += snprintf(AT(n), ROOM(n), ",\"serial\":{\"on\":%s,\"state\":%u,\"maker\":\"%s\"}",
+                  ser.on ? "true" : "false", ser.state, ser.maker);
+#endif
     ota_status_t o;
     ota_get(&o);
     n += snprintf(AT(n), ROOM(n),
@@ -1585,6 +1592,46 @@ static esp_err_t post_nut(httpd_req_t *req)
     return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
 }
 
+#if CONFIG_UPSA_SERIAL_EXPERIMENTAL
+/* POST /api/serial {"on":true|false}: read a UPS through a USB-to-serial
+ * adapter. An adapter already plugged in has the port power-cycled, so it is
+ * opened, or let go, now. A UPS on USB is not touched. */
+static esp_err_t post_serial(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[48];
+    cJSON *root = read_json(req, body, sizeof(body));
+    if (!root) return ESP_FAIL;
+    const cJSON *e = cJSON_GetObjectItemCaseSensitive(root, "on");
+    bool valid = cJSON_IsBool(e);
+    bool on = cJSON_IsTrue(e);
+    cJSON_Delete(root);
+    httpd_resp_set_type(req, "application/json");
+    if (!valid) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"expected {\\\"on\\\":true|false}\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(UPS_SER_NVS_NS, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(h, UPS_SER_NVS_ON, on ? 1 : 0);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"could not save the setting\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    ups_hid_serial_t was;
+    ups_hid_serial_get(&was);
+    ups_hid_serial_set(on);
+    if (on != was.on && was.state != UPS_SER_NONE && ups_hid_recover() != ESP_OK) {
+        return httpd_resp_send(req, "{\"ok\":true,\"replug\":true}", HTTPD_RESP_USE_STRLEN);
+    }
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+#endif
+
 /* {"host","ups"}: either may be "" for the default. Stores and restarts. The
  * names are checked (netmgr_name.h) to characters that need no JSON escape. */
 static esp_err_t post_names(httpd_req_t *req)
@@ -2407,7 +2454,12 @@ static esp_err_t route(httpd_req_t *req)
 #else
 #define ROUTES_OLED 0
 #endif
-#define ROUTE_COUNT (38 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS + ROUTES_OLED)
+#if CONFIG_UPSA_SERIAL_EXPERIMENTAL
+#define ROUTES_SERIAL 1
+#else
+#define ROUTES_SERIAL 0
+#endif
+#define ROUTE_COUNT (38 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS + ROUTES_OLED + ROUTES_SERIAL)
 
 /* Order matters: the server tries these in turn and the wildcard route
  * matches everything, so it has to be last or it swallows the API. */
@@ -2436,6 +2488,9 @@ static const struct { const char *uri; httpd_method_t method; handler_fn fn; } R
     { "/api/names",            HTTP_GET,  get_names },
     { "/api/names",            HTTP_POST, post_names },
     { "/api/nut",              HTTP_POST, post_nut },
+#if CONFIG_UPSA_SERIAL_EXPERIMENTAL
+    { "/api/serial",           HTTP_POST, post_serial },
+#endif
     { "/api/debug",            HTTP_GET,  get_debug },
     { "/api/vars",             HTTP_GET,  get_vars },
     { "/api/reboot",           HTTP_POST, post_reboot },
