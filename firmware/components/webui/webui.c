@@ -149,52 +149,50 @@ static int json_num(char *p, size_t cap, const char *name, float v, bool last)
  * thirty seconds later, and the only trace is a reset reason nobody reads.
  * One did exactly that here and it was found by chance.
  *
- * Counted once per boot, on the first request served -- /api/status or
- * /metrics, whichever comes first -- and only for the reasons that mean
- * something went wrong, not for an ordinary power-on or a deliberate restart
- * after an update. */
+ * Counted by crashlog_init() at boot, before this can be asked. */
 static uint32_t crash_count(void)
 {
     static bool counted;
     static uint32_t crashes;
     if (!counted) {
         counted = true;
-        esp_reset_reason_t rr = esp_reset_reason();
         nvs_handle_t h;
-        if (nvs_open("upsa", NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_open("upsa", NVS_READONLY, &h) == ESP_OK) {
             nvs_get_u32(h, "crashes", &crashes);
-            if (rr == ESP_RST_PANIC || rr == ESP_RST_TASK_WDT ||
-                rr == ESP_RST_INT_WDT || rr == ESP_RST_WDT ||
-                rr == ESP_RST_BROWNOUT) {
-                crashes++;
-                nvs_set_u32(h, "crashes", crashes);
-                nvs_commit(h);
-            }
             nvs_close(h);
         }
     }
     return crashes;
 }
 
+/* A reply sent a buffer at a time: "Streamed replies", below. */
+typedef struct {
+    httpd_req_t *req;
+    size_t       n;
+    bool         failed;
+    char         buf[1024];
+} out_t;
+
 /* Scratch for the larger replies below (status, update notes, network,
- * names, SNMP). They run only through route(), one at a time under
+ * names, SNMP) and the streamed ones. They run only through route(), one at a time under
  * s_req_lock, use their part only during the call and rewrite it in full
- * each time: one union instead of a static each (~3 KB of Rev A's RAM).
+ * each time: one union instead of a static each (~4.5 KB of Rev A's RAM).
  * send_err() is called from inside other handlers, so it keeps its own. */
 static EXT_RAM_BSS_ATTR union {
     struct {
 #if CONFIG_UPSA_TAILSCALE || CONFIG_UPSA_OUTAGE_LOG || CONFIG_UPSA_TLS
-        char buf[3776];     /* + the tailscale, outagelog, history and tls objects */
+        char buf[3840];     /* + the tailscale, outagelog, history and tls objects */
 #else
-        char buf[3136];
+        char buf[3200];
 #endif
         /* Escape scratch: two bytes per input byte at worst, plus a terminator. */
         char e1[200], e2[200], e3[200], e4[200], e5[24];
     } status;
     struct { char tag[48], url[160], notes[1024]; } notes;
-    struct { char out[1024]; } network;
+    struct { char out[1024], a[40], b[40], d[40], e[40], f[40], g[40], h[40], i[40]; } network;
     struct { char out[256]; } names;
     struct { char out[640]; } snmp;
+    struct { out_t out; ups_data_t ups; } stream;       /* ups: /metrics reads it as it streams */
 } s_scratch;
 
 static esp_err_t get_status(httpd_req_t *req)
@@ -291,19 +289,23 @@ static esp_err_t get_status(httpd_req_t *req)
      * which is the only moment a person can be told it without a router. */
     n += snprintf(AT(n), ROOM(n),
                   "\"host\":\"%s\",\"join\":%d,\"join_ip\":\"%s\","
-                  "\"join_err\":\"%s\"},",
+                  "\"join_err\":\"%s\",",
                   jesc(netmgr_hostname(), S->e1, sizeof(S->e1)), (int)netmgr_join_state(),
                   jesc(netmgr_join_ip(), S->e2, sizeof(S->e2)),
                   jesc(netmgr_join_error(), S->e3, sizeof(S->e3)));
+    /* Back from a network it could not move to: which, and why. */
+    n += snprintf(AT(n), ROOM(n), "\"try_ssid\":\"%s\",\"try_err\":\"%s\"},",
+                  jesc(netmgr_try_ssid(), S->e1, sizeof(S->e1)),
+                  jesc(netmgr_try_error(), S->e2, sizeof(S->e2)));
     n += snprintf(AT(n), ROOM(n),
-                  "\"nut\":{\"port\":%u,\"name\":\"%s\",\"clients\":%d},"
+                  "\"nut\":{\"port\":%u,\"name\":\"%s\",\"clients\":%d,\"est_w\":%s},"
                   "\"ups\":{\"attached\":%s,\"mfr\":\"%s\",\"model\":\"%s\","
                   "\"vid\":\"%04x\",\"pid\":\"%04x\",\"status\":%lu,\"guard\":%d,"
                   /* The page's status bar: how the USB link is holding up.
                    * quiet_ago is -1 when the UPS has not gone quiet this boot. */
                   "\"link\":{\"quiet\":%lu,\"quiet_ago\":%ld,\"answering\":%s},",
                   NUT_DEFAULT_PORT, jesc(nut_server_ups_name(), S->e1, sizeof(S->e1)),
-                  nut_server_clients(),
+                  nut_server_clients(), nut_server_estimate_watts() ? "true" : "false",
                   d.attached ? "true" : "false", jesc(d.mfr, S->e2, sizeof(S->e2)),
                   jesc(d.model, S->e3, sizeof(S->e3)),
                   d.vid, d.pid, (unsigned long)d.status, ups_hid_guard_level(),
@@ -319,6 +321,11 @@ static esp_err_t get_status(httpd_req_t *req)
     n += json_num(AT(n), ROOM(n), "battery_voltage", d.battery_voltage, false);
     n += json_num(AT(n), ROOM(n), "input_frequency", d.input_frequency, false);
     n += json_num(AT(n), ROOM(n), "realpower",       d.ups_realpower,   false);
+    /* What the page shows: the measured watts, or load x rating, saying which. */
+    bool est;
+    const float watts = ups_power_watts(&d, &est);
+    n += json_num(AT(n), ROOM(n), "power",           watts,             false);
+    n += snprintf(AT(n), ROOM(n), "\"power_est\":%s,", est ? "true" : "false");
     n += json_num(AT(n), ROOM(n), "realpower_nom",   d.ups_realpower_nom, false);
     n += json_num(AT(n), ROOM(n), "apparentpower",   d.ups_apparentpower, false);
     n += json_num(AT(n), ROOM(n), "lowbatt_limit",   d.lowbatt_limit,   false);
@@ -360,6 +367,13 @@ static esp_err_t get_status(httpd_req_t *req)
                   "\"test_n\":%u,\"test_seen\":%s",
                   (unsigned long)d.caps, d.beeper, d.test_result,
                   (unsigned)test_n, test_seen ? "true" : "false");
+#if CONFIG_UPSA_SERIAL_EXPERIMENTAL
+    /* Only in a build that can read a serial UPS: the page shows its card then. */
+    ups_hid_serial_t ser;
+    ups_hid_serial_get(&ser);
+    n += snprintf(AT(n), ROOM(n), ",\"serial\":{\"on\":%s,\"state\":%u,\"maker\":\"%s\"}",
+                  ser.on ? "true" : "false", ser.state, ser.maker);
+#endif
     ota_status_t o;
     ota_get(&o);
     n += snprintf(AT(n), ROOM(n),
@@ -439,8 +453,9 @@ static esp_err_t get_status(httpd_req_t *req)
 #endif
 #if CONFIG_UPSA_HAVE_OLED
     /* Only on firmware that drives a screen: the page shows its card then. */
-    n += snprintf(AT(n), ROOM(n), ",\"oled\":{\"present\":%s,\"rot180\":%s}",
-                  display_present() ? "true" : "false", display_rotated() ? "true" : "false");
+    n += snprintf(AT(n), ROOM(n), ",\"oled\":{\"present\":%s,\"rot180\":%s,\"small\":%s}",
+                  display_present() ? "true" : "false", display_rotated() ? "true" : "false",
+                  display_small() ? "true" : "false");
 #endif
 #if CONFIG_UPSA_TLS
     /* "https": whether this request came in over it, so the page can offer
@@ -479,12 +494,7 @@ static esp_err_t get_status(httpd_req_t *req)
  * first send that fails nothing more is sent: out_end() reports it and the
  * server closes the connection. One reply at a time: handlers run under
  * s_req_lock. */
-static EXT_RAM_BSS_ATTR struct {
-    httpd_req_t *req;
-    size_t       n;
-    bool         failed;
-    char         buf[1024];
-} s_out;
+#define s_out s_scratch.stream.out
 
 static void out_begin(httpd_req_t *req)
 {
@@ -544,11 +554,11 @@ static esp_err_t get_metrics(httpd_req_t *req)
 {
     /* Not on the open setup/rescue AP: anyone in radio range could read it. */
     if (req_on_ap(req)) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, NULL);
-    static ups_data_t d;                /* static for the stack; one server task */
-    ups_hid_get(&d);
+    ups_data_t *const d = &s_scratch.stream.ups;        /* under s_req_lock */
+    ups_hid_get(d);
     const esp_app_desc_t *app = esp_app_get_description();
     metrics_src_t m = {
-        .ups = &d,
+        .ups = d,
         .ups_name = nut_server_ups_name(),
         .board = BOARD_NAME,
         .version = app->version,
@@ -561,8 +571,8 @@ static esp_err_t get_metrics(httpd_req_t *req)
         .crashes = crash_count(),
     };
     battdate_t bd;
-    battdate_get(&d, &bd);
-    m.batt_due_known = d.attached && bd.clock && bd.due[0];
+    battdate_get(d, &bd);
+    m.batt_due_known = d->attached && bd.clock && bd.due[0];
     m.batt_days_left = bd.days_left;
     m.batt_overdue = bd.overdue;
     httpd_resp_set_type(req, "text/plain; version=0.0.4; charset=utf-8");
@@ -1221,7 +1231,7 @@ static esp_err_t post_cmd(httpd_req_t *req)
 static esp_err_t get_descriptor(httpd_req_t *req)
 {
     if (!may_read(req)) return ESP_OK;
-    const uint8_t *desc = NULL;
+    uint8_t *desc = NULL;
     size_t len = ups_hid_report_descriptor(&desc);
     if (!len) {
         httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "no UPS attached");
@@ -1230,7 +1240,9 @@ static esp_err_t get_descriptor(httpd_req_t *req)
     httpd_resp_set_type(req, "application/octet-stream");
     httpd_resp_set_hdr(req, "Content-Disposition",
                        "attachment; filename=\"report-descriptor.bin\"");
-    return httpd_resp_send(req, (const char *)desc, len);
+    esp_err_t sent = httpd_resp_send(req, (const char *)desc, len);
+    free(desc);
+    return sent;
 }
 
 /* What the board and an APC Smart-UPS said to each other over Modbus
@@ -1435,8 +1447,7 @@ static esp_err_t post_fleet_descriptor(httpd_req_t *req)
 {
     if (!may_write(req)) return ESP_OK;
     httpd_resp_set_type(req, "application/json");
-    const uint8_t *d;
-    if (!ups_hid_report_descriptor(&d)) {
+    if (!ups_hid_report_descriptor(NULL)) {
         return httpd_resp_send(req, "{\"ok\":false,\"error\":\"no UPS attached\"}",
                                HTTPD_RESP_USE_STRLEN);
     }
@@ -1454,16 +1465,15 @@ static esp_err_t get_network(httpd_req_t *req)
     bool fell_back;
     netmgr_ipcfg_get(&c, &fell_back);
     netmgr_ipcfg_current(&cur);
-    static char a[40], b[40], d[40], e[40], f[40], g[40], h[40], i[40];
     int n = snprintf(S->out, sizeof(S->out),
              "{\"static\":%s,\"ip\":\"%s\",\"mask\":\"%s\",\"gw\":\"%s\",\"dns\":\"%s\","
              "\"fell_back\":%s,\"current\":{\"static\":%s,\"ip\":\"%s\",\"mask\":\"%s\","
              "\"gw\":\"%s\",\"dns\":\"%s\"},\"ip6\":%s,\"ip6_routed\":%s,"
              "\"ip6_routed_active\":%s,\"ip6_addrs\":[",
-             c.is_static ? "true" : "false", jesc(c.ip, a, sizeof(a)), jesc(c.mask, b, sizeof(b)),
-             jesc(c.gw, d, sizeof(d)), jesc(c.dns, e, sizeof(e)), fell_back ? "true" : "false",
-             cur.is_static ? "true" : "false", jesc(cur.ip, f, sizeof(f)),
-             jesc(cur.mask, g, sizeof(g)), jesc(cur.gw, h, sizeof(h)), jesc(cur.dns, i, sizeof(i)),
+             c.is_static ? "true" : "false", jesc(c.ip, S->a, sizeof(S->a)), jesc(c.mask, S->b, sizeof(S->b)),
+             jesc(c.gw, S->d, sizeof(S->d)), jesc(c.dns, S->e, sizeof(S->e)), fell_back ? "true" : "false",
+             cur.is_static ? "true" : "false", jesc(cur.ip, S->f, sizeof(S->f)),
+             jesc(cur.mask, S->g, sizeof(S->g)), jesc(cur.gw, S->h, sizeof(S->h)), jesc(cur.dns, S->i, sizeof(S->i)),
              netmgr_ip6_enabled() ? "true" : "false", netmgr_ip6_routed() ? "true" : "false",
              netmgr_ip6_routed_active() ? "true" : "false");
     /* The addresses only lwIP wrote: hex digits, colons and dots. */
@@ -1549,6 +1559,78 @@ static esp_err_t get_names(httpd_req_t *req)
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, S->out, HTTPD_RESP_USE_STRLEN);
 }
+
+/* POST /api/nut {"estimate":true|false}: whether NUT sends watts worked out
+ * from load and rating when the UPS does not measure them. */
+static esp_err_t post_nut(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[48];
+    cJSON *root = read_json(req, body, sizeof(body));
+    if (!root) return ESP_FAIL;
+    const cJSON *e = cJSON_GetObjectItemCaseSensitive(root, "estimate");
+    bool valid = cJSON_IsBool(e);
+    bool on = cJSON_IsTrue(e);
+    cJSON_Delete(root);
+    httpd_resp_set_type(req, "application/json");
+    if (!valid) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"expected {\\\"estimate\\\":true|false}\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NUT_NVS_NS, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(h, NUT_NVS_EST_W, on ? 1 : 0);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"could not save the setting\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    nut_server_set_estimate_watts(on);
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+
+#if CONFIG_UPSA_SERIAL_EXPERIMENTAL
+/* POST /api/serial {"on":true|false}: read a UPS through a USB-to-serial
+ * adapter. An adapter already plugged in has the port power-cycled, so it is
+ * opened, or let go, now. A UPS on USB is not touched. */
+static esp_err_t post_serial(httpd_req_t *req)
+{
+    if (!may_write(req)) return ESP_OK;
+    char body[48];
+    cJSON *root = read_json(req, body, sizeof(body));
+    if (!root) return ESP_FAIL;
+    const cJSON *e = cJSON_GetObjectItemCaseSensitive(root, "on");
+    bool valid = cJSON_IsBool(e);
+    bool on = cJSON_IsTrue(e);
+    cJSON_Delete(root);
+    httpd_resp_set_type(req, "application/json");
+    if (!valid) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"expected {\\\"on\\\":true|false}\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(UPS_SER_NVS_NS, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(h, UPS_SER_NVS_ON, on ? 1 : 0);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) {
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"could not save the setting\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+    ups_hid_serial_t was;
+    ups_hid_serial_get(&was);
+    ups_hid_serial_set(on);
+    if (on != was.on && was.state != UPS_SER_NONE && ups_hid_recover() != ESP_OK) {
+        return httpd_resp_send(req, "{\"ok\":true,\"replug\":true}", HTTPD_RESP_USE_STRLEN);
+    }
+    return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+}
+#endif
 
 /* {"host","ups"}: either may be "" for the default. Stores and restarts. The
  * names are checked (netmgr_name.h) to characters that need no JSON escape. */
@@ -2169,8 +2251,8 @@ static esp_err_t post_reboot(httpd_req_t *req)
 /* One place that knows how many routes there are, used both to size the
  * server's handler table and to walk it. */
 #if CONFIG_UPSA_HAVE_OLED
-/* The screen turned 180 degrees: {"rot180":true|false}. Saved, and the
- * panel turns at once. */
+/* The screen turned 180 degrees and its text size: {"rot180":true|false},
+ * {"small":true|false} or both. Saved, and shown at once. */
 static esp_err_t post_oled(httpd_req_t *req)
 {
     if (!may_write(req)) return ESP_OK;
@@ -2178,19 +2260,23 @@ static esp_err_t post_oled(httpd_req_t *req)
     cJSON *root = read_json(req, body, sizeof(body));
     if (!root) return ESP_FAIL;
     const cJSON *rot = cJSON_GetObjectItemCaseSensitive(root, "rot180");
-    bool valid = cJSON_IsBool(rot);
-    bool want = cJSON_IsTrue(rot);
+    const cJSON *sm = cJSON_GetObjectItemCaseSensitive(root, "small");
+    bool has_rot = rot != NULL, has_small = sm != NULL;
+    bool valid = (has_rot || has_small) && (!has_rot || cJSON_IsBool(rot))
+              && (!has_small || cJSON_IsBool(sm));
+    bool want_rot = cJSON_IsTrue(rot), want_small = cJSON_IsTrue(sm);
     cJSON_Delete(root);
     httpd_resp_set_type(req, "application/json");
     if (!valid) {
-        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"expected {\\\"rot180\\\":true|false}\"}",
+        return httpd_resp_send(req, "{\"ok\":false,\"error\":\"expected {\\\"rot180\\\":true|false} or {\\\"small\\\":true|false}\"}",
                                HTTPD_RESP_USE_STRLEN);
     }
     /* Saved here, not in display.c, which runs on a PSRAM stack on Rev B. */
     nvs_handle_t h;
     esp_err_t err = nvs_open(DISPLAY_NVS_NS, NVS_READWRITE, &h);
     if (err == ESP_OK) {
-        err = nvs_set_u8(h, DISPLAY_NVS_ROT, want ? 1 : 0);
+        if (has_rot) err = nvs_set_u8(h, DISPLAY_NVS_ROT, want_rot ? 1 : 0);
+        if (err == ESP_OK && has_small) err = nvs_set_u8(h, DISPLAY_NVS_SMALL, want_small ? 1 : 0);
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
@@ -2198,8 +2284,14 @@ static esp_err_t post_oled(httpd_req_t *req)
         return httpd_resp_send(req, "{\"ok\":false,\"error\":\"could not save the setting\"}",
                                HTTPD_RESP_USE_STRLEN);
     }
-    display_set_rotated(want);
-    ESP_LOGI(TAG, "screen %s", want ? "rotated 180 degrees" : "the normal way up");
+    if (has_rot) {
+        display_set_rotated(want_rot);
+        ESP_LOGI(TAG, "screen %s", want_rot ? "rotated 180 degrees" : "the normal way up");
+    }
+    if (has_small) {
+        display_set_small(want_small);
+        ESP_LOGI(TAG, "screen text %s", want_small ? "small" : "large");
+    }
     return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
 }
 
@@ -2362,7 +2454,12 @@ static esp_err_t route(httpd_req_t *req)
 #else
 #define ROUTES_OLED 0
 #endif
-#define ROUTE_COUNT (37 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS + ROUTES_OLED)
+#if CONFIG_UPSA_SERIAL_EXPERIMENTAL
+#define ROUTES_SERIAL 1
+#else
+#define ROUTES_SERIAL 0
+#endif
+#define ROUTE_COUNT (38 + ROUTES_TAILSCALE + ROUTES_OUTAGELOG + ROUTES_HISTORY + ROUTES_TLS + ROUTES_OLED + ROUTES_SERIAL)
 
 /* Order matters: the server tries these in turn and the wildcard route
  * matches everything, so it has to be last or it swallows the API. */
@@ -2390,6 +2487,10 @@ static const struct { const char *uri; httpd_method_t method; handler_fn fn; } R
     { "/api/ipv6",             HTTP_POST, post_ipv6 },
     { "/api/names",            HTTP_GET,  get_names },
     { "/api/names",            HTTP_POST, post_names },
+    { "/api/nut",              HTTP_POST, post_nut },
+#if CONFIG_UPSA_SERIAL_EXPERIMENTAL
+    { "/api/serial",           HTTP_POST, post_serial },
+#endif
     { "/api/debug",            HTTP_GET,  get_debug },
     { "/api/vars",             HTTP_GET,  get_vars },
     { "/api/reboot",           HTTP_POST, post_reboot },

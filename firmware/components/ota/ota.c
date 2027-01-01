@@ -756,6 +756,7 @@ static const esp_partition_t *s_up_part;
 static size_t                 s_up_size, s_up_seen;
 static bool                   s_up_checked;    /* descriptor passed the gate */
 static bool                   s_up_open;       /* esp_ota_begin succeeded */
+static bool                   s_up_quiet;      /* this upload asked for USB quiet */
 static uint8_t               *s_up_head;       /* first UP_HEAD_LEN bytes, held back */
 
 static esp_err_t up_refuse(char *why, size_t cap, const char *msg)
@@ -803,6 +804,7 @@ esp_err_t ota_upload_begin(size_t size, char *why, size_t why_cap)
     if (!s_up_head) return up_refuse(why, why_cap, "not enough memory to start");
 
     /* As do_install(): the UPS's USB goes quiet while the slot is written. */
+    s_up_quiet = true;
     if (s_quiet_hook && s_quiet_hook(true) != ESP_OK) {
         ESP_LOGW(TAG, "UPS USB would not go quiet; installing anyway");
     }
@@ -913,7 +915,10 @@ esp_err_t ota_upload_end(bool complete, char *why, size_t why_cap)
     free(s_up_head); s_up_head = NULL;
     s_up_open = false;
     s_up_active = false;
-    if (s_quiet_hook) s_quiet_hook(false);
+    /* Quiet is counted, and the history's flash writes ask for it too: only
+     * what this upload took is given back. */
+    if (s_up_quiet && s_quiet_hook) s_quiet_hook(false);
+    s_up_quiet = false;
     ota_tls_give();
     return ret;
 }

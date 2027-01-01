@@ -18,6 +18,23 @@ You need a USB-connected UPS, a 5 V USB-C phone charger, and a phone or laptop w
 A board that arrived flashed needs nothing else. The sections below cover flashing,
 the login, naming, addresses and recovery.
 
+## Home Assistant
+
+Home Assistant offers a new NUT device by itself only while it has no NUT device set up
+and no other one waiting to be added. If this board is not offered, or it is your second,
+use **Add to Home Assistant** on the Board page, or in Home Assistant choose Settings,
+Devices & services, Add integration, NUT. Enter the board's address and port 3493 and
+leave the username and password empty.
+
+With MQTT on and its Home Assistant discovery ticked (Board page, Advanced, MQTT), every
+board appears by itself, however many you have.
+
+On a UPS that reports its load and rating but not watts, the board works the watts out
+and sends them over NUT as `ups.realpower`. Home Assistant keeps that sensor disabled:
+open the UPS's device page and enable it there. If the board was in Home Assistant before
+it sent watts, reload the NUT integration first, or the sensor is not listed. It is an estimate that moves in steps of
+1% of the rating.
+
 ## Flashing
 
 Download `ups-adaptor-<board>-full.bin` from [Releases](../../../releases): `reva` for
@@ -89,7 +106,8 @@ command. The first login can only be created from the board's own network.
 | Situation | What to do |
 |---|---|
 | No readings | Reseat the UPS's USB cable and check the UPS is on. The board recovers by itself. |
-| Moved house or changed Wi-Fi | Press BOOT five times within four seconds: the setup access point returns |
+| New Wi-Fi, old one still on | On the board's page, open Board, then Wi-Fi, and enter the new network. If the board cannot join it, it comes back on the old one |
+| Moved house or changed Wi-Fi | Connect the board to a computer and open https://myupspal.com/flash in Chrome or Edge, or press BOOT five times within four seconds: the setup access point returns |
 | Forgot the login | Type `clear-login` on the USB-C serial console (115200 baud), which removes only the login, or press BOOT five times, which also clears Wi-Fi |
 | Page unreachable after an update | Wait: the board rolls back a version that does not come up within minutes |
 | Nothing responds | Flash the `-full` image over USB (see Flashing); this erases the settings |

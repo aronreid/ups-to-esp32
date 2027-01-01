@@ -19,7 +19,7 @@ static void cps_fixup(hid_report_map_t *map)
      * Whether CPS units additionally deviate is UNVERIFIED -- no CyberPower has
      * been captured yet. Capture an EC850LCD with tools/capture-ups.sh, compare
      * against a meter, and either delete this entry or implement a correction
-     * with the measurement recorded in the note field. Do not guess. */
+     * with the measurement recorded beside it. Do not guess. */
     (void)map;
 }
 
@@ -214,15 +214,16 @@ static void idowell_status_usage(hid_report_map_t *map)
             f->path >= map->path_count) {
             continue;
         }
-        const hid_path_t *p = &map->paths[f->path];
+        const hid_path_t *p = hid_path(map, f->path);
         if (p->depth && p->node[p->depth - 1] == HID_USAGE_PRESENT_STATUS) {
             f->usage_page = PWR;
         }
     }
 }
 
+/* NUT tripplite-hid.c's corrections. */
 #define TL(pid_, fix_) { .vid = 0x09AE, .pid = (pid_), .name = "Tripp Lite", \
-    .note = "NUT tripplite-hid.c correction, not yet measured here", .fixup = (fix_) }
+    .fixup = (fix_) }
 
 /* ---- Table ------------------------------------------------------------ */
 
@@ -232,11 +233,11 @@ static void idowell_status_usage(hid_report_map_t *map)
 static const ups_profile_t s_profiles[] = {
     {
         .vid   = 0x0764,
-        .pid   = UPS_PID_ANY,
+        .any_pid = true,
         .name  = "CyberPower",
-        .note  = "reserved pending a capture; the voltage-scaling problem this "
-                 "was created for turned out to be generic HID unit handling, "
-                 "so this entry may prove unnecessary",
+        /* reserved pending a capture; the voltage-scaling problem this
+         * was created for turned out to be generic HID unit handling,
+         * so this entry may prove unnecessary */
         .fixup = cps_fixup,
     },
     /* Tripp Lite, per product. Protocols 1xxx-2xxx report battery voltage x10;
@@ -253,33 +254,33 @@ static const ups_profile_t s_profiles[] = {
     TL(0x3016, tl_smart1500lcdt), TL(0x3024, tl_smart1500lcdt),
     {
         .vid   = 0x09AE,
-        .pid   = UPS_PID_ANY,
+        .any_pid = true,
         .name  = "Tripp Lite",
-        .note  = "status flags moved to the Battery System page where a unit "
-                 "misplaces them (NUT tripplite-hid.c); power read as watts "
-                 "where the exponent is missing",
+        /* status flags moved to the Battery System page where a unit
+         * misplaces them (NUT tripplite-hid.c); power read as watts
+         * where the exponent is missing */
         .fixup = tl_common,
     },
     {
         .vid   = 0x05DD,
         .pid   = 0xA0A0,
         .name  = "Minuteman",
-        .note  = "NUT tripplite-hid.c minuteman_a0a0_fix_report_desc: volts, "
-                 "hertz and amperes declared with exponent 1 but sent in tenths",
+        /* NUT tripplite-hid.c minuteman_a0a0_fix_report_desc: volts,
+         * hertz and amperes declared with exponent 1 but sent in tenths */
         .fixup = minuteman_a0a0,
     },
     {
         .vid   = 0x10AF,
         .pid   = 0x1000,
         .name  = "Vertiv",
-        .note  = "NUT vertiv-hid.c: runtime in minutes, Volt exponent 5 for 7",
+        /* NUT vertiv-hid.c: runtime in minutes, Volt exponent 5 for 7 */
         .fixup = vertiv_gxt5,
     },
     {
         .vid   = 0x3746,
         .pid   = 0xFFFF,
         .name  = "EcoFlow",
-        .note  = "NUT ecoflow-hid.c: runtime in minutes",
+        /* NUT ecoflow-hid.c: runtime in minutes */
         .fixup = runtime_in_minutes,
     },
     /* GoldenMate packs: their own ID, and the Phoenixtec ID they share with
@@ -288,15 +289,15 @@ static const ups_profile_t s_profiles[] = {
         .vid   = 0x075D,
         .pid   = 0x0300,
         .name  = "GoldenMate",
-        .note  = "NUT idowell-hid.c idowell_fix_status_usage: Good and "
-                 "ShutdownImminent declared on the Battery System page",
+        /* NUT idowell-hid.c idowell_fix_status_usage: Good and
+         * ShutdownImminent declared on the Battery System page */
         .fixup = idowell_status_usage,
     },
     {
         .vid   = 0x06DA,
         .pid   = 0xFFFF,
         .name  = "Phoenixtec",
-        .note  = "GoldenMate status-page fix; does nothing on other units",
+        /* GoldenMate status-page fix; does nothing on other units */
         .fixup = idowell_status_usage,
     },
     /* Nothing for APC (0x051D). A Back-UPS RS 1000G was captured and parses
@@ -314,8 +315,8 @@ const ups_profile_t *ups_profile_find(uint16_t vid, uint16_t pid)
     for (size_t i = 0; i < PROFILE_COUNT; i++) {
         const ups_profile_t *p = &s_profiles[i];
         if (p->vid != vid) continue;
-        if (p->pid == pid) return p;                  /* exact wins outright */
-        if (p->pid == UPS_PID_ANY && !wildcard) wildcard = p;
+        if (!p->any_pid && p->pid == pid) return p;                  /* exact wins outright */
+        if (p->any_pid && !wildcard) wildcard = p;
     }
     return wildcard;   /* may be NULL: the generic path, which is fine */
 }

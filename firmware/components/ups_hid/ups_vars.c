@@ -70,22 +70,24 @@ void ups_vars_st_apply(uint32_t *bits, const ups_st_row_t *r, long v)
     }
 }
 
+bool ups_vars_path_matches(const hid_report_map_t *map, const hid_field_t *f,
+                           const uint32_t *path, size_t depth, uint32_t usage)
+{
+    if ((((uint32_t)f->usage_page << 16) | f->usage) != usage) return false;
+    const hid_path_t *p = hid_path(map, f->path);
+    return p->depth == depth && memcmp(p->node, path, depth * sizeof(uint32_t)) == 0;
+}
+
 bool ups_vars_row_matches(const hid_report_map_t *map, const hid_field_t *f,
                           const ups_vartab_row_t *r)
 {
-    if ((((uint32_t)f->usage_page << 16) | f->usage) != r->node[r->depth - 1]) return false;
-    const hid_path_t *p = &map->paths[f->path];
-    if (p->depth != r->depth - 1) return false;
-    return memcmp(p->node, r->node, p->depth * sizeof(uint32_t)) == 0;
+    return ups_vars_path_matches(map, f, &ups_vartab_paths[r->path], r->depth - 1u, r->usage);
 }
 
 bool ups_vars_st_matches(const hid_report_map_t *map, const hid_field_t *f,
                          const ups_st_row_t *r)
 {
-    if ((((uint32_t)f->usage_page << 16) | f->usage) != r->node[r->depth - 1]) return false;
-    const hid_path_t *p = &map->paths[f->path];
-    if (p->depth != r->depth - 1) return false;
-    return memcmp(p->node, r->node, p->depth * sizeof(uint32_t)) == 0;
+    return ups_vars_path_matches(map, f, &ups_vartab_paths[r->path], r->depth - 1u, r->usage);
 }
 
 /* A number NUT would publish, unless it is one no working UPS reports. NUT's
@@ -119,6 +121,7 @@ void ups_vars_state_init(ups_vars_state_t *st, uint16_t vid, uint16_t pid,
     st->cps_scale = (vid == 0x0764 && pid == 0x0501);
     st->batt_scale = 1.0;
     st->freq_scale[0] = st->freq_scale[1] = 1.0;
+    st->mge_type = ups_mge_type_default;
     st->lookup = lookup;
     st->lookup_ctx = ctx;
 }
@@ -180,6 +183,22 @@ bool ups_vars_format(ups_vars_state_t *st, const ups_vartab_row_t *r, const hid_
 {
     if (!format_inner(st, r, f, pl, len, out, cap)) return false;
     if (!strcmp(r->name, "battery.voltage") && !battery_plausible(st, out)) return false;
+    return true;
+}
+
+/* mge-hid.c's "switch (mge_type & 0xFF00)": is this unit's series listed? */
+static bool mge_series(uint16_t type, const uint16_t *list, size_t n)
+{
+    for (size_t i = 0; i < n; i++) if ((type & 0xFF00) == list[i]) return true;
+    return false;
+}
+
+bool ups_vars_row_live(uint16_t mge_type, const ups_vartab_row_t *r)
+{
+    if (r->conv == VCONV_MGE_BATTVOLT)
+        return mge_series(mge_type, ups_mge_battvolt_series, ups_mge_battvolt_series_count);
+    if (r->conv == VCONV_MGE_BATTVOLT_NOM)
+        return mge_series(mge_type, ups_mge_battnom_series, ups_mge_battnom_series_count);
     return true;
 }
 
@@ -258,6 +277,15 @@ static bool format_inner(ups_vars_state_t *st, const ups_vartab_row_t *r, const 
     case VCONV_RUNTIME_UNKNOWN:            /* ugreen_runtime_fun */
         if (iv == UPS_RUNTIME_UNKNOWN) return false;
         return fmt_num(r->name, v, r->decimals, out, cap);
+    case VCONV_MGE_BATTVOLT:               /* mge_battery_voltage_fun */
+        if (!mge_series(st->mge_type, ups_mge_battvolt_series, ups_mge_battvolt_series_count))
+            return false;
+        return fmt_num(r->name, v, 1, out, cap);
+    case VCONV_MGE_BATTVOLT_NOM:           /* mge_battery_voltage_nominal_fun */
+        if (!mge_series(st->mge_type, ups_mge_battnom_series, ups_mge_battnom_series_count))
+            return false;
+        if (st->mge_type == ups_mge_battnom_fixed_type) v = ups_mge_battnom_fixed_volts;
+        return fmt_num(r->name, v, 0, out, cap);
     case VCONV_STRINGID:
     default:
         return false;
@@ -283,4 +311,39 @@ void ups_vars_split_model(uint16_t vid, const char *product, char *model, size_t
     size_t flen = usb ? (size_t)(usb - f) : strlen(f);
     while (flen && f[flen - 1] == ' ') flen--;
     if (fw_cap) snprintf(fw, fw_cap, "%.*s", (int)flen, f);
+}
+
+uint16_t ups_vars_mge_model(const char *product, const char *imodel, char *out, size_t cap)
+{
+    /* NUT compares iModel whole, and some table rows end in a space because
+     * the unit's string does ("1600 "). Both sides are stripped here: the
+     * board's string reads drop trailing spaces. */
+    size_t ml = strlen(imodel);
+    while (ml && imodel[ml - 1] == ' ') ml--;
+    if (!ml) {                              /* nothing to add: as it was */
+        if (out != product) snprintf(out, cap, "%s", product);
+        return ups_mge_type_default;
+    }
+    const char *prod = product[0] ? product : "unknown";    /* as NUT, for a failed read */
+    uint16_t type = ups_mge_type_default;
+    const char *name = NULL;
+    for (const uint8_t *p = ups_mge_models; *p && !name; ) {     /* layout: ups_vartab.h */
+        bool mine = !strcmp(prod, (const char *)p);
+        p += strlen((const char *)p) + 1;
+        for (unsigned n = *p++; n; n--) {
+            uint16_t t = (uint16_t)((p[0] << 8) | p[1]);
+            const char *im = (const char *)p + 2;
+            const char *nm = im + strlen(im) + 1;
+            p = (const uint8_t *)nm + strlen(nm) + 1;
+            if (!mine || name || strlen(im) != ml || memcmp(imodel, im, ml)) continue;
+            type = t;                       /* NUT's first match wins */
+            name = nm;
+        }
+    }
+    if (name && !name[0]) name = NULL;      /* a series, but no name of its own */
+    char tmp[64];                           /* `out` may be `product` */
+    if (name) snprintf(tmp, sizeof(tmp), "%s", name);
+    else      snprintf(tmp, sizeof(tmp), "%s %.*s", prod, (int)ml, imodel);
+    snprintf(out, cap, "%s", tmp);
+    return type;
 }

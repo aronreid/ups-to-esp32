@@ -80,7 +80,7 @@ typedef struct {
 } flow_t;
 
 static ml_filter_mode_t s_mode = ML_FILTER_MODE_OFF;
-static set_t   s_sets[MAX_SETS];
+static F_BSS set_t s_sets[MAX_SETS];
 static bool    s_configured;
 static F_BSS flow_t s_flows[FLOW_SLOTS];
 static ml_filter_stats_t s_stats;

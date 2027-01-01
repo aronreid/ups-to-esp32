@@ -122,10 +122,20 @@ can arrive at a charge above `battery.charge.low`.
 ### Power, runtime and battery dates
 
 `battery.runtime` is the UPS's own `RunTimeToEmpty` estimate at present load.
-`ups.realpower` is published only when the UPS measures it. Otherwise
+`ups.realpower` is the UPS's measured value when it gives one. Otherwise
 `ups_power_watts` derives `PercentLoad% × ConfigActivePower`, which appears in
-`/api/status` marked estimated (1% granularity, no power factor) and never as
-a NUT variable. It returns `UPS_VALUE_ABSENT` when neither route exists.
+`/api/status` as `power` with `power_est` true (`realpower` is the measured
+value only), on the page with a `~`, and in MQTT marked estimated. Load is
+whole percent, so it moves in steps of 1% of the rating (6 W on a 600 W UPS)
+and is weak at light loads. It returns `UPS_VALUE_ABSENT` when neither route
+exists, or the rating is 0. NUT sends the estimate as `ups.realpower` too,
+since NUT has no name for an estimated value and Home Assistant makes a power
+sensor from that variable alone. **NUT** under Advanced on the Board page
+(`POST /api/nut {"estimate":false}`) turns that off, and `ups.realpower` is
+then left out unless measured. SNMP and Prometheus' `ups.realpower` series never
+carry that estimate. An APC read over Modbus is the exception to "measured":
+its `ups.realpower` is load times rating, as in NUT's own driver, and is not
+marked.
 
 `battery.date` is when the battery was fitted and `battery.date.maintenance`
 when it is due for replacement. A UPS that stores a fitted date keeps it;
@@ -134,6 +144,29 @@ for up to eight UPSes. Replacement is due a number of years after fitting
 (three unless changed, 1 to 10) or on a fixed date. From then `ups.alarm`
 carries "Battery replacement due!", after any alarm the UPS raises itself. The
 board never sets `RB` for this. Without a set clock nothing is due.
+
+### Serial UPS (experimental)
+
+A UPS with only an RS-232 port can be read through a USB-to-serial adapter in
+the UPS port. **Serial UPS** under Advanced on the Board page
+(`POST /api/serial {"on":true}`) turns it on; it is off by default, and then
+the board recognises an adapter but sends it nothing.
+`CONFIG_UPSA_SERIAL_EXPERIMENTAL` builds it in.
+
+- **Adapters** (`serial_adapter.h`), by USB ID: Prolific PL2303, FTDI, Silicon
+  Labs CP2101 to CP2104, WCH CH340 and CH341. Opened at 2400 8N1, no flow
+  control, DTR and RTS low.
+- **UPSes**: CyberPower's text protocol (`powerpanel.c`) and APC's Smart
+  signalling (`apc_smart.c`). Until one identifies itself, only each protocol's
+  identity request is sent, every 10 seconds. After that only requests that
+  read a value are sent: no test, beeper or shutdown command. APC's Microlink
+  (Smart-UPS SMT and SMX) is not supported over serial.
+- **Cable**: APC's 9-pin ports are not wired as RS-232 usually is, and an
+  ordinary cable can switch the UPS off. Use APC's 940-0024C or the same wiring.
+
+`/api/status` has it as `ups.serial`: `on`, `maker`, and `state`, 0 no adapter,
+1 found but turned off, 2 no answer, 3 an unknown answer, 4 the board's own
+bytes came back, 5 a UPS answered, 6 adapter not supported, 7 adapter failed.
 
 ## NUT
 
@@ -287,8 +320,17 @@ held for up to 2 s until one of its four ends, then refused.
 With no stored credentials the board brings up an open SoftAP
 `ups-esp32-XXXX` at 192.168.4.1, whose DNS answers every name with that address
 so phones show the setup page. Credentials and the login cross that network
-unencrypted. Provisioning restarts the board 1.2 s after replying. NUT and
-`/metrics` do not answer on the setup AP.
+unencrypted. NUT and `/metrics` do not answer on the setup AP.
+
+The browser installer can set the Wi-Fi over the USB-C cable instead, with
+[Improv Wi-Fi](https://www.improv-wifi.com/serial/) on the serial console. The
+login is then created the first time the board's page is opened.
+
+A board that already has a network restarts 1.2 s after replying and tries the
+new one with the old one still stored. The new one is stored once it gives an
+address (with a fixed address, once the gateway answers from it). If that does
+not happen within 30 seconds, or the password is refused, the board restarts
+onto the old network and the Wi-Fi card says why.
 
 Pressing BOOT five times within four seconds clears Wi-Fi, the login and the
 settings in NVS namespace `upsa`, and restarts into setup. There is no
@@ -312,7 +354,8 @@ mfr, model, serial and USB IDs.
 
 Board health is under `ups_esp32_`: `ups_attached`, `build_info`,
 `uptime_seconds`, `crashes_total`, `heap_free_bytes`, `heap_min_free_bytes`,
-`wifi_rssi_dbm`, `nut_clients`, and once a replace-by date is known,
+`wifi_rssi_dbm`, `nut_clients`, `power_estimated_watts` (load times the UPS's
+rating, only on a UPS that does not measure watts), and once a replace-by date is known,
 `battery_replace_due` (1 once it has passed) and `battery_replace_days` (days to
 it, negative when overdue).
 
@@ -470,7 +513,7 @@ off.
 
 ## Status indication
 
-| State | STATUS (yellow) | FAULT (red) | OLED line 3 |
+| State | STATUS (yellow) | FAULT (red) | OLED text |
 |---|---|---|---|
 | Booting | solid | off | `STATUS BOOTING` |
 | Provisioning AP up | fast blink | off | `STATUS SETUP` |
@@ -487,25 +530,43 @@ with a VCC, GND, SCL, SDA module. Plain Rev A firmware never drives a display.
 SSD1306 at I2C address 0x3C (some modules are 0x3D). An absent panel is logged
 and ignored.
 
+Two pages alternate every 5 seconds. With a UPS attached and Wi-Fi connected,
+the first is in double-size text, to be read from a few steps away:
+
+| Line | Shows |
+|---|---|
+| Top, small | What the UPS is doing: `ON LINE`, `ON LINE  CHARGING`, `ON BATTERY`, `ON BATTERY  LOW`, `OVERLOAD`, `REPLACE BATTERY`, `LOW BATTERY`. Everything but on line is reversed. A VBUS fault takes this line, reversed, and takes turns with the UPS's own alarm if there are both |
+| 1 | `BATT 97%` |
+| 2 | `RUN 45 MIN` |
+| 3 | Watts and load, `61W  9%`; `~54W  9%` when the watts are worked out from the load; `LOAD 9%` with no watts to show. A line with no room for the `%` leaves it out: `~1500W 100` |
+
+The second page is small text with the detail:
+
 | Row | Shows |
 |---|---|
 | 0 | UPS model, or `MY UPS PAL` with none attached |
-| 1 | What the UPS is doing: `ON LINE`, `ON LINE  CHARGING`, `ON BATTERY`, `ON BATTERY  LOW`, `OVERLOAD`, `REPLACE BATTERY`, `LOW BATTERY`, or `UPS NOT FOUND`. Everything but on line is reversed |
+| 1 | What the UPS is doing, or `UPS NOT FOUND` |
 | 2 | The LED state, reversed when the red LED is lit |
+| 3 | Battery, input and output voltage, `26.7V IN 120 OUT 121` |
+| 4 | NUT clients and Wi-Fi signal, `NUT 2 CLIENTS -55DBM` |
+| 5 | NUT status words, `FLAGS OL CHRG` |
+| 6 | IP address |
+| 7 | `FW <version>`, or `UPDATE <tag>` when one is available |
 
-Rows 4-7 alternate every 5 seconds:
-
-| Row | Page 1 | Page 2 |
-|---|---|---|
-| 4 | `BATT 97%  RUN 45M` | `BATT 26.7V  OUT 120V` |
-| 5 | `IN 120V   LOAD 12%` | NUT status words, `FLAGS OL CHRG` |
-| 6 | IP address, or the setup AP | Wi-Fi signal, `WIFI -55 DBM` |
-| 7 | `NUT 2 CLIENTS` | `FW <version>`, or `UPDATE <tag>` when one is available |
+During setup, while Wi-Fi is connecting, or with no UPS attached, the first page
+is small text too: rows 0-2 as above, then the readings, the IP address or the
+setup AP's address, and the NUT clients.
 
 After 5 minutes with no change of state the screen dims, and every 2 minutes
 the text shifts one pixel (0-3 pixel cycle). A change of state restores full
 brightness; nothing dims while an alarm shows. A BOOT press wakes a dimmed
 screen or flips the page.
+
+To have the first page in small text all the time, choose **small text** (Board
+page, Settings, Screen). It shows the rows of the setup page above, with the
+IP address, and the second page stays as it is. Large is the default. The
+setting takes effect at once and is kept across restarts and updates
+(`POST /api/oled {"small": true}`).
 
 For a board mounted the other way up, **Rotate the screen 180°** (Board page,
 Settings, Screen) turns the image. The panel does the turning, so the layout

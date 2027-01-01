@@ -5,6 +5,9 @@
 #include "safe_cast.h"
 #include "tripplite_legacy.h"
 #include "megatec.h"
+#include "powerpanel.h"
+#include "apc_smart.h"
+#include "serial_adapter.h"
 #include "apc_modbus.h"
 #include "status_hold.h"
 #include "link_recovery.h"
@@ -294,6 +297,24 @@ static mq_dialect_t             s_q1_dialect;
 static int                      s_q1_hunnox_step;   /* 0 = preamble not yet sent */
 static float                    s_q1_nom_batt = MQ_ABSENT;
 static float                    s_q1_pack;          /* mq_charge_estimate()'s multiplier, 0 until chosen */
+/* A USB-to-serial adapter (serial_adapter.h) where the UPS would be. s_ser: it is open
+ * and set up. s_ser_ups: a UPS on its other end has said who it is. Until then
+ * nothing is attached and nothing is failing: the UPS may be plugged into the
+ * adapter at any time, so it is asked again every SER_ASK_EVERY polls. */
+#if CONFIG_UPSA_SERIAL_EXPERIMENTAL
+static bool                     s_ser, s_ser_ups;
+static void ser_clear(void) { s_ser = s_ser_ups = false; }
+static bool                     s_ser_on;           /* the owner's switch */
+/* For the page. Apart from ser_clear(): an adapter that is found but not
+ * opened is a failed enumeration, and is still plugged in. */
+static volatile uint8_t         s_ser_state;        /* UPS_SER_* */
+static const char *volatile     s_ser_maker = "";
+static void ser_left(void) { s_ser_state = UPS_SER_NONE; }
+#else
+enum { s_ser = 0, s_ser_ups = 0 };      /* compiled out */
+static inline void ser_clear(void) { }
+static inline void ser_left(void) { }
+#endif
 static uint8_t                  s_intr_ep;          /* 0 if the interface has none */
 static uint16_t                 s_intr_mps;
 static uint8_t                  s_intr_out_ep;      /* interrupt OUT, 0 if none */
@@ -305,11 +326,17 @@ static bool mb_store_get(void);
 static tl_config_t              s_tl;
 /* EXT_RAM_BSS_ATTR: in PSRAM on a board that has it (it is a no-op without
  * CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY, so Rev A keeps them internal).
- * Safe for this and the other ups_hid statics marked so: no ISR touches
+ * Safe for the ups_hid statics marked so: no ISR touches
  * them, no USB transfer reads or writes them directly (ctrl_in() and
  * intr_in() copy out of the transfer's own buffer), and they are not used
  * while the cache is off. */
-static EXT_RAM_BSS_ATTR uint8_t s_report_desc[REPORT_DESC_MAX];
+
+/* The report descriptor, as the UPS returned it. As large as the largest one
+ * read since start (most are 1 to 2 KB), in PSRAM where there is some, and
+ * kept through replugs. ups_task writes it; others copy it under s_lock
+ * (ups_hid_report_descriptor()). */
+static uint8_t                 *s_report_desc;
+static uint16_t                 s_report_desc_cap;
 
 /* Worked out at enumeration; defined with the M1 polling code below. */
 static void build_poll_plan(void);
@@ -383,6 +410,8 @@ static esp_err_t execute_cmd(const cmd_req_t *r);
 static esp_err_t do_recover_ex(bool port_cycle);
 static inline esp_err_t do_recover(void) { return do_recover_ex(false); }
 static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *model);  /* NUT's tables */
+static void mge_name(ups_data_t *d);        /* an Eaton/MGE's model, as NUT names it */
+static uint16_t s_mge_type;                 /* and its series, for bind_vars() */
 static void vars_clear(void);
 
 static void ctrl_cb(usb_transfer_t *xfer)
@@ -1012,6 +1041,24 @@ static int report_desc_in(uint16_t iface, uint16_t len, uint8_t *out)
     return n;
 }
 
+/* Room for a descriptor of `len` bytes. */
+static bool report_desc_room(uint16_t len)
+{
+    if (len <= s_report_desc_cap) return true;
+    uint8_t *b = heap_caps_malloc_prefer(len, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
+    if (!b) {
+        ESP_LOGE(TAG, "no memory for a %u-byte report descriptor", len);
+        return false;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint8_t *old = s_report_desc;
+    s_report_desc = b;
+    s_report_desc_cap = len;
+    xSemaphoreGive(s_lock);
+    free(old);
+    return true;
+}
+
 /* With more than one HID interface, the first whose report descriptor is a
  * UPS's (hid_is_power_device()). None is: keep the first, as before. */
 static void choose_hid_interface(void)
@@ -1019,7 +1066,7 @@ static void choose_hid_interface(void)
     if (s_hid_cand_n < 2) return;
     for (size_t k = 0; k < s_hid_cand_n; k++) {
         uint16_t len = s_hid_cand[k].desc_len;
-        if (!len || len > REPORT_DESC_MAX) continue;
+        if (!len || len > REPORT_DESC_MAX || !report_desc_room(len)) continue;
         int n = report_desc_in(s_hid_cand[k].iface, len, s_report_desc);
         if (n > 0 && hid_is_power_device(s_report_desc, (size_t)n)) {
             s_hid_iface = s_hid_cand[k].iface;
@@ -1669,6 +1716,360 @@ static bool q1_enumerate(ups_data_t *local)
     return true;
 }
 
+/* ---- A UPS's RS-232 port, through a USB adapter (experimental) ---------- */
+
+#if CONFIG_UPSA_SERIAL_EXPERIMENTAL
+#define SER_ASK_EVERY   5           /* polls, so every 10 s */
+#define SER_REPLY_MS    1500
+static sa_t         s_ser_a;
+static sa_eps_t     s_ser_ep;
+static uint8_t      s_ser_tick;
+static bool         s_ser_apc;      /* the UPS speaks apc_smart.h, else powerpanel.h */
+static int          s_ser_said;     /* last outcome logged, so silence is said once */
+
+/* One bulk transfer. For IN, the bytes received (0 is silence); OUT, n. -1 on
+ * an error. The slots are the interrupt transfers': neither the interrupt
+ * pipe nor Modbus runs on an adapter. */
+static int ser_xfer(uint8_t ep, uint8_t *buf, size_t n, int timeout_ms)
+{
+    bool in = ep & 0x80;
+    intr_slot_t *sl = in ? &s_intr_slot_in : &s_intr_slot_out;
+    usb_transfer_t *x = NULL;
+    if (s_dev_gone || usb_host_transfer_alloc(n, 0, &x) != ESP_OK) return -1;
+    if (!in) memcpy(x->data_buffer, buf, n);
+    x->device_handle    = s_dev;
+    x->bEndpointAddress = ep;
+    x->num_bytes        = n;
+    if (!intr_run(sl, x, ep, timeout_ms)) return in && !s_dev_gone ? 0 : -1;
+    int got = -1;
+    if (x->status == USB_TRANSFER_STATUS_COMPLETED) {
+        got = x->actual_num_bytes;
+        if (in) memcpy(buf, x->data_buffer, (size_t)got);
+    } else if (xfer_halted(x) && s_dev && !s_dev_gone) {
+        usb_host_endpoint_flush(s_dev, ep);
+        usb_host_endpoint_clear(s_dev, ep);
+    }
+    intr_slot_free(sl);
+    return got;
+}
+
+/* What the UPS sent, waiting up to timeout_ms: the bytes, 0 for none yet, -1
+ * for a USB error. buf holds a packet (64). */
+static int ser_read(uint8_t *buf, int timeout_ms)
+{
+    int n = ser_xfer(s_ser_ep.in, buf, s_ser_ep.in_mps, timeout_ms);
+    if (n <= 0 || !s_ser_a.skip) return n;
+    if (n <= s_ser_a.skip) return 0;        /* an FTDI's status, and nothing else */
+    n -= s_ser_a.skip;
+    memmove(buf, buf + s_ser_a.skip, (size_t)n);
+    return n;
+}
+
+/* Send a request, one of pp_request()'s or apcs_request()'s and nothing else,
+ * and collect the reply up to its last character, `end`.
+ * Bytes go 50 ms apart, as NUT sends them. Returns the length, 0 for silence,
+ * -1 for a USB error. */
+static int ser_ask(const char *q, char end, char *out, size_t cap, int reply_ms)
+{
+    uint8_t buf[64];
+    /* What is already waiting belongs to an earlier question. */
+    for (int i = 0; i < 4; i++) {
+        int n = ser_read(buf, 20);
+        if (n < 0) return -1;
+        if (!n) break;
+    }
+    for (; *q; q++) {
+        buf[0] = (uint8_t)*q;
+        if (ser_xfer(s_ser_ep.out, buf, 1, 500) != 1) return -1;
+        if (q[1]) vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    int64_t until = esp_timer_get_time() + (int64_t)reply_ms * 1000;
+    size_t o = 0;
+    while (o < cap && esp_timer_get_time() < until) {
+        int n = ser_read(buf, 200);
+        if (n < 0) return -1;
+        for (int i = 0; i < n && o < cap; i++) out[o++] = (char)buf[i];
+        if (o && out[o - 1] == end) break;
+    }
+    return (int)o;
+}
+static int ser_pp(pp_request_t r, char *out, size_t cap, int ms) { return ser_ask(pp_request(r), '\r', out, cap, ms); }
+static int ser_apc(apcs_request_t r, char *out, size_t cap) { return ser_ask(apcs_request(r), '\n', out, cap, SER_REPLY_MS); }
+
+static void ser_log(const char *what, const char *r, int n)
+{
+    char hex[3 * 48 + 1] = "", txt[49] = "";
+    for (int i = 0; i < n && i < 48; i++) {
+        snprintf(hex + 3 * i, 4, "%02x ", (uint8_t)r[i]);
+        txt[i] = r[i] >= 0x20 && r[i] < 0x7f ? r[i] : '.';
+        txt[i + 1] = '\0';
+    }
+    ESP_LOGI(TAG, "serial: %s: %d bytes  %s  %s", what, n, txt, hex);
+}
+
+/* The adapter's own set-up (serial_adapter.h). */
+static bool ser_setup(void)
+{
+    sa_step_t st;
+    for (unsigned i = 0; sa_step(&s_ser_a, i, &st); i++) {
+        if (!sa_step_applies(&s_ser_a, &st)) continue;
+        bool ok;
+        if (st.type & 0x80) {
+            uint8_t r[sizeof(st.data)] = { 0 };
+            ok = ctrl_in(st.type, st.req, st.val, st.idx, st.n, r) == st.n &&
+                 (!(st.flags & SA_EQ) || !memcmp(r, st.data, st.n));
+            if (ok && (st.flags & SA_VER)) s_ser_a.ver = r[0];
+            if (ok && (st.flags & SA_OR)) {
+                ok = ctrl_out(st.data[1], st.data[2], st.val, r[0] | st.data[0], NULL, 0);
+            }
+        } else {
+            ok = ctrl_out(st.type, st.req, st.val, st.idx, st.n ? st.data : NULL, st.n);
+        }
+        if (!ok) {
+            ESP_LOGW(TAG, "serial: set-up step %u (%02x %02x %04x %04x) %s", i, st.type, st.req,
+                     st.val, st.idx, st.flags & SA_OPT ? "refused, carrying on" : "failed");
+            if (!(st.flags & SA_OPT) || s_dev_gone) return false;
+        }
+    }
+    return true;
+}
+
+/* Open the adapter. False with nothing claimed when it is not one of ours, or
+ * the switch is off: then nothing at all is sent to it. */
+static bool ser_open(const usb_device_desc_t *dd, const usb_config_desc_t *cfg)
+{
+    s_ser_state = UPS_SER_NONE;
+    if (s_guard_level != USB_GUARD_NORMAL ||
+        !sa_match(dd->idVendor, dd->idProduct, dd->bcdDevice, dd->bDeviceClass,
+                  dd->bMaxPacketSize0, &s_ser_a) ||
+        !sa_find((const uint8_t *)cfg, cfg->wTotalLength, &s_ser_ep)) return false;
+    s_ser_maker = sa_maker(dd->idVendor);
+    if (!s_ser_on) {
+        ESP_LOGI(TAG, "serial: %s adapter %04x:%04x found; serial support is off",
+                 s_ser_maker, dd->idVendor, dd->idProduct);
+        s_ser_state = UPS_SER_OFF;
+        return false;
+    }
+    s_ser_state = UPS_SER_FAILED;           /* until it is open */
+    if (s_ser_a.chip == SA_CP210X) s_ser_a.port = s_ser_ep.iface;
+    if (usb_host_interface_claim(s_client, s_dev, s_ser_ep.iface, 0) != ESP_OK) {
+        ESP_LOGE(TAG, "serial: interface_claim(%u) failed", s_ser_ep.iface);
+        return false;
+    }
+    s_hid_iface = s_ser_ep.iface;           /* what dev_close_safely() releases */
+    s_intr_ep = s_intr_out_ep = 0;
+    if (!ser_setup()) {
+        ESP_LOGE(TAG, "serial: %04x:%04x did not take its settings", dd->idVendor, dd->idProduct);
+        return false;
+    }
+    ESP_LOGI(TAG, "serial: %s adapter %04x:%04x open at %d 8N1, DTR %d RTS %d", s_ser_maker,
+             dd->idVendor, dd->idProduct, SA_BAUD, SA_DTR, SA_RTS);
+    s_ser_state = UPS_SER_SILENT;
+    s_ser = true;
+    s_ser_ups = false;
+    s_ser_tick = 0;
+    s_ser_said = -1;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    ups_data_reset(&s_data);
+    s_data.vid = dd->idVendor;
+    s_data.pid = dd->idProduct;
+    xSemaphoreGive(s_lock);
+    return true;
+}
+
+/* Not a UPS and not an adapter we open: is it another serial adapter? */
+static void ser_unsupported(uint16_t vid)
+{
+    if (s_ser_state != UPS_SER_NONE || !sa_maker(vid)) return;
+    s_ser_maker = sa_maker(vid);
+    s_ser_state = UPS_SER_UNSUPPORTED;
+}
+
+/* An adapter this task did not keep open leaves with no event to say so. */
+static void ser_check_left(void)
+{
+    uint8_t addr;
+    int n = 0;
+    if (s_ser_state != UPS_SER_NONE && !s_dev && !s_dev_pending && !s_enum_retry &&
+        usb_host_device_addr_list_fill(1, &addr, &n) == ESP_OK && !n) s_ser_state = UPS_SER_NONE;
+}
+
+static uint8_t s_apc_miss[APCS_REQUESTS];       /* silences in a row, per reading */
+
+/* A UPS on the other end has said who it is: it is attached from now on. */
+static void ser_found(const ups_data_t *d, bool apc)
+{
+    ESP_LOGI(TAG, "serial: a UPS answered: %s %s", d->mfr, d->model);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_data = *d;
+    s_data.attached = true;
+    s_data.last_update_us = esp_timer_get_time();
+    xSemaphoreGive(s_lock);
+    s_ser_apc = apc;
+    memset(s_apc_miss, 0, sizeof(s_apc_miss));
+    s_ser_ups = true;
+    s_ser_state = UPS_SER_UPS;
+    s_ser_said = -1;
+}
+
+/* APC Smart signaling: "Y" is answered "SM", and only then are the readings.
+ * 1 an APC, 0 silence, -1 an answer that is not an APC's. */
+static int ser_look_apc(ups_data_t *d)
+{
+    char r[96];
+    int n = ser_apc(APCS_HELLO, r, sizeof(r));
+    if (n <= 0) return 0;
+    if (!apcs_is_hello(r, (size_t)n)) {
+        if (s_ser_said != 3 && s_ser_said != 5) ser_log("the answer to APC's hello", r, n);
+        return -1;
+    }
+    strlcpy(d->mfr, "APC", sizeof(d->mfr));
+    static const apcs_request_t ask[] = { APCS_MODEL, APCS_SERIAL, APCS_FIRMWARE };
+    char *const into[] = { d->model, d->serial, d->firmware };
+    const size_t room[] = { sizeof(d->model), sizeof(d->serial), sizeof(d->firmware) };
+    for (int i = 0; i < 3; i++) {
+        n = ser_apc(ask[i], r, sizeof(r));
+        if (n <= 0 || !apcs_text(r, (size_t)n, into[i], room[i])) into[i][0] = '\0';
+    }
+    if (!d->model[0]) strlcpy(d->model, "Smart signaling UPS", sizeof(d->model));
+    return 1;
+}
+
+/* Is there a UPS on the other end yet? Until one answers, only each language's
+ * "who are you" is sent (powerpanel.h and apc_smart.h say why). CyberPower's
+ * goes first: an APC not yet spoken to ignores it. */
+static void ser_look(void)
+{
+    if (s_ser_tick++ % SER_ASK_EVERY) return;
+    char r[160];
+    pp_ident_t id;
+    ups_data_t d;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    d = s_data;
+    xSemaphoreGive(s_lock);
+    int n = ser_pp(PP_WAKE, r, sizeof(r), 200);
+    if (n >= 0) n = ser_pp(PP_IDENT, r, sizeof(r), SER_REPLY_MS);
+    int said = n < 0 ? 1 : !n ? 2 : 3;
+    if (n > 0 && pp_parse_ident(r, (size_t)n, &id)) {
+        strlcpy(d.mfr, id.mfr, sizeof(d.mfr));
+        strlcpy(d.model, id.model, sizeof(d.model));
+        strlcpy(d.serial, id.serial, sizeof(d.serial));
+        strlcpy(d.firmware, id.firmware, sizeof(d.firmware));
+        pp_rating_t ra;
+        n = ser_pp(PP_RATING, r, sizeof(r), SER_REPLY_MS);
+        if (n > 0) ser_log("rating", r, n);
+        if (n > 0 && pp_parse_rating(r, (size_t)n, &ra)) d.ups_realpower_nom = ra.watts;
+        ser_found(&d, false);
+        return;
+    }
+    /* Our own bytes back: the adapter's two data pins are joined. */
+    bool echo = n > 0 && n <= 6 && memchr(r, 'P', (size_t)n) && memchr(r, '4', (size_t)n);
+    int apc = n >= 0 ? ser_look_apc(&d) : 0;
+    if (apc > 0) {
+        ser_found(&d, true);
+        return;
+    }
+    if (said == 2 && apc < 0) said = 5;
+    s_ser_state = said == 1 ? UPS_SER_FAILED : said == 2 ? UPS_SER_SILENT
+                : echo ? UPS_SER_ECHO : UPS_SER_UNKNOWN;
+    if (said == s_ser_said) return;
+    s_ser_said = said;
+    if (said == 1) ESP_LOGW(TAG, "serial: the adapter did not take the question");
+    else if (said == 2) ESP_LOGI(TAG, "serial: no answer yet; asking every %d s",
+                                 SER_ASK_EVERY * POLL_INTERVAL_MS / 1000);
+    else if (said == 3) ser_log(echo ? "our own question came back (a loopback, or a UPS that echoes)"
+                                     : "an answer this board does not know", r, n);
+}
+
+/* A reading this model does not have is absent. Most models say "NA" to one;
+ * some say nothing, so after APC_MISS_MAX silences in a row it is no longer
+ * asked for, or each would cost every poll SER_REPLY_MS. */
+#define APC_MISS_MAX    3
+
+/* False when nothing came back. */
+static bool ser_apc_number(apcs_request_t q, float max, float scale, float *out)
+{
+    char r[32];
+    float v;
+    *out = UPS_VALUE_ABSENT;
+    if (s_apc_miss[q] >= APC_MISS_MAX) return true;
+    int n = ser_apc(q, r, sizeof(r));
+    if (n <= 0) { s_apc_miss[q]++; return false; }
+    s_apc_miss[q] = 0;
+    if (apcs_number(r, (size_t)n, max, &v)) *out = v * scale;
+    return true;
+}
+
+static bool ser_poll_apc(ups_data_t *d)
+{
+    char r[32];
+    uint8_t f;
+    int n = ser_apc(APCS_STATUS, r, sizeof(r));
+    if (n <= 0) return false;
+    if (!apcs_status(r, (size_t)n, &f)) {
+        ser_log("unreadable status", r, n);
+        return false;
+    }
+    if (s_ser_said != 4) { ser_log("first status", r, n); s_ser_said = 4; }
+    uint32_t bits = 0;
+    if (f & APCS_ON_BATTERY)  bits |= UPS_STATUS_ONBATT | UPS_STATUS_DISCHARGE;
+    else if (f & APCS_ONLINE) bits |= UPS_STATUS_ONLINE;
+    if (f & APCS_BATTERY_LOW) bits |= UPS_STATUS_LOWBATT;
+    if (f & APCS_REPLACE)     bits |= UPS_STATUS_REPLACEBATT;
+    if (f & APCS_OVERLOAD)    bits |= UPS_STATUS_OVERLOAD;
+    d->status = bits;
+    const struct { apcs_request_t q; float max, scale; float *out; } ask[] = {
+        { APCS_INPUT_V,   500,  1,  &d->input_voltage   },
+        { APCS_OUTPUT_V,  500,  1,  &d->output_voltage  },
+        { APCS_LOAD,      300,  1,  &d->ups_load        },
+        { APCS_CHARGE,    100,  1,  &d->battery_charge  },
+        { APCS_BATTERY_V, 500,  1,  &d->battery_voltage },
+        { APCS_RUNTIME,   9999, 60, &d->battery_runtime },
+        { APCS_FREQUENCY, 100,  1,  &d->input_frequency },
+    };
+    /* It gave its status, so it is there: silence on a reading loses that
+     * reading, not the UPS. If it has just left, the next status says so. */
+    for (size_t i = 0; i < sizeof(ask) / sizeof(ask[0]); i++) {
+        if (!ser_apc_number(ask[i].q, ask[i].max, ask[i].scale, ask[i].out) && s_dev_gone) return false;
+    }
+    return true;
+}
+
+static bool ser_poll(ups_data_t *d)
+{
+    if (s_ser_apc) return ser_poll_apc(d);
+    char r[160];
+    pp_status_t st;
+    int n = ser_pp(PP_STATUS, r, sizeof(r), SER_REPLY_MS);
+    if (n <= 0) return false;
+    if (!pp_parse_status(r, (size_t)n, &st)) {
+        ser_log("unreadable status", r, n);
+        return false;
+    }
+    if (s_ser_said != 4) { ser_log("first status", r, n); s_ser_said = 4; }
+    uint32_t bits = (st.flags & PP_ON_BATTERY) ? (UPS_STATUS_ONBATT | UPS_STATUS_DISCHARGE)
+                                               : UPS_STATUS_ONLINE;
+    if (st.flags & PP_BATTERY_LOW) bits |= UPS_STATUS_LOWBATT;
+    d->status          = bits;
+    d->input_voltage   = st.input_voltage;
+    d->output_voltage  = st.output_voltage;
+    d->ups_load        = st.load;
+    d->battery_charge  = st.charge;
+#define OPT(v) ((v) == PP_ABSENT ? UPS_VALUE_ABSENT : (v))
+    d->input_frequency = OPT(st.input_frequency);
+    d->battery_voltage = OPT(st.battery_voltage);
+    d->battery_runtime = OPT(st.runtime_s);
+#undef OPT
+    return true;
+}
+#else
+static inline bool ser_open(const usb_device_desc_t *dd, const usb_config_desc_t *cfg) { return false; }
+static inline void ser_look(void) { }
+static inline void ser_unsupported(uint16_t vid) { }
+static inline void ser_check_left(void) { }
+static inline bool ser_poll(ups_data_t *d) { return false; }
+#endif
+
 static void read_string(uint8_t index, char *out, size_t cap)
 {
     out[0] = '\0';
@@ -1754,6 +2155,9 @@ static void str_cache_put(const ups_vartab_row_t *row, const char *v)
  * s_date_field, the variable slots) points into it: callers clear those too. */
 static void map_free(void)
 {
+    /* These point into the map: none may outlive it. */
+    memset(s_ctrl_field, 0, sizeof(s_ctrl_field));
+    s_date_field = NULL;
     free(s_map);
     s_map = NULL;
 }
@@ -1777,7 +2181,7 @@ static bool map_parse(const uint8_t *desc, size_t len, uint16_t vid, uint16_t pi
     }
     hid_parse_report_descriptor(desc, len, m);
     hid_apply_quirks(m, vid, pid);
-    size_t used = hid_map_used_size(m);
+    size_t used = hid_map_compact(m);
     /* Shrinking keeps the block where it is; if it ever cannot, the
      * full-size one is kept and works the same. */
     hid_report_map_t *small = heap_caps_realloc(m, used, MALLOC_CAP_8BIT);
@@ -1824,9 +2228,13 @@ static bool enumerate(void)
         return false;
     }
 
+    ser_clear();
+    if (ser_open(dd, cfg)) return true;
+
     if (!find_hid_interface(cfg)) {
         ESP_LOGE(TAG, "no HID interface on %04x:%04x -- not a HID Power Device?",
                  dd->idVendor, dd->idProduct);
+        ser_unsupported(dd->idVendor);
         s_enum_final = true;
         return false;
     }
@@ -1894,6 +2302,8 @@ static bool enumerate(void)
         return false;
     }
 
+    if (!report_desc_room(want)) return false;      /* tried again, as a failed read */
+
     /* GET_DESCRIPTOR(Report) on the interface. */
     int n = report_desc_in(s_hid_iface, want, s_report_desc);
     /* Shorter than the HID descriptor promised is a UPS's own mistake, and
@@ -1934,7 +2344,17 @@ static bool enumerate(void)
      * page shows a beeper state of zero for a UPS that answers perfectly. */
     local.caps = discover_caps();
     build_poll_plan();
-    bind_vars(local.vid, local.pid, local.mfr, local.model);
+    /* NUT's table and light polling are chosen by the USB strings as the UPS
+     * sent them; an Eaton/MGE's model is then renamed as NUT names it, which
+     * also gives the series the table's battery-voltage rows depend on. */
+    char usb_model[sizeof(local.model)];
+    strlcpy(usb_model, local.model, sizeof(usb_model));
+    s_mge_type = ups_mge_type_default;
+    {
+        int sub = ups_vars_sub_for(local.vid, local.pid, local.mfr, usb_model);
+        if (sub >= 0 && !strcmp(ups_vartab_subs[sub].name, "mge")) mge_name(&local);
+    }
+    bind_vars(local.vid, local.pid, local.mfr, usb_model);
     /* No status from HID and a USB ID that is known to carry Megatec Q1: try
      * that. Never on a UPS whose descriptor does give status, so the real HID
      * units that share these IDs stay on the HID path. */
@@ -1960,7 +2380,7 @@ static bool enumerate(void)
                  s_intr_out_ep ? "interrupt OUT" : "SET_REPORT");
     }
 
-    s_light = light_poll_choose(local.vid, local.pid, local.model,
+    s_light = light_poll_choose(local.vid, local.pid, usb_model,
                                 s_learned, s_learned_vid, s_learned_pid);
     s_light_tick = 0;
     if (s_light != LIGHT_POLL_NO) {
@@ -1970,7 +2390,6 @@ static bool enumerate(void)
                                              : "it went quiet earlier",
                  (unsigned)s_poll_status_n, LIGHT_POLL_FULL_EVERY);
     }
-
     local.attached = true;
     local.last_update_us = esp_timer_get_time();
 
@@ -2156,6 +2575,82 @@ static int get_feature(uint8_t report_id, uint8_t *out, uint8_t want)
     return report_payload(buf, n, report_id, out, want);
 }
 
+/* An Eaton/MGE's model, as NUT's mge-hid.c names it (GitHub #34): the USB
+ * product string names the range ("Ellipse PRO"), a second string the UPS
+ * points to from UPS.PowerSummary.iModel names the unit ("1600"), and NUT's
+ * table turns some pairs into the name on the box ("Eaton 5S1600"). Where
+ * the unit has no iModel string, NUT uses its nominal VA. The same lookup
+ * gives the series, which decides whether PowerSummary's voltage is the
+ * battery's (ups_vars.c).
+ *
+ * The model is what NUT clients key the UPS on, so it must not flip between
+ * two names when one read is missed on a later attachment: the last iModel
+ * read is kept for the same UPS, as identity_keep() does for the USB strings.
+ * ups_task, at attach. */
+static char s_mge_imodel[16];
+
+/* The feature at a whole path: `depth` nodes, the last the field's usage. */
+static const hid_field_t *mge_feature(const uint32_t *node, uint8_t depth)
+{
+    for (size_t k = 0; k < s_map->count; k++) {
+        const hid_field_t *c = &s_map->fields[k];
+        if (c->item_type == HID_ITEM_FEATURE && 
+            ups_vars_path_matches(s_map, c, node, depth - 1u, node[depth - 1])) return c;
+    }
+    return NULL;
+}
+
+static int mge_read(const hid_field_t *f, uint8_t *pl)
+{
+    uint32_t need = ((uint32_t)f->bit_offset + f->bit_size + 7) / 8;
+    if (need > REPORT_BYTES_MAX) return -1;
+    int got = get_feature(f->report_id, pl, (uint8_t)need);
+    return field_fits(f, got) ? got : -1;
+}
+
+static void mge_name(ups_data_t *d)
+{
+    static const uint32_t imodel_path[] = { 0x00840004, 0x00840024, 0xffff00f0 };
+    /* UPS.Flow.[4].ConfigApparentPower, the ups.power.nominal row's path. */
+    static const uint32_t va_path[] = { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840043 };
+    char im[sizeof(s_mge_imodel)] = "";
+    uint8_t pl[REPORT_BYTES_MAX];
+    const hid_field_t *f;
+    int got;
+    /* s_id_same: the same VID:PID with no USB string that disagrees. */
+    bool same = s_id_same && s_mge_imodel[0];
+    bool ask = s_map && s_guard_level == USB_GUARD_NORMAL;
+
+    /* No iModel is "this unit has none" (NUT then uses the VA) only when the
+     * UPS said so: no such field, or a string index of 0. A read that failed
+     * is not that, or one missed read would name the unit by its VA now and
+     * by its string at the next attachment. */
+    bool none = ask;
+    if (ask && (f = mge_feature(imodel_path, 3))) {
+        none = false;
+        if ((got = mge_read(f, pl)) > 0) {
+            long ix = (long)hid_extract_raw(f, pl, (size_t)got);
+            if (ix > 0 && ix <= 255) read_string((uint8_t)ix, im, sizeof(im));
+            none = (ix == 0);
+        }
+    }
+    if (!im[0] && same) {
+        strlcpy(im, s_mge_imodel, sizeof(im));          /* as last read from this UPS */
+    } else if (!im[0] && none && (f = mge_feature(va_path, 4)) && (got = mge_read(f, pl)) > 0) {
+        double va = hid_extract(f, pl, (size_t)got);
+        if (va >= 1 && va < 1e6) snprintf(im, sizeof(im), "%d", (int)va);
+    }
+    strlcpy(s_mge_imodel, im, sizeof(s_mge_imodel));
+
+    char raw[sizeof(d->model)];
+    strlcpy(raw, d->model, sizeof(raw));
+    s_mge_type = ups_vars_mge_model(raw, im, d->model, sizeof(d->model));
+    if (im[0]) {
+        ESP_LOGI(TAG, "Eaton/MGE \"%s\" + \"%s\": model %s, series 0x%04x",
+                 raw, im, d->model, (unsigned)s_mge_type);
+    }
+}
+
 /* The every-poll reads' bytes (poll_values), kept so NUT's table variables
  * and status rows on the same reports use them rather than lag behind on the
  * slower rotation. A BE600M1's input.voltage stayed at 122 V through a whole
@@ -2326,6 +2821,7 @@ static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *m
     size_t count = 0;
     for (size_t i = 0; i < n && count < MAX_VARS; i++) {
         const ups_vartab_row_t *r = &ups_vartab_rows[list[i]];
+        if (!ups_vars_row_live(s_mge_type, r)) continue;
         bool have = false;                  /* the first row a UPS has wins */
         for (size_t k = 0; k < count && !have; k++) have = !strcmp(s_vars[k].row->name, r->name);
         if (have) continue;
@@ -2399,6 +2895,7 @@ static void bind_vars(uint16_t vid, uint16_t pid, const char *mfr, const char *m
              (unsigned)s_st_rcount, s_st_power ? "" : " (no power state: fixed flags kept)");
     s_var_table = sub >= 0 ? ups_vartab_subs[sub].name : "common";
     ups_vars_state_init(&s_var_state, vid, pid, var_lookup, NULL);
+    s_var_state.mge_type = s_mge_type;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_var_count = count;
     xSemaphoreGive(s_lock);
@@ -3322,29 +3819,35 @@ static bool poll_values(ups_data_t *d, bool full)
  * normal, and printing 0 for it would be a lie. */
 static void log_readings(const ups_data_t *d)
 {
-    static ups_data_t prev;
+    /* As last logged. */
+    static struct { uint32_t status; float charge, runtime, in_v, batt_v, load; } prev;
     static int64_t    last_us;
     static bool       first = true;
 
     bool changed = first ||
         d->status != prev.status ||
-        fabsf(d->battery_charge  - prev.battery_charge)  >= 1.0f ||
-        fabsf(d->battery_runtime - prev.battery_runtime) >= 60.0f ||
+        fabsf(d->battery_charge  - prev.charge)  >= 1.0f ||
+        fabsf(d->battery_runtime - prev.runtime) >= 60.0f ||
         /* 3V: measured mains wanders 120<->121 all day and at 1V that logged
          * on nearly every poll. A transfer to battery shows up in the status
          * bits, which always log, so nothing important is lost by being deaf
          * to normal supply wander. */
-        fabsf(d->input_voltage   - prev.input_voltage)   >= 3.0f ||
+        fabsf(d->input_voltage   - prev.in_v)   >= 3.0f ||
         /* 0.5V, not 0.1: a float charger ripples ~0.3V and at 0.1 this logged
          * on every single poll -- the exact spam this function exists to
          * avoid. A discharging battery moves far more than 0.5V. */
-        fabsf(d->battery_voltage - prev.battery_voltage) >= 0.5f ||
-        fabsf(d->ups_load        - prev.ups_load)        >= 1.0f;
+        fabsf(d->battery_voltage - prev.batt_v) >= 0.5f ||
+        fabsf(d->ups_load        - prev.load)        >= 1.0f;
 
     int64_t now = esp_timer_get_time();
     if (!changed && now - last_us < 30 * 1000000LL) return;
     first = false;
-    prev = *d;
+    prev.status = d->status;
+    prev.charge = d->battery_charge;
+    prev.runtime = d->battery_runtime;
+    prev.in_v = d->input_voltage;
+    prev.batt_v = d->battery_voltage;
+    prev.load = d->ups_load;
     last_us = now;
 
     char st[48];
@@ -3663,6 +4166,8 @@ static void ups_task(void *arg)
             s_enum_stuck = false;
             s_legacy = false;
             s_q1 = false;
+            ser_clear();
+            ser_left();
             xSemaphoreTake(s_lock, portMAX_DELAY);
             ups_data_reset(&s_data);
             xSemaphoreGive(s_lock);
@@ -3690,6 +4195,7 @@ static void ups_task(void *arg)
                 }
                 s_legacy = false;
                 s_q1 = false;
+                ser_clear();
                 if (s_dev) {
                     s_enum_stuck = true;
                 } else if (!s_enum_final) {
@@ -3758,14 +4264,18 @@ static void ups_task(void *arg)
         /* Nothing planned to read, or the guard says hands off: idle, not
          * failing. Counting it as a failure power-cycled VBUS on a UPS that
          * had simply answered nothing we map, on a backoff, forever. */
-        const bool pollable = have_dev && (s_poll_count || s_legacy || s_q1 || s_enum_stuck) &&
+        const bool pollable = have_dev && (s_poll_count || s_legacy || s_q1 || s_ser_ups || s_enum_stuck) &&
                               s_guard_level == USB_GUARD_NORMAL && !s_quiet;
+
+        if (have_dev && s_ser && !s_ser_ups && !s_enum_stuck && !s_quiet &&
+            s_guard_level == USB_GUARD_NORMAL) ser_look();
+        ser_check_left();
 
         /* A light poll reads only the status reports (link_recovery.h). With
          * no status report planned there is nothing to read in between, so
          * the poll is skipped, not counted as one that failed. */
         bool full = true;
-        if (pollable && s_light != LIGHT_POLL_NO && !s_legacy && !s_q1 && !s_enum_stuck) {
+        if (pollable && s_light != LIGHT_POLL_NO && !s_legacy && !s_q1 && !s_ser && !s_enum_stuck) {
             full = light_poll_full(s_light_tick++);
             if (!full && !s_poll_status_n) continue;
         }
@@ -3779,6 +4289,7 @@ static void ups_task(void *arg)
             prev_runtime = fresh.battery_runtime;
             ok = s_enum_stuck ? false
                : s_legacy     ? tl_poll(&fresh)
+               : s_ser_ups    ? ser_poll(&fresh)
                : s_q1         ? q1_poll(&fresh) : poll_values(&fresh, full);
         }
 
@@ -3802,7 +4313,6 @@ static void ups_task(void *arg)
                 fresh.runtime_changed_us = fresh.last_update_us;
             }
             s_data = fresh;
-            log_readings(&fresh);
             do_vars = true;
             if (!s_answering_since_us) s_answering_since_us = fresh.last_update_us;
             if (s_recover_attempt) {
@@ -3853,6 +4363,7 @@ static void ups_task(void *arg)
         uint32_t failures = s_data.poll_failures;
         xSemaphoreGive(s_lock);
         if (do_vars) {                      /* each takes s_lock itself */
+            log_readings(&fresh);           /* the console is slow: never under s_lock */
             poll_status(s_data.battery_charge);
             if (full) poll_vars();          /* a light poll: status only */
             table_fill();
@@ -4185,16 +4696,20 @@ esp_err_t ups_hid_command(ups_cmd_t cmd, int32_t arg)
  * buffer can be refilled. It used to read s_dev and s_report_desc_len with no
  * lock, and s_dev is set on enumerate()'s first line while the buffer still
  * holds the last UPS's bytes and s_report_desc_len survives a detach, so a
- * capture taken during a re-enumeration mixed two descriptors. (A reader
- * still sending the bytes when the UPS is replugged can see them change; the
- * buffer is static, so that is a torn capture at worst, never a bad read.) */
-size_t ups_hid_report_descriptor(const uint8_t **out)
+ * capture taken during a re-enumeration mixed two descriptors. The caller
+ * gets a copy, made under the lock, so a replug cannot change it. */
+size_t ups_hid_report_descriptor(uint8_t **out)
 {
+    if (out) *out = NULL;
     if (!s_lock) return 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     size_t len = s_data.desc_len;
+    if (len && out) {
+        *out = malloc(len);
+        if (*out) memcpy(*out, s_report_desc, len);
+        else len = 0;
+    }
     xSemaphoreGive(s_lock);
-    if (len && out) *out = s_report_desc;
     return len;
 }
 
@@ -4370,6 +4885,7 @@ static esp_err_t do_recover_body(bool port_cycle)
         s_hid_iface = 0xFF;
         s_legacy = false;
         s_q1 = false;
+        ser_clear();
         s_enum_stuck = false;
         s_enum_retry = false;
         s_dev_pending = true;          /* s_dev_addr is unchanged */
@@ -4497,6 +5013,14 @@ esp_err_t ups_hid_quiet(bool quiet)
     xSemaphoreGive(s_quiet_lock);
     return res;
 }
+
+#if CONFIG_UPSA_SERIAL_EXPERIMENTAL
+void ups_hid_serial_set(bool on) { s_ser_on = on; }
+void ups_hid_serial_get(ups_hid_serial_t *out)
+{
+    *out = (ups_hid_serial_t){ .on = s_ser_on, .state = s_ser_state, .maker = s_ser_maker };
+}
+#endif
 
 int ups_hid_guard_level(void)
 {

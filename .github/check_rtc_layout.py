@@ -25,9 +25,11 @@ import os, shutil, subprocess, sys
 LAYOUT = {
     "s_crash_rtc": (0x50000000, 0x3a0),   # crashlog: trace ring, note, boot version, crash record
     "s_guard":     (0x500003a0, 0x00c),   # ups_hid: USB guard state
-    "s_rtc":       (0x500003ac, 0x008),   # netmgr: offline restart counter
+    # netmgr: offline restart counter, and from v0.20.11 a Wi-Fi move after it.
+    # Last in the region, so nothing an older image reads has moved.
+    "s_rtc":       (0x500003ac, 0x110),
 }
-NOINIT_END = 0x500003b4
+NOINIT_END = 0x500004bc
 
 
 def nm_tool():

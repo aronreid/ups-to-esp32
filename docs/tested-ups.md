@@ -43,7 +43,7 @@ voltage).
 | `input.frequency` | no | no: `Frequency` is absent from the descriptor |
 | `ups.load` | yes | yes |
 | `ups.realpower.nominal` | yes | yes (510 W) |
-| `ups.realpower` | no: the page shows an estimate from load and the rating, marked as such; NUT gets no variable | no: the descriptor has no instantaneous value |
+| `ups.realpower` | not measured: estimated from load and the rating, marked as such on the page | not measured: estimated from load and the rating, marked as such on the page |
 | `ups.status` | `OL`, `OB`, `CHRG`, `DISCHRG` | `OL`; `OL DISCHRG` during a self-test |
 | `ups.beeper.status` | yes | yes |
 | `ups.test.result` | yes | yes |

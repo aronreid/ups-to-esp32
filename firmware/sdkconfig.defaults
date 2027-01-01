@@ -161,3 +161,8 @@ CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 CONFIG_MQTT_TRANSPORT_SSL=n
 CONFIG_MQTT_TRANSPORT_WEBSOCKET=n
 CONFIG_MQTT_TRANSPORT_WEBSOCKET_SECURE=n
+# Nothing here lists a directory, sets a terminal mode or select()s on
+# anything but sockets, which lwIP serves by itself. 10 KB of flash.
+CONFIG_VFS_SUPPORT_DIR=n
+CONFIG_VFS_SUPPORT_TERMIOS=n
+CONFIG_VFS_SUPPORT_SELECT=n

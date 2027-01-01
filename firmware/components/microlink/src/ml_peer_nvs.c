@@ -16,6 +16,7 @@
 #include "microlink_internal.h"
 #include "wg_endpoint.h"   /* local patch: underlay endpoint filter */
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include <string.h>
@@ -239,7 +240,12 @@ esp_err_t ml_peer_nvs_save(const ml_peer_t *peer) {
 esp_err_t ml_peer_nvs_flush(void) {
     if (!s_initialized || !s_table) return ESP_ERR_INVALID_STATE;
     if (!s_dirty) return ESP_OK;
+    /* local patch: the caller's loop runs every 10 ms, so a write that failed
+     * (storage full) waits a minute before it is tried again. */
+    static int64_t s_retry_us;
+    if (s_retry_us && esp_timer_get_time() < s_retry_us) return ESP_ERR_INVALID_STATE;
     esp_err_t err = flush_table();
+    s_retry_us = err == ESP_OK ? 0 : esp_timer_get_time() + 60LL * 1000000;
     if (err == ESP_OK) s_dirty = false;
     return err;
 }

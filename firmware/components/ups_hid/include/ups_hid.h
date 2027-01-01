@@ -59,9 +59,10 @@ void ups_hid_test_seen(uint16_t *n, bool *seen);
  * the bytes means a person with an unsupported UPS can send the exact input
  * this firmware saw, and tools/decode-hid.py reads the same file.
  *
- * Returns the length and points `out` at the buffer, or 0 with `out` untouched
- * when nothing is attached. The buffer lives as long as the attachment. */
-size_t ups_hid_report_descriptor(const uint8_t **out);
+ * Returns the length and a copy in `out`, for the caller to free(), or 0 with
+ * `out` NULL when nothing is attached (or there is no memory for the copy).
+ * With `out` NULL, only the length. */
+size_t ups_hid_report_descriptor(uint8_t **out);
 
 /* Stop all USB traffic to the UPS (true) until called again with false: no
  * interrupt pipe, no polls, no enumeration, no commands. Blocks until the
@@ -79,6 +80,27 @@ esp_err_t ups_hid_quiet(bool quiet);
 /* What this boot lets USB do after repeated crashes with a UPS attached
  * (usb_guard.h): 0 normal, 1 enumerated but not polled, 2 USB off. */
 int ups_hid_guard_level(void);
+
+/* A UPS on its RS-232 port through a USB-to-serial adapter: experimental, only
+ * in a build with CONFIG_UPSA_SERIAL_EXPERIMENTAL. The owner's switch, off
+ * until turned on, and what is in the UPS port, for the page. A change
+ * reaches an adapter already plugged in at the next enumeration
+ * (ups_hid_recover()). */
+#define UPS_SER_NVS_NS  "upsser"
+#define UPS_SER_NVS_ON  "on"
+enum {                      /* index.html's serialSays() has the same list */
+    UPS_SER_NONE = 0,       /* no serial adapter */
+    UPS_SER_OFF,            /* one is plugged in; the switch is off */
+    UPS_SER_SILENT,         /* open; no UPS has answered */
+    UPS_SER_UNKNOWN,        /* something answered that is not a UPS we know */
+    UPS_SER_ECHO,           /* our own question came back */
+    UPS_SER_UPS,            /* a UPS has said who it is */
+    UPS_SER_UNSUPPORTED,    /* a serial adapter with a chip we do not open */
+    UPS_SER_FAILED,         /* the adapter does not take its settings, or stopped */
+};
+typedef struct { bool on; uint8_t state; const char *maker; } ups_hid_serial_t;
+void ups_hid_serial_set(bool on);
+void ups_hid_serial_get(ups_hid_serial_t *out);
 
 /* True when the USB polling task has not been round its loop for a minute:
  * stuck inside ESP-IDF's USB host driver, where nothing in this firmware can

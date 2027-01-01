@@ -37,6 +37,7 @@
 #include "fleet.h"
 #include "crashlog.h"
 #include "diaglog.h"
+#include "improv.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
@@ -209,7 +210,12 @@ static void serial_cmd_feed(serial_cmd_t *s, uint8_t c)
 /* The BOOT gesture and the serial command share one task (they were two,
  * 2.5 KB of internal stack each): it waits for a console byte until the next
  * button sample is due. Both end in NVS writes (netmgr_factory_reset,
- * auth_set_credentials), so its stack stays in internal RAM. */
+ * auth_set_credentials), so its stack stays in internal RAM.
+ *
+ * It is also the console's only reader, so Improv Wi-Fi (improv.h, the
+ * browser installer setting Wi-Fi) is fed from here: a byte inside an Improv
+ * frame never reaches the line reader, and the line so far is dropped when
+ * a frame starts, so a frame cannot be read as a command. */
 static void local_cmd_task(void *arg)
 {
     const uart_port_t port = CONFIG_ESP_CONSOLE_UART_NUM;
@@ -222,12 +228,16 @@ static void local_cmd_task(void *arg)
         TickType_t now = xTaskGetTickCount();
         if ((int32_t)(next - now) <= 0) {
             factory_gesture_poll(&g);
+            if (serial) improv_serial_poll();
             next = now + pdMS_TO_TICKS(FACTORY_POLL_MS);
             continue;
         }
         uint8_t c;
         if (!serial) vTaskDelay(next - now);
-        else if (uart_read_bytes(port, &c, 1, next - now) == 1) serial_cmd_feed(&s, c);
+        else if (uart_read_bytes(port, &c, 1, next - now) == 1) {
+            if (improv_serial_byte(c)) s.n = 0;
+            else serial_cmd_feed(&s, c);
+        }
     }
 }
 
@@ -377,29 +387,56 @@ void app_main(void)
     /* No-ops unless CONFIG_UPSA_HAVE_OLED, and tolerant of an absent module.
      * Never fatal: an optional display must not take the NUT server down
      * (an I2C driver error, or no memory for its task). The screen's
-     * orientation is read here: display.c makes no flash calls. */
+     * orientation and text size are read here: display.c makes no flash
+     * calls. */
 #if CONFIG_UPSA_HAVE_OLED
     {
         nvs_handle_t h;
-        uint8_t rot = 0;
+        uint8_t rot = 0, small = 0;
         if (nvs_open(DISPLAY_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
             if (nvs_get_u8(h, DISPLAY_NVS_ROT, &rot) != ESP_OK) rot = 0;
+            if (nvs_get_u8(h, DISPLAY_NVS_SMALL, &small) != ESP_OK) small = 0;
             nvs_close(h);
         }
         display_set_rotated(rot != 0);
+        display_set_small(small != 0);
     }
 #endif
     if ((err = display_init()) != ESP_OK) ESP_LOGE(TAG, "display did not start: %s", esp_err_to_name(err));
     display_line(0, "BOOTING");
 
     ESP_ERROR_CHECK(netmgr_start());
+    /* Right after the network: the browser installer asks for Improv within
+     * seconds of restarting the board, and everything the task touches
+     * (auth, netmgr, NVS) is up by now. */
+    xTaskCreate(local_cmd_task, "local_cmd", 2560, NULL, 2, NULL);
     /* Without the page, NUT and updates are still worth having. */
     if ((err = webui_start()) != ESP_OK) start_failed("web page", err);
     if ((err = display_start()) != ESP_OK) ESP_LOGE(TAG, "display did not start: %s", esp_err_to_name(err));
     /* The rest of the board is still worth having without any one of these:
      * no UPS reading still leaves the page and updates, and no NUT server
      * still leaves the page. ota_start() most of all, as the way out. */
+#if CONFIG_UPSA_SERIAL_EXPERIMENTAL
+    {
+        nvs_handle_t h;
+        uint8_t on = 0;
+        if (nvs_open(UPS_SER_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_u8(h, UPS_SER_NVS_ON, &on) != ESP_OK) on = 0;
+            nvs_close(h);
+        }
+        ups_hid_serial_set(on != 0);
+    }
+#endif
     if ((err = ups_hid_start()) != ESP_OK) start_failed("USB host", err);
+    {
+        nvs_handle_t h;
+        uint8_t est = 1;
+        if (nvs_open(NUT_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_u8(h, NUT_NVS_EST_W, &est) != ESP_OK) est = 1;
+            nvs_close(h);
+        }
+        nut_server_set_estimate_watts(est != 0);
+    }
     if ((err = nut_server_start(NUT_DEFAULT_PORT)) != ESP_OK) start_failed("NUT server", err);
     /* An extra, like the fleet heartbeat: never start_failed()'s business. */
     if ((err = snmp_start()) != ESP_OK) ESP_LOGE(TAG, "SNMP did not start: %s", esp_err_to_name(err));
@@ -431,7 +468,6 @@ void app_main(void)
      * start it must still serve NUT, not boot-loop. */
     if (fleet_start() != ESP_OK) ESP_LOGE(TAG, "fleet heartbeat did not start");
 
-    xTaskCreate(local_cmd_task, "local_cmd", 2560, NULL, 2, NULL);
 #if CONFIG_UPSA_CRASH_TEST
     xTaskCreate(crash_test_task, "crashtest", 2048, NULL, 1, NULL);
 #endif

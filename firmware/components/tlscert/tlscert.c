@@ -79,15 +79,33 @@ static void *dup_spiram(const void *p, size_t n)
     return d;
 }
 
-static uint8_t *nvs_blob(nvs_handle_t h, const char *key, size_t *len)
+/* A stored blob. ESP_ERR_NVS_NOT_FOUND only when there is none: a key that
+ * could not be read this time must not be taken for one never made, and be
+ * replaced. */
+static esp_err_t nvs_blob(nvs_handle_t h, const char *key, uint8_t **out, size_t *len)
 {
+    *out = NULL;
     size_t n = 0;
-    if (nvs_get_blob(h, key, NULL, &n) != ESP_OK || n == 0) return NULL;
+    esp_err_t err = nvs_get_blob(h, key, NULL, &n);
+    if (err != ESP_OK) return err;
+    if (n == 0) return ESP_ERR_NVS_NOT_FOUND;
     uint8_t *b = alloc_spiram(n);
-    if (!b) return NULL;
-    if (nvs_get_blob(h, key, b, &n) != ESP_OK) { free(b); return NULL; }
+    if (!b) return ESP_ERR_NO_MEM;
+    err = nvs_get_blob(h, key, b, &n);
+    if (err != ESP_OK) { free(b); return err; }
+    *out = b;
     *len = n;
-    return b;
+    return ESP_OK;
+}
+
+/* Did mbedTLS fail for want of memory, rather than on what it was given? Its
+ * codes add a high-level part and a low-level one. */
+static bool out_of_memory(int r)
+{
+    int hi = -r & 0xFF80, lo = -r & 0x7F;
+    return hi == -MBEDTLS_ERR_PK_ALLOC_FAILED || hi == -MBEDTLS_ERR_ECP_ALLOC_FAILED ||
+           hi == -MBEDTLS_ERR_X509_ALLOC_FAILED ||
+           lo == -MBEDTLS_ERR_MPI_ALLOC_FAILED || lo == -MBEDTLS_ERR_ASN1_ALLOC_FAILED;
 }
 
 static int gen_key(mbedtls_pk_context *pk)
@@ -241,18 +259,31 @@ static void publish_ca(const uint8_t *der, size_t len)
 static esp_err_t load_or_make_ca(nvs_handle_t h, bool *made)
 {
     size_t klen = 0, clen = 0;
-    uint8_t *kder = nvs_blob(h, "ca_key", &klen);
-    uint8_t *cder = nvs_blob(h, "ca_crt", &clen);
+    uint8_t *kder, *cder;
+    esp_err_t kerr = nvs_blob(h, "ca_key", &kder, &klen);
+    esp_err_t cerr = nvs_blob(h, "ca_crt", &cder, &clen);
+    int r = 0;
     *made = false;
+    /* People have told their browsers to trust this CA. It is replaced only
+     * when it is not there or cannot be used, never because memory or the
+     * storage failed just now: that is an error, and the load is tried again. */
+    if ((kerr != ESP_OK && kerr != ESP_ERR_NVS_NOT_FOUND) ||
+        (cerr != ESP_OK && cerr != ESP_ERR_NVS_NOT_FOUND)) {
+        if (kder) memset(kder, 0, klen);
+        free(kder);
+        free(cder);
+        return kerr != ESP_OK && kerr != ESP_ERR_NVS_NOT_FOUND ? kerr : cerr;
+    }
     if (kder && cder &&
-        mbedtls_pk_parse_key(&s_ca_key, kder, klen, NULL, 0, rng, NULL) == 0) {
+        (r = mbedtls_pk_parse_key(&s_ca_key, kder, klen, NULL, 0, rng, NULL)) == 0) {
         /* The issuer of every server certificate is this CA's subject as
          * stored, not one made from today's hostname: a renamed board keeps
          * the CA a person already trusts. */
         mbedtls_x509_crt c;
         mbedtls_x509_crt_init(&c);
         char dn[128];
-        bool ok = mbedtls_x509_crt_parse_der(&c, cder, clen) == 0 &&
+        r = mbedtls_x509_crt_parse_der(&c, cder, clen);
+        bool ok = r == 0 &&
                   mbedtls_x509_dn_gets(dn, sizeof(dn), &c.subject) > 0;
         mbedtls_x509_crt_free(&c);
         memset(kder, 0, klen);
@@ -263,16 +294,17 @@ static esp_err_t load_or_make_ca(nvs_handle_t h, bool *made)
             publish_ca(cder, clen);
         }
         free(cder);
-        if (ok && s_ca_name) return ESP_OK;
+        if (ok) return s_ca_name ? ESP_OK : ESP_ERR_NO_MEM;
         kder = cder = NULL;
     }
     if (kder) { memset(kder, 0, klen); free(kder); }
     free(cder);
     mbedtls_pk_free(&s_ca_key);
     mbedtls_pk_init(&s_ca_key);
+    if (out_of_memory(r)) return ESP_ERR_NO_MEM;
 
     ESP_LOGI(TAG, "making this board's CA (once)");
-    int r = gen_key(&s_ca_key);
+    r = gen_key(&s_ca_key);
     uint8_t *der = NULL;
     size_t len = 0;
     if (!r) r = issue(true, s_ca_name, &s_ca_key, TLSC_CA_NOT_BEFORE, TLSC_CA_NOT_AFTER,
@@ -297,8 +329,11 @@ static esp_err_t load_or_make_ca(nvs_handle_t h, bool *made)
 static esp_err_t load_or_make_key(nvs_handle_t h)
 {
     size_t len = 0;
-    uint8_t *der = nvs_blob(h, "key", &len);
-    if (der && mbedtls_pk_parse_key(&s_key, der, len, NULL, 0, rng, NULL) == 0) {
+    uint8_t *der;
+    esp_err_t err = nvs_blob(h, "key", &der, &len);
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
+    int r = 0;
+    if (der && (r = mbedtls_pk_parse_key(&s_key, der, len, NULL, 0, rng, NULL)) == 0) {
         s_key_der = der;
         s_key_len = len;
         return ESP_OK;
@@ -306,13 +341,14 @@ static esp_err_t load_or_make_key(nvs_handle_t h)
     if (der) { memset(der, 0, len); free(der); }
     mbedtls_pk_free(&s_key);
     mbedtls_pk_init(&s_key);
-    int r = gen_key(&s_key);
+    if (out_of_memory(r)) return ESP_ERR_NO_MEM;
+    r = gen_key(&s_key);
     if (r) {
         ESP_LOGE(TAG, "could not make the server key: -0x%04x", (unsigned)-r);
         return ESP_FAIL;
     }
     nvs_erase_key(h, "crt");
-    esp_err_t err = store_key(h, "key", &s_key, &s_key_der, &s_key_len);
+    err = store_key(h, "key", &s_key, &s_key_der, &s_key_len);
     if (err == ESP_OK) err = nvs_commit(h);
     return err;
 }
@@ -323,8 +359,7 @@ static void load_leaf(nvs_handle_t h)
     if (!l) return;
     memset(l, 0, sizeof(*l));
     size_t nl = sizeof(l->names);
-    l->crt = nvs_blob(h, "crt", &l->crt_len);
-    if (!l->crt || nvs_get_u32(h, "na", &l->not_after) != ESP_OK ||
+    if (nvs_blob(h, "crt", &l->crt, &l->crt_len) != ESP_OK || nvs_get_u32(h, "na", &l->not_after) != ESP_OK ||
         nvs_get_str(h, "names", l->names, &nl) != ESP_OK) {
         free(l->crt);
         free(l);

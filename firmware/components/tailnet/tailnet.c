@@ -165,26 +165,31 @@ static bool key_plausible(const char *k)
     return true;
 }
 
+static esp_err_t task_start(void);
+
 esp_err_t tailnet_configure(bool enabled, const char *key, bool forget)
 {
     if (!forget && key && key[0] && !key_plausible(key)) return ESP_ERR_INVALID_ARG;
     /* Not started yet: refuse rather than store a change the task would not
      * be told about (the page says "could not save" and can be retried). */
     if (!s_lock || !s_ev) return ESP_ERR_INVALID_STATE;
+    /* Before anything is stored, so a change is never kept that nobody acts on. */
+    esp_err_t err = enabled || forget ? task_start() : ESP_OK;
+    if (err != ESP_OK) return err;
 
     nvs_handle_t h;
-    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    err = nvs_open(NVS_NS, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
     if (forget) {
         nvs_erase_key(h, NVS_KEY_KEY);
         nvs_erase_key(h, NVS_KEY_REG);
         enabled = false;
     } else if (key && key[0]) {
-        nvs_set_str(h, NVS_KEY_KEY, key);
-        nvs_erase_key(h, NVS_KEY_REG);       /* a new key: register afresh */
+        err = nvs_set_str(h, NVS_KEY_KEY, key);
+        if (err == ESP_OK) nvs_erase_key(h, NVS_KEY_REG);    /* a new key: register afresh */
     }
-    nvs_set_u8(h, NVS_KEY_ON, enabled ? 1 : 0);
-    err = nvs_commit(h);
+    if (err == ESP_OK) err = nvs_set_u8(h, NVS_KEY_ON, enabled ? 1 : 0);
+    if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
     if (err != ESP_OK) return err;
 
@@ -539,6 +544,24 @@ static void tailnet_task(void *arg)
     }
 }
 
+/* The task, the first time there is something for it to do: a board with
+ * Tailscale off does not carry its stack. From tailnet_start() and, later,
+ * the web server's task (tailnet_configure()), never both at once. */
+static esp_err_t task_start(void)
+{
+    static bool s_running;
+    if (s_running) return ESP_OK;
+    /* Most of MicroLink runs in its own tasks, but microlink_init() generates
+     * three Curve25519 key pairs on the first run, and microlink_destroy()
+     * frees TLS state, both on this stack. 6 KB is a guess with margin, not a
+     * measurement: CONFIG_UPSA_MEM_DIAG reports what it really uses. */
+    if (xTaskCreate(tailnet_task, "tailnet", 6144, NULL, 3, NULL) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+    s_running = true;
+    return ESP_OK;
+}
+
 esp_err_t tailnet_start(void)
 {
     if (s_lock) return ESP_ERR_INVALID_STATE;     /* already started */
@@ -557,13 +580,5 @@ esp_err_t tailnet_start(void)
             EVENT_LOST_BASE, EVENT_LOST_ID, on_net_event, NULL, NULL);
     }
     if (err != ESP_OK) return err;
-
-    /* Most of MicroLink runs in its own tasks, but microlink_init() generates
-     * three Curve25519 key pairs on the first run, and microlink_destroy()
-     * frees TLS state, both on this stack. 6 KB is a guess with margin, not a
-     * measurement: CONFIG_UPSA_MEM_DIAG reports what it really uses. */
-    if (xTaskCreate(tailnet_task, "tailnet", 6144, NULL, 3, NULL) != pdPASS) {
-        return ESP_ERR_NO_MEM;
-    }
-    return ESP_OK;
+    return s_enabled ? task_start() : ESP_OK;
 }

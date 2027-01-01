@@ -102,9 +102,12 @@ esp_err_t netmgr_names_set(const char *host, const char *ups, char *why, size_t 
         snprintf(why, why_len, "could not open settings storage");
         return err;
     }
-    if (h[0]) nvs_set_str(nh, NVS_KEY_HOSTNAME, h); else nvs_erase_key(nh, NVS_KEY_HOSTNAME);
-    if (u[0]) nvs_set_str(nh, NVS_KEY_UPSNAME, u);  else nvs_erase_key(nh, NVS_KEY_UPSNAME);
-    err = nvs_commit(nh);
+    err = h[0] ? nvs_set_str(nh, NVS_KEY_HOSTNAME, h) : nvs_erase_key(nh, NVS_KEY_HOSTNAME);
+    if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) {
+        err = u[0] ? nvs_set_str(nh, NVS_KEY_UPSNAME, u) : nvs_erase_key(nh, NVS_KEY_UPSNAME);
+    }
+    if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;     /* nothing to erase */
+    if (err == ESP_OK) err = nvs_commit(nh);
     nvs_close(nh);
     if (err != ESP_OK) {
         snprintf(why, why_len, "could not save the names");

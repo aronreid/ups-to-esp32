@@ -6,7 +6,7 @@
 
 #define FONT_WIDTH        5
 #define FONT_ADVANCE      6   /* glyph plus one column of spacing */
-#define FONT_GLYPH_COUNT  43
+#define FONT_GLYPH_COUNT  44
 
 extern const uint8_t font5x7[FONT_GLYPH_COUNT][FONT_WIDTH];
 

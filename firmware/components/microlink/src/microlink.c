@@ -232,6 +232,30 @@ esp_err_t microlink_factory_reset(void) {
  * Public API
  * ========================================================================== */
 
+/* local patch: a queue whose items wait in PSRAM. The six hold 6.5 KB, and no
+ * interrupt touches one. The control part stays internal: it holds a lock. */
+static QueueHandle_t queue_create(UBaseType_t depth, UBaseType_t item)
+{
+    StaticQueue_t *q = heap_caps_malloc(sizeof(*q), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint8_t *items = ml_psram_malloc((size_t)depth * item);
+    if (!q || !items) {
+        free(q);
+        free(items);
+        return NULL;
+    }
+    return xQueueCreateStatic(depth, item, items, q);
+}
+
+static void queue_delete(QueueHandle_t h)
+{
+    uint8_t *items = NULL;
+    StaticQueue_t *q = NULL;
+    if (!h || xQueueGetStaticBuffers(h, &items, &q) != pdTRUE) return;
+    vQueueDelete(h);
+    free(items);
+    free(q);
+}
+
 microlink_t *microlink_init(const microlink_config_t *config) {
     if (!config || !config->auth_key) {
         ESP_LOGE(TAG, "Invalid config: auth_key required");
@@ -440,12 +464,12 @@ microlink_t *microlink_init(const microlink_config_t *config) {
     }
 
     /* Create queues */
-    ml->derp_tx_queue = xQueueCreate(ML_DERP_TX_QUEUE_DEPTH, sizeof(ml_derp_tx_item_t));
-    ml->disco_rx_queue = xQueueCreate(ML_DISCO_RX_QUEUE_DEPTH, sizeof(ml_rx_packet_t));
-    ml->wg_rx_queue = xQueueCreate(ML_WG_RX_QUEUE_DEPTH, sizeof(ml_rx_packet_t));
-    ml->stun_rx_queue = xQueueCreate(ML_STUN_RX_QUEUE_DEPTH, sizeof(ml_rx_packet_t));
-    ml->coord_cmd_queue = xQueueCreate(ML_COORD_CMD_QUEUE_DEPTH, sizeof(ml_coord_cmd_t));
-    ml->peer_update_queue = xQueueCreate(ML_PEER_UPDATE_QUEUE_DEPTH, sizeof(ml_peer_update_t *));
+    ml->derp_tx_queue = queue_create(ML_DERP_TX_QUEUE_DEPTH, sizeof(ml_derp_tx_item_t));
+    ml->disco_rx_queue = queue_create(ML_DISCO_RX_QUEUE_DEPTH, sizeof(ml_rx_packet_t));
+    ml->wg_rx_queue = queue_create(ML_WG_RX_QUEUE_DEPTH, sizeof(ml_rx_packet_t));
+    ml->stun_rx_queue = queue_create(ML_STUN_RX_QUEUE_DEPTH, sizeof(ml_rx_packet_t));
+    ml->coord_cmd_queue = queue_create(ML_COORD_CMD_QUEUE_DEPTH, sizeof(ml_coord_cmd_t));
+    ml->peer_update_queue = queue_create(ML_PEER_UPDATE_QUEUE_DEPTH, sizeof(ml_peer_update_t *));
 
     /* local patch: DERP reader/writer teardown lock (ml_derp.c, T1). */
     ml->derp.rx_lock = xSemaphoreCreateMutex();
@@ -859,12 +883,12 @@ static void ml_free_instance(microlink_t *ml, bool owns_peer_nvs) {
     }
 
     /* Delete queues */
-    if (ml->derp_tx_queue) vQueueDelete(ml->derp_tx_queue);
-    if (ml->disco_rx_queue) vQueueDelete(ml->disco_rx_queue);
-    if (ml->wg_rx_queue) vQueueDelete(ml->wg_rx_queue);
-    if (ml->stun_rx_queue) vQueueDelete(ml->stun_rx_queue);
-    if (ml->coord_cmd_queue) vQueueDelete(ml->coord_cmd_queue);
-    if (ml->peer_update_queue) vQueueDelete(ml->peer_update_queue);
+    queue_delete(ml->derp_tx_queue);
+    queue_delete(ml->disco_rx_queue);
+    queue_delete(ml->wg_rx_queue);
+    queue_delete(ml->stun_rx_queue);
+    queue_delete(ml->coord_cmd_queue);
+    queue_delete(ml->peer_update_queue);
     if (ml->derp.rx_lock) vSemaphoreDelete(ml->derp.rx_lock);
 
     /* Delete event group */

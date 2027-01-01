@@ -63,7 +63,6 @@ static char s_id[32];
 typedef struct {
     char topic[128];
     char body[1024];
-    char ups_last[512];
 } ctx_t;
 static ctx_t *s_ctx;
 

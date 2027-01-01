@@ -165,6 +165,12 @@ input,select{width:100%;padding:10px 12px;border:2px solid var(--line);border-ra
   background:var(--soft);color:var(--fg);font:inherit;font-size:15px}
 input:focus,select:focus{outline:none;border-color:var(--accent)}
 input[type=number]{width:100px}
+.pwf{display:block;position:relative}
+.pwf input{min-height:46px;padding-right:76px!important}
+.pwf input::-ms-reveal{display:none}
+.pwf button{position:absolute;top:4px;bottom:4px;right:4px;width:62px;border:2px solid var(--line);
+  border-radius:11px;background:var(--card);color:var(--fg);font:inherit;font-size:13px;font-weight:700;
+  padding:0;cursor:pointer}
 hr{border:0;border-top:2px dashed var(--line);margin:16px 0}
 .danger-card{border-color:var(--bad);box-shadow:0 4px 0 var(--bad)}
 .pw-meter{display:flex;align-items:center;gap:8px;margin:4px 0 2px;font-size:12px;color:var(--dim)}
@@ -474,6 +480,9 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
         Tap a value to copy it.</p>
       <div class="items" id="nut-fields" style="margin-top:10px"></div>
       <p class="note" id="nut-example"></p>
+      <a class="btn" id="ha-add" href="https://my.home-assistant.io/redirect/config_flow_start/?domain=nut"
+        target="_blank" rel="noopener">Add to Home Assistant</a>
+      <p class="note" id="ha-note"></p>
     </div>
 
     <div class="gh"><span class="k">Network</span><i></i></div>
@@ -567,6 +576,9 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
     <!-- Shown only by firmware that drives a screen, which adds s.oled. -->
     <details class="card" id="oled-card" hidden>
       <summary><span class="k">Screen</span><span id="oled-sum"> </span></summary>
+      <p class="note">Large can be read from a few steps away. Small also shows the board's address.</p>
+      <label class="chk"><input type="radio" name="osz" id="oled-large"> large text</label>
+      <label class="chk"><input type="radio" name="osz" id="oled-small"> small text</label>
       <label class="chk" style="margin-top:10px"><input type="checkbox" id="oled-rot"> rotate the screen 180°,
         for a board mounted the other way up</label>
       <p class="note" id="oled-note"></p>
@@ -619,6 +631,30 @@ body.setup #sb,body.locked #sb,body.mkauth #sb{display:none}
           or removing the login turns this off too.</p>
       </div>
     </details>
+    <details class="card" id="nutset-card">
+      <summary><span class="k">NUT</span><span id="nut-est-sum"> </span></summary>
+      <label class="chk" style="margin-top:10px"><input type="checkbox" id="nut-est"> send estimated watts
+        when the UPS does not measure them</label>
+      <p class="note">Worked out from the UPS's load and its rating, and sent as <code>ups.realpower</code>.
+        Home Assistant makes a power sensor of it, which is off until you enable it there. If the board is
+        already in Home Assistant, reload its NUT integration first. It is a guide,
+        not a meter: it moves in steps of 1% of the rating.</p>
+    </details>
+    <!--serial>-->
+    <details class="card" id="ser-card" hidden>
+      <summary><span class="k">Serial UPS</span><span id="ser-sum"> </span></summary>
+      <p class="note"><b>Experimental.</b> For a UPS that has only a serial port: plug a USB-to-serial adapter
+        into the board's UPS port. The board only reads the UPS. It sends it no commands.</p>
+      <label class="chk"><input type="checkbox" id="ser-on"> read a UPS through a serial adapter</label>
+      <p class="note" id="ser-note"></p>
+      <p class="note"><b style="color:var(--bad)">APC: use APC's own serial cable</b> (940-0024C or the same
+        wiring). An ordinary one can switch the UPS off. The first time, unplug anything important from the UPS.</p>
+      <details class="more"><summary>more</summary>Works with CyberPower's text protocol and with older APC
+        Smart-UPS, Matrix-UPS and Back-UPS Pro. Newer APC Smart-UPS (SMT, SMX) use another protocol on their serial
+        port: connect those by USB. Adapters: Prolific PL2303, FTDI, Silicon Labs CP210x and WCH CH340.
+        Turning this on or off restarts the adapter, not the UPS.</details>
+    </details>
+    <!--<serial-->
     <details class="card" id="mqtt-card">
       <summary><span class="k">MQTT</span><span id="mqtt-sum"> </span></summary>
       <p class="note">Sends the UPS's readings and the Outputs to an MQTT broker, such as
@@ -769,6 +805,20 @@ const CAP_TEST=1, CAP_BEEPER=2, CAP_LOWBATT=4, CAP_SHUTDOWN=8, CAP_BATTDATE=16;
 const CODES=[[OL,'OL'],[OB,'OB'],[LB,'LB'],[CHRG,'CHRG'],[DISCHRG,'DISCHRG'],[RB,'RB'],[OVER,'OVER']];
 const PROVISIONING = 1;
 
+/*serial>*/
+// What a serial adapter in the UPS port is doing while no UPS is attached: a
+// headline, a sentence and a few words for its card. The states are ups_hid.h's.
+function serialSays(u){
+  const x=u.serial||{}, m=x.maker;
+  return {
+    1:['Serial adapter found, but turned off',`A ${m} serial adapter is plugged in. To use it, turn on Serial UPS under Board, Advanced.`,`${m} adapter found`],
+    2:['No UPS answering by serial',`The ${m} adapter is ready and the board asks every 10 seconds. Check that the UPS is on, and the cable between it and the adapter.`,'no UPS answering'],
+    3:['Something answered, but not a UPS this board knows',`The ${m} adapter is ready and something replies through it, but not in CyberPower's or APC's language.`,'unknown answer'],
+    4:['The serial adapter hears itself',`Whatever the board sends through the ${m} adapter comes straight back. Its send and receive pins are joined, or the cable is the wrong one.`,'hears itself'],
+    6:['Serial adapter not supported',`A ${m} device is plugged in, but it is not a serial adapter this board can use.`,`${m} adapter not supported`],
+    7:['The serial adapter is not working',`The ${m} adapter does not do what the board asks. Unplug it and plug it back in.`,'adapter not working']}[x.state];
+}
+/*<serial*/
 // Worst news first: a low battery matters more than which source feeds the load.
 function explain(u) {
   const s = u.status;
@@ -777,6 +827,7 @@ function explain(u) {
     'After five restarts in a row caused by the UPS, the board stopped using USB so it stays online and can be updated. Nothing is being monitored. Press Try again, or restart the board, to retry.'];
   if (u.guard===1) return ['bad','warn','Not reading this UPS: it kept crashing the board',
     'After three restarts in a row caused by the UPS, the board still identifies it but no longer reads it, so it stays online and can be updated. Please send its info to the developer under Power. Press Try again, or restart the board, to retry.'];
+  /*serial>*/ if(!u.attached&&serialSays(u)) return ['bad','off',...serialSays(u)]; /*<serial*/
   if (!u.attached) return ['bad','off','No UPS detected',
     'Check the USB cable to the UPS. The board keeps looking.'];
   if (s & OVER) return ['bad','warn','Overloaded',
@@ -985,11 +1036,16 @@ function sbBuild(s){
     }
   }
   const lk=u.link||{}, q=lk.quiet||0;
+  let via='Connected over USB.';
+  /*serial>*/
+  if(u.serial&&u.serial.state===5) via=`Connected by serial, through a ${u.serial.maker} adapter.`;
+  if(!u.attached&&serialSays(u)) add('ups','ups','r','UPS','No UPS',serialSays(u)[1],'overview');
+  else /*<serial*/
   if(!u.attached) add('ups','ups','r','UPS','No UPS','Nothing is answering on the USB port. Check the cable to the UPS.','overview');
   else if(lk.answering===false) add('ups','ups','r','UPS','UPS not answering','The board is trying to get it back.','overview',0,'The board is trying to get it back.');
   else if(lk.quiet_ago>=0&&lk.quiet_ago<600)
     add('ups','ups','y','UPS','UPS link unsteady',`The UPS stopped answering ${q}× since the board started, last ${dur(lk.quiet_ago)} ago. The board got it back each time.`,'overview',0,'It keeps dropping off. The board gets it back each time.');
-  else add('ups','ups','g','UPS','UPS answering',q?`It stopped answering ${q}× since the board started and came back each time.`:'Connected over USB.','overview');
+  else add('ups','ups','g','UPS','UPS answering',q?`It stopped answering ${q}× since the board started and came back each time.`:via,'overview');
   const w=s.wifi||{};
   if(w.wired) add('net','lan','g','LAN','Ethernet','Connected by cable.','board','addr-card');
   else if(w.state===3){
@@ -1067,8 +1123,9 @@ function advReveal(id){
  * the status, the rest from each card's loader; a hidden card is not named. */
 const advOn={};
 function advSummary(s){
+  /*serial>*/ if(s) advOn.ser=s.ups&&s.ups.serial&&s.ups.serial.on; /*<serial*/
   if(s){ advOn.ts=s.tailscale&&s.tailscale.enabled; advOn.tls=s.tls&&s.tls.require; }
-  const on=[['addr','Fixed address'],['ip6','IPv6'],['mqtt','MQTT'],['snmp','SNMP'],['outset','Outputs'],
+  const on=[['addr','Fixed address'],['ip6','IPv6'],['mqtt','MQTT'],/*serial>*/['ser','Serial UPS'],/*<serial*/['snmp','SNMP'],['outset','Outputs'],
     ['ts','Tailscale'],['tls','Required HTTPS']].filter(([k])=>advOn[k]&&!$(k+'-card').hidden).map(x=>x[1]);
   $('adv-sum').textContent=on.length?on.join(', ').replace(/, ([^,]*)$/,' and $1')+' on':'nothing switched on';
 }
@@ -1084,6 +1141,8 @@ function runtimeStale(u){
 const rt=v=>v>=3600?`${Math.floor(v/3600)} h ${Math.round(v%3600/60)} m`:`${Math.round(v/60)} min`;
 // Grouped by circuit rather than one flat grid. Absent readings are dropped,
 // not shown as a permanent dash.
+// Watts: ~ when the board worked them out from load, not the UPS's own reading.
+const watts=v=>(curU&&curU.power_est?'~':'')+num(v,' W');
 const GROUPS = [
   ['Battery', [
     ['battery_runtime','Runtime', v => rt(v) +
@@ -1113,7 +1172,8 @@ const GROUPS = [
   ['Output', [
     ['output_voltage','Voltage', v => num(v,' V')],
     ['load','Load', v => num(v,'%')],
-    ['realpower','Power', v => num(v,' W')],
+    ['power','Power', v => watts(v)+(curU.power_est?
+      ' <em style="color:var(--dim)" title="Load times the UPS\'s rating">estimated from load</em>':'')],
     ['apparentpower','Apparent', v => num(v,' VA')],
     ['realpower_nom','UPS rating', v => num(v,' W')],
   ]],
@@ -1121,7 +1181,7 @@ const GROUPS = [
 // The overview shows the first four of these the UPS has, in this order. A UPS
 // without load or input readings still fills the row with what it does have.
 const TILES=[['battery_runtime','Runtime',rt],['load','Load',v=>num(v,'%')],
-             ['realpower','Power',v=>num(v,' W')],['input_voltage','Input',v=>num(v,' V')],
+             ['power','Power',v=>watts(v)],['input_voltage','Input',v=>num(v,' V')],
              ['output_voltage','Output',v=>num(v,' V')],['battery_voltage','Battery V',v=>num(v,' V',1)],
              ['input_frequency','Frequency',v=>num(v,' Hz',1)],['lowbatt_limit','Warn below',v=>num(v,'%')]];
 const TILE_MAX=4;
@@ -1365,16 +1425,50 @@ function tlsShow(t){
   $('tls-req').disabled=!t.on||(!t.https&&!t.require);
   $('tls-reqnote').textContent=t.https||t.require?'':'Open the HTTPS page to turn this on.';
 }
-// The screen's orientation. It turns as soon as the box is ticked.
+// The screen's orientation and text size. Both change as soon as they are picked.
 function oledShow(o){
   if(!o) return;
   $('oled-card').hidden=false;
-  $('oled-sum').textContent=!o.present?'no screen found':o.rot180?'rotated 180°':'normal';
+  $('oled-sum').textContent=!o.present?'no screen found':(o.small?'small text':'large text')+(o.rot180?', rotated 180°':'');
   if(document.activeElement!==$('oled-rot')) $('oled-rot').checked=o.rot180;
+  if(document.activeElement?.name!=='osz') $(o.small?'oled-small':'oled-large').checked=true;
   $('oled-note').textContent=o.present?'':'No screen answered when the board started. The setting is kept for when one does.';
 }
+/*serial>*/
+function serShow(u){
+  const x=u.serial;
+  if(!x) return;
+  const say=x.state===5?['','','UPS connected']:serialSays(u);
+  $('ser-card').hidden=false;
+  $('ser-sum').textContent=(x.on?'on':'off')+(say?', '+say[2]:x.on?', no adapter plugged in':'');
+  $('ser-note').textContent=say?say[1]:'';
+  if(!$('ser-on').disabled) $('ser-on').checked=x.on;
+}
+$('ser-on').onchange=async()=>{
+  // The answer takes a few seconds when an adapter is in: it is restarted first.
+  const e=$('ser-on'), want=e.checked;
+  e.disabled=true;
+  const r=await api('/api/serial',{on:want});
+  e.disabled=false;
+  if(!r.ok) e.checked=!want;
+  toast(!r.ok?(r.error||'failed'):r.replug?'Saved. Unplug the adapter and plug it back in':'Saved');
+  poll();
+};
+/*<serial*/
+$('nut-est').onchange=async()=>{
+  const e=$('nut-est'), want=e.checked, r=await api('/api/nut',{estimate:want});
+  if(!r.ok) e.checked=!want;
+  toast(r.ok?'Saved':(r.error||'failed'));
+  poll();
+};
 $('oled-rot').onchange=async()=>{
   const r=await api('/api/oled',{rot180:$('oled-rot').checked});
+  toast(r.ok?'Saved':(r.error||'failed'));
+  poll();
+};
+for(const [id,small] of [['oled-large',false],['oled-small',true]]) $(id).onchange=async()=>{
+  const r=await api('/api/oled',{small});
+  if(!r.ok) $(small?'oled-large':'oled-small').checked=true;
   toast(r.ok?'Saved':(r.error||'failed'));
   poll();
 };
@@ -1430,7 +1524,25 @@ function askLogin(gate){
   if(!loginP) loginP=new Promise(res=>{ loginWait=res; });
   return loginP;
 }
-function loginDone(ok){ $('login').hidden=true; $('lg-pass').value=''; const w=loginWait; loginWait=null; loginP=null; if(w) w(ok); }
+/* Every password field gets a Show button inside its box. Sending anything, or
+   closing the login, hides them all again. */
+document.querySelectorAll('input[type=password]').forEach(i=>{
+  const b=document.createElement('button'), w=document.createElement('span');
+  b.type='button'; b.dataset.for=i.id; w.className='pwf';
+  b.onclick=()=>showPw(b,i.type==='password');
+  i.replaceWith(w); w.append(i,b);
+  // Shown, it is a text field: keep a phone's keyboard from changing it.
+  for(const [k,v] of [['autocapitalize','none'],['autocorrect','off'],['spellcheck','false']]) i.setAttribute(k,v);
+  showPw(b,false);
+});
+function showPw(b,on){
+  const i=$(b.dataset.for);
+  i.type=on?'text':'password';
+  b.textContent=on?'Hide':'Show';
+  b.setAttribute('aria-label',b.textContent+': '+i.labels[0].firstChild.textContent.trim());
+}
+function hidePws(){ document.querySelectorAll('[data-for]').forEach(b=>showPw(b,false)); }
+function loginDone(ok){ hidePws(); $('login').hidden=true; $('lg-pass').value=''; const w=loginWait; loginWait=null; loginP=null; if(w) w(ok); }
 /* A rough strength guide, not a guarantee: length counts most, mixing kinds of
    character helps, and the passwords every scanner tries first score nothing.
    No library -- zxcvbn alone is several times the size of this whole page. */
@@ -1462,6 +1574,7 @@ for(const pre of ['su','au','mk']){
   $(pre+'-pass').addEventListener('input',()=>pwMeter(pre));
 }
 async function login(user,pass){
+  hidePws();
   try{
     const res=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({user,pass})});
@@ -1550,6 +1663,7 @@ function pickUps(n){
 const forUps=url=>UPSI>1&&/^\/api\/(status|vars|cmd|descriptor|modbus)$/.test(url)?url+'?ups='+UPSI:url;
 const get=url=>fetch(forUps(url),{headers:tok?{'X-Auth-Token':tok}:{}});
 async function api(url,body){
+  hidePws();
   const go=()=>fetch(forUps(url),{method:'POST',
     headers:Object.assign({'Content-Type':'application/json'},tok?{'X-Auth-Token':tok}:{}),
     body:body===undefined?undefined:JSON.stringify(body)});
@@ -2122,7 +2236,9 @@ async function pollOnce(){
     $('statuscard').style.setProperty('--pf',`var(--${MOOD[m][0]})`);
     $('kick').textContent=MOOD[m][1];
     $('headline').textContent=head;
-    $('detail').textContent = u.attached && u.model ? `${u.mfr} ${u.model} · ${detail}` : detail;
+    // A model that already starts with its maker ("EATON" + "Eaton 5S1600") says it once.
+    const named = (u.model||'').toLowerCase().startsWith((u.mfr||'').toLowerCase()+' ') ? u.model : `${u.mfr} ${u.model}`;
+    $('detail').textContent = u.attached && u.model ? `${named} · ${detail}` : detail;
     $('codes').innerHTML = u.guard
       ? '<button class="btn" id="guard-retry">Try again</button>'
       : u.attached
@@ -2202,6 +2318,8 @@ async function pollOnce(){
     // address does not. A hub lists every UPS's name: one NUT server, one
     // name per UPS.
     const nut=s.nut||{};
+    $('nut-est-sum').textContent=nut.est_w?'estimated watts sent':'estimated watts off';
+    if(document.activeElement!==$('nut-est')) $('nut-est').checked=!!nut.est_w;
     const host=s.wifi.ip;
     const fields=[['Host',`${s.wifi.host||'ups-esp32'}.local`],['or address',host],
                   ['Port',String(nut.port||3493)]];
@@ -2218,6 +2336,8 @@ async function pollOnce(){
         `<div class="stat copyable" data-copy="${esc(v)}"><span class="sk">${esc(k)}</span><span class="sv">${esc(v)}</span></div>`).join('');
       $('nut-example').innerHTML=`Test it from any machine with NUT installed: `+
         `<code>upsc ${esc(nut.name||'ups')}@${esc(host)}</code>`;
+      $('ha-note').textContent=`Opens NUT setup in your Home Assistant. Enter host ${host} and port ${nut.port||3493}; `+
+        `leave the username and password empty.`;
       document.querySelectorAll('#nut-fields .copyable').forEach(el=>el.onclick=async()=>{
         const t=el.dataset.copy;
         toast(await copyText(t,el.querySelector('.sv'))?'Copied '+t:'Selected, press copy');
@@ -2260,12 +2380,14 @@ async function pollOnce(){
       const q=w.rssi>=-55?'excellent':w.rssi>=-67?'good':w.rssi>=-75?'fair':'weak';
       // The network and its signal; the address has its own row below.
       $('wifi-sum').textContent=`${w.ssid||'connected'} · ${w.rssi} dBm (${q})`;
+      movedBack(w);
     } else {
       $('wifi-sum').textContent=w.ssid?`connecting to ${w.ssid}…`:'connecting…';
     }
     tsShow(s.tailscale);
     tlsShow(s.tls);
     oledShow(s.oled);
+    /*serial>*/ serShow(u); /*<serial*/
     olShow(s.outagelog);
     histShow(s.history);
     if(histSpan && Date.now()-histT>60000) histLoad();
@@ -2336,6 +2458,18 @@ function join(w){
   } else {
     el.innerHTML='';
   }
+}
+
+// A move to another network that did not work: the board is back on the one it
+// had, and says so here until it next restarts.
+function movedBack(w){
+  const key='back|'+(w.try_err?w.try_ssid+'|'+w.try_err:'');
+  if(key===joinBuilt) return;
+  joinBuilt=key;
+  $('join').className=w.try_err?'bad':'';
+  $('join').innerHTML=w.try_err?`<b>Could not join ${esc(w.try_ssid)}:</b> ${esc(w.try_err)}.
+    <span class="note">The board went back to ${esc(w.ssid)}. Check the network name and password and try again.</span>`:'';
+  if(w.try_err){ $('save').disabled=false; toast(`Could not join ${w.try_ssid}, back on ${w.ssid}`); }
 }
 
 // A fixed address, from one of the two forms ('w' in Wi-Fi setup, 'a' in Fixed
@@ -2711,8 +2845,10 @@ $('save').onclick=async()=>{
   if(!r.ok){ toast(r.error||'failed'); $('save').disabled=false; return; }
   if(r.joining){ joinBuilt=''; poll(); return; }
   // Moving an already-connected board: it restarts, and this page is reached
-  // over the network it is leaving.
-  $('sub').textContent=`saved, restarting to join "${ssid}"`;
+  // over the network it is leaving. If the new one does not work it comes back
+  // here and movedBack() says why.
+  const was=lastS&&lastS.wifi&&lastS.wifi.ssid;
+  $('sub').textContent=`restarting to join "${ssid}"`+(was?`. If that does not work, it is back on "${was}" in about a minute`:'');
   toast(`Restarting to join ${ssid}`);
 };
 $('reset').onclick=async()=>{

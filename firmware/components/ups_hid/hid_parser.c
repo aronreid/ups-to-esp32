@@ -68,25 +68,26 @@ static hid_item_type_t main_tag_to_type(uint8_t tag, bool *is_data)
     }
 }
 
-size_t hid_map_used_size(const hid_report_map_t *map)
+size_t hid_map_compact(hid_report_map_t *map)
 {
     size_t n = map->count < HID_MAX_FIELDS ? map->count : HID_MAX_FIELDS;
-    return offsetof(hid_report_map_t, fields) + n * sizeof(hid_field_t);
+    size_t np = map->path_count < HID_MAX_PATHS ? map->path_count : HID_MAX_PATHS;
+    size_t at = offsetof(hid_report_map_t, fields) + n * sizeof(hid_field_t);
+    memmove((char *)map + at, hid_path(map, 0), np * sizeof(hid_path_t));
+    map->paths_at = at;
+    return at + np * sizeof(hid_path_t);
 }
 
 size_t hid_parse_report_descriptor(const uint8_t *desc, size_t len,
                                    hid_report_map_t *out)
 {
     memset(out, 0, sizeof(*out));
+    out->paths_at = offsetof(hid_report_map_t, paths);
 
     /* Bit cursors are per report ID AND per report type: one report ID can
      * carry both an Input and a Feature report with independent bit spaces.
-     * Static, and in PSRAM where there is some: only ups_task parses, never
-     * from an ISR or with the cache off. A malloc here could fail on a
-     * re-plug when memory is short and leave the UPS attached with no
-     * fields, which nothing would retry. */
-    static EXT_RAM_BSS_ATTR uint16_t cursor[256][HID_ITEM_TYPE_COUNT];
-    memset(cursor, 0, sizeof(cursor));
+     * They are needed only here: at the end of the map, past what is kept. */
+    uint16_t (*cursor)[HID_ITEM_TYPE_COUNT] = out->cursor;
 
     uint16_t usage_page = 0;
     uint8_t  report_id = 0;
@@ -451,6 +452,15 @@ const hid_field_t *hid_find(const hid_report_map_t *map,
 
 /* ---- Extraction ------------------------------------------------------- */
 
+/* 10^n. Not pow(): that and powf() add 4 KB of flash for this alone. Exact to
+ * 10^22, and a unit exponent is single digits. */
+static double pow10i(int n)
+{
+    double p = 1.0;
+    for (int k = n < 0 ? -n : n; k > 0; k--) p *= 10.0;
+    return n < 0 ? 1.0 / p : p;
+}
+
 float hid_extract(const hid_field_t *f, const uint8_t *report, size_t len)
 {
     if (!f || !f->found || f->bit_size == 0 || f->bit_size > 32) return 0.0f;
@@ -477,13 +487,13 @@ float hid_extract(const hid_field_t *f, const uint8_t *report, size_t len)
 
     if (f->has_phys) v = v * f->phys_scale + f->phys_offset;
     /* decimal_shift already accounts for HID's cm/g base units. */
-    return v * powf(10.0f, (float)f->decimal_shift);
+    return v * (float)pow10i(f->decimal_shift);
 }
 
 bool hid_to_raw(const hid_field_t *f, double physical, bool round_up, uint32_t *raw)
 {
     if (!f || !f->found || f->bit_size == 0 || f->bit_size > 32) return false;
-    double x = physical / pow(10.0, (double)f->decimal_shift);
+    double x = physical / pow10i(f->decimal_shift);
     if (f->has_phys && f->phys_scale != 0.0f) x = (x - f->phys_offset) / f->phys_scale;
     /* Refuse before rounding: rounding -5 s up gives 0, which is "now". */
     if (x < 0) return false;

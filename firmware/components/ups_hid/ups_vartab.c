@@ -7,444 +7,494 @@
  * the source of every row here. */
 #include "ups_vartab.h"
 
-const ups_vartab_row_t ups_vartab_rows[412] = {
-    { "device.usb.version", VCONV_STRINGID, 0, 2, 4, { 0x00840004, 0xffff00e5, 0xffff0005, 0xffff00f1 } },
-    { "battery.charge", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850066 } },
-    { "battery.charge.low", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x00840024, 0xffff004d } },
-    { "battery.charge.low", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x00840024, 0x00850029 } },
-    { "battery.charge.restart", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x00840024, 0xffff005f } },
-    { "battery.runtime", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850068 } },
-    { "battery.runtime.low", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x0085002a } },
-    { "battery.runtime.elapsed", VCONV_NONE, 0, 0, 7, { 0x00840004, 0xffff0004, 0x0084001a, 0x00ff0001, 0xffff0003, 0x00ff0001, 0xffff0097 } },
-    { "battery.temperature", VCONV_KELVIN, 0, 0, 4, { 0x00840004, 0x00840010, 0x00840012, 0x00840036 } },
-    { "battery.type", VCONV_STRINGID, 0, 2, 3, { 0x00840004, 0x00840024, 0x00850089 } },
-    { "battery.voltage", VCONV_NONE, 1, 0, 3, { 0x00840004, 0x00840010, 0x00840030 } },
-    { "battery.voltage.nominal", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x00840010, 0x00840040 } },
-    { "battery.protection", VCONV_YESNO, 0, 1, 4, { 0x00840004, 0x00840010, 0x00840012, 0xffff0049 } },
-    { "battery.energysave", VCONV_YESNO, 0, 1, 5, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0003, 0xffff0046 } },
-    { "battery.energysave.load", VCONV_NONE, 0, 1, 5, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0003, 0x00840045 } },
-    { "battery.energysave.delay", VCONV_NONE, 0, 1, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0003, 0xffff0046, 0xffff005d } },
-    { "battery.energysave.delay", VCONV_NONE, 0, 1, 5, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0003, 0xffff005d } },
-    { "battery.energysave.realpower", VCONV_NONE, 0, 1, 5, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0003, 0x00840044 } },
-    { "ups.efficiency", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0086 } },
-    { "ups.firmware", VCONV_STRINGID, 0, 2, 3, { 0x00840004, 0x00840024, 0xffff00f1 } },
-    { "ups.load", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840035 } },
-    { "ups.load.high", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840045 } },
-    { "ups.timer.start", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840056 } },
-    { "ups.timer.shutdown", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840057 } },
-    { "ups.timer.reboot", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840055 } },
-    { "ups.test.result", VCONV_TEST, 0, 0, 4, { 0x00840004, 0x00840010, 0x00840012, 0x00840058 } },
-    { "ups.test.interval", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840010, 0x00840012, 0xffff0045 } },
-    { "ups.beeper.status", VCONV_BEEPER, 0, 1, 4, { 0x00840004, 0x00840010, 0x00840012, 0x0084005a } },
-    { "ups.beeper.status", VCONV_BEEPER, 0, 1, 3, { 0x00840004, 0x00840024, 0x0084005a } },
-    { "ups.beeper.status", VCONV_BEEPER, 0, 1, 2, { 0x00840004, 0x0084005a } },
-    { "ups.temperature", VCONV_KELVIN, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840036 } },
-    { "ups.power", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840033 } },
-    { "ups.L1.power", VCONV_NONE, 0, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0001, 0x00840033 } },
-    { "ups.L2.power", VCONV_NONE, 0, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0002, 0x00840033 } },
-    { "ups.L3.power", VCONV_NONE, 0, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0003, 0x00840033 } },
-    { "ups.power.nominal", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840043 } },
-    { "ups.realpower", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840034 } },
-    { "ups.L1.realpower", VCONV_NONE, 0, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0001, 0x00840034 } },
-    { "ups.L2.realpower", VCONV_NONE, 0, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0002, 0x00840034 } },
-    { "ups.L3.realpower", VCONV_NONE, 0, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0003, 0x00840034 } },
-    { "ups.realpower.nominal", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840044 } },
-    { "ups.start.auto", VCONV_YESNO, 0, 1, 5, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0043 } },
-    { "ups.start.battery", VCONV_YESNO, 0, 1, 5, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0003, 0xffff0047 } },
-    { "ups.start.reboot", VCONV_YESNO, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0044 } },
-    { "input.voltage", VCONV_NONE, 1, 0, 5, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840030 } },
-    { "input.L1-N.voltage", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff0001, 0x00840030 } },
-    { "input.L2-N.voltage", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff0002, 0x00840030 } },
-    { "input.L3-N.voltage", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff0003, 0x00840030 } },
-    { "input.L1-L2.voltage", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff000c, 0x00840030 } },
-    { "input.L2-L3.voltage", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff0017, 0x00840030 } },
-    { "input.L3-L1.voltage", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff001f, 0x00840030 } },
-    { "input.voltage.nominal", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x0084001e, 0x00ff0001, 0x00840040 } },
-    { "input.current", VCONV_NONE, 2, 0, 5, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840031 } },
-    { "input.L1.current", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff0001, 0x00840031 } },
-    { "input.L2.current", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff0002, 0x00840031 } },
-    { "input.L3.current", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff0003, 0x00840031 } },
-    { "input.current.nominal", VCONV_NONE, 2, 2, 4, { 0x00840004, 0x0084001e, 0x00ff0001, 0x00840041 } },
-    { "input.frequency", VCONV_NONE, 1, 0, 5, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840032 } },
-    { "input.frequency.nominal", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x0084001e, 0x00ff0001, 0x00840042 } },
-    { "input.transfer.low", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840053 } },
-    { "input.transfer.eco.low", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff005a } },
-    { "input.transfer.bypass.low", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0057 } },
-    { "input.transfer.boost.low", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0050 } },
-    { "input.transfer.boost.high", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0051 } },
-    { "input.transfer.trim.low", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0052 } },
-    { "input.transfer.high", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840054 } },
-    { "input.transfer.eco.high", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff005b } },
-    { "input.transfer.bypass.high", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0058 } },
-    { "input.transfer.frequency.bypass.range", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0059 } },
-    { "input.transfer.frequency.eco.range", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff005c } },
-    { "input.transfer.hysteresis", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff009c } },
-    { "input.transfer.trim.high", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0053 } },
-    { "input.voltage.extended", VCONV_YESNO, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff004b } },
-    { "input.frequency.extended", VCONV_YESNO, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff004e } },
-    { "input.bypass.voltage", VCONV_NONE, 1, 0, 5, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0x00840030 } },
-    { "input.bypass.L1-N.voltage", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff0001, 0x00840030 } },
-    { "input.bypass.L2-N.voltage", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff0002, 0x00840030 } },
-    { "input.bypass.L3-N.voltage", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff0003, 0x00840030 } },
-    { "input.bypass.L1-L2.voltage", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff000c, 0x00840030 } },
-    { "input.bypass.L2-L3.voltage", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff0017, 0x00840030 } },
-    { "input.bypass.L3-L1.voltage", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff001f, 0x00840030 } },
-    { "input.bypass.voltage.nominal", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x0084001e, 0x00ff0002, 0x00840040 } },
-    { "input.bypass.current", VCONV_NONE, 2, 0, 5, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0x00840031 } },
-    { "input.bypass.L1.current", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff0001, 0x00840031 } },
-    { "input.bypass.L2.current", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff0002, 0x00840031 } },
-    { "input.bypass.L3.current", VCONV_NONE, 1, 0, 7, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff0003, 0x00840031 } },
-    { "input.bypass.current.nominal", VCONV_NONE, 2, 2, 4, { 0x00840004, 0x0084001e, 0x00ff0002, 0x00840041 } },
-    { "input.bypass.frequency", VCONV_NONE, 1, 0, 5, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0x00840032 } },
-    { "input.bypass.frequency.nominal", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x0084001e, 0x00ff0002, 0x00840042 } },
-    { "output.voltage", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840030 } },
-    { "output.L1-N.voltage", VCONV_NONE, 1, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0001, 0x00840030 } },
-    { "output.L2-N.voltage", VCONV_NONE, 1, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0002, 0x00840030 } },
-    { "output.L3-N.voltage", VCONV_NONE, 1, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0003, 0x00840030 } },
-    { "output.L1-L2.voltage", VCONV_NONE, 1, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff000c, 0x00840030 } },
-    { "output.L2-L3.voltage", VCONV_NONE, 1, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0017, 0x00840030 } },
-    { "output.L3-L1.voltage", VCONV_NONE, 1, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff001f, 0x00840030 } },
-    { "output.current", VCONV_NONE, 2, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840031 } },
-    { "output.L1.current", VCONV_NONE, 1, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0001, 0x00840031 } },
-    { "output.L2.current", VCONV_NONE, 1, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0002, 0x00840031 } },
-    { "output.L3.current", VCONV_NONE, 1, 0, 6, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0003, 0x00840031 } },
-    { "output.current.nominal", VCONV_NONE, 2, 0, 4, { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840041 } },
-    { "output.frequency", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840032 } },
-    { "output.frequency.nominal", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840042 } },
-    { "outlet.id", VCONV_NONE, 0, 2, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0001, 0x00840021 } },
-    { "outlet.switchable", VCONV_YESNO, 0, 2, 6, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0001, 0x00840002, 0x0084006c } },
-    { "outlet.power", VCONV_NONE, 0, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0001, 0x00840033 } },
-    { "outlet.realpower", VCONV_NONE, 0, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0001, 0x00840034 } },
-    { "outlet.current", VCONV_NONE, 2, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0001, 0x00840031 } },
-    { "outlet.powerfactor", VCONV_NONE, 2, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0001, 0xffff0069 } },
-    { "outlet.1.id", VCONV_NONE, 0, 2, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0002, 0x00840021 } },
-    { "outlet.1.switchable", VCONV_YESNO, 0, 2, 6, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0002, 0x00840002, 0x0084006c } },
-    { "outlet.1.status", VCONV_ONOFF, 0, 0, 6, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0002, 0x00840002, 0x0084006b } },
-    { "outlet.1.designator", VCONV_STRINGID, 0, 2, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0002, 0xffff00ba } },
-    { "outlet.1.status", VCONV_ONOFF, 0, 0, 4, { 0x00840004, 0x00840024, 0x00840002, 0x008500d0 } },
-    { "outlet.1.autoswitch.charge.low", VCONV_NONE, 0, 1, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0002, 0x00850029 } },
-    { "outlet.1.delay.shutdown", VCONV_NONE, 0, 1, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0002, 0xffff005d } },
-    { "outlet.1.delay.start", VCONV_NONE, 0, 1, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0002, 0xffff005e } },
-    { "outlet.1.power", VCONV_NONE, 0, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0002, 0x00840033 } },
-    { "outlet.1.realpower", VCONV_NONE, 0, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0002, 0x00840034 } },
-    { "outlet.1.current", VCONV_NONE, 2, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0002, 0x00840031 } },
-    { "outlet.1.powerfactor", VCONV_NONE, 2, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0002, 0xffff0069 } },
-    { "outlet.2.id", VCONV_NONE, 0, 2, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0003, 0x00840021 } },
-    { "outlet.2.switchable", VCONV_YESNO, 0, 0, 6, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0003, 0x00840002, 0x0084006c } },
-    { "outlet.2.status", VCONV_ONOFF, 0, 0, 6, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0003, 0x00840002, 0x0084006b } },
-    { "outlet.2.autoswitch.charge.low", VCONV_NONE, 0, 1, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0003, 0x00850029 } },
-    { "outlet.2.delay.shutdown", VCONV_NONE, 0, 1, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0003, 0xffff005d } },
-    { "outlet.2.delay.start", VCONV_NONE, 0, 1, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0003, 0xffff005e } },
-    { "outlet.2.power", VCONV_NONE, 0, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0003, 0x00840033 } },
-    { "outlet.2.realpower", VCONV_NONE, 0, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0003, 0x00840034 } },
-    { "outlet.2.current", VCONV_NONE, 2, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0003, 0x00840031 } },
-    { "outlet.2.powerfactor", VCONV_NONE, 2, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0003, 0xffff0069 } },
-    { "outlet.3.id", VCONV_NONE, 0, 2, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0004, 0x00840021 } },
-    { "outlet.3.switchable", VCONV_YESNO, 0, 0, 6, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0004, 0x00840002, 0x0084006c } },
-    { "outlet.3.status", VCONV_ONOFF, 0, 0, 6, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0004, 0x00840002, 0x0084006b } },
-    { "outlet.3.autoswitch.charge.low", VCONV_NONE, 0, 1, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0004, 0x00850029 } },
-    { "outlet.3.delay.shutdown", VCONV_NONE, 0, 1, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0004, 0xffff005d } },
-    { "outlet.3.delay.start", VCONV_NONE, 0, 1, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0004, 0xffff005e } },
-    { "outlet.3.power", VCONV_NONE, 0, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0004, 0x00840033 } },
-    { "outlet.3.realpower", VCONV_NONE, 0, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0004, 0x00840034 } },
-    { "outlet.3.current", VCONV_NONE, 2, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0004, 0x00840031 } },
-    { "outlet.3.powerfactor", VCONV_NONE, 2, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00ff0004, 0xffff0069 } },
-    { "battery.charge.low", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x00840024, 0x00850029 } },
-    { "battery.charge.warning", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x0085008c } },
-    { "battery.runtime", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840012, 0x00850068 } },
-    { "battery.runtime.low", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x00840012, 0x0085002a } },
-    { "battery.runtime.low", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x00840024, 0x0085002a } },
-    { "battery.voltage", VCONV_NONE, 1, 0, 3, { 0x00840004, 0x00840012, 0x00840030 } },
-    { "battery.voltage", VCONV_NONE, 1, 0, 3, { 0x00840004, 0x00840024, 0x00840030 } },
-    { "battery.voltage.nominal", VCONV_NONE, 1, 0, 3, { 0x00840004, 0x00840012, 0x00840040 } },
-    { "battery.voltage.nominal", VCONV_NONE, 1, 0, 3, { 0x00840004, 0x00840024, 0x00840040 } },
-    { "battery.temperature", VCONV_KELVIN, 0, 0, 3, { 0x00840004, 0x00840012, 0x00840036 } },
-    { "battery.type", VCONV_STRINGID, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850089 } },
-    { "battery.mfr.date", VCONV_DATE, 0, 1, 3, { 0x00840004, 0x00840012, 0x00850085 } },
-    { "ups.load", VCONV_NONE, 1, 0, 3, { 0x00840004, 0x0084001c, 0x00840035 } },
-    { "ups.load", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840016, 0x00840035 } },
-    { "ups.timer.start", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840056 } },
-    { "ups.timer.shutdown", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840057 } },
-    { "ups.timer.reboot", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840055 } },
-    { "ups.timer.start", VCONV_NONE, 0, 0, 3, { 0x00840004, 0xff860005, 0xff86007e } },
-    { "ups.timer.shutdown", VCONV_NONE, 0, 0, 3, { 0x00840004, 0xff860005, 0xff86007d } },
-    { "ups.timer.reboot", VCONV_NONE, 0, 0, 3, { 0x00840004, 0xff860005, 0xff86007c } },
-    { "ups.test.result", VCONV_TEST, 0, 0, 3, { 0x00840004, 0x00840012, 0x00840058 } },
-    { "ups.beeper.status", VCONV_BEEPER, 0, 0, 3, { 0x00840004, 0x00840024, 0x0084005a } },
-    { "ups.mfr.date", VCONV_DATE, 0, 0, 2, { 0x00840004, 0x00850085 } },
-    { "ups.mfr.date", VCONV_DATE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850085 } },
-    { "ups.realpower.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840016, 0x00840044 } },
-    { "ups.realpower.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840044 } },
-    { "input.voltage", VCONV_NONE, 1, 0, 3, { 0x00840004, 0x0084001a, 0x00840030 } },
-    { "input.voltage.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001a, 0x00840040 } },
-    { "input.transfer.low", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x0084001c, 0x00840053 } },
-    { "input.transfer.high", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x0084001c, 0x00840054 } },
-    { "input.transfer.low", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x0084001a, 0x00840053 } },
-    { "input.transfer.high", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x0084001a, 0x00840054 } },
-    { "output.voltage", VCONV_NONE, 1, 0, 3, { 0x00840004, 0x0084001c, 0x00840030 } },
-    { "output.voltage.nominal", VCONV_NONE, 1, 0, 3, { 0x00840004, 0x0084001c, 0x00840040 } },
-    { "output.current", VCONV_NONE, 2, 0, 3, { 0x00840004, 0x0084001c, 0x00840031 } },
-    { "output.frequency", VCONV_NONE, 1, 0, 3, { 0x00840004, 0x0084001c, 0x00840032 } },
-    { "ambient.temperature", VCONV_KELVIN, 0, 0, 4, { 0x00840004, 0xff860006, 0xff860007, 0x00840036 } },
-    { "ambient.humidity", VCONV_NONE, 1, 0, 4, { 0x00840004, 0xff860006, 0xff860007, 0x00840037 } },
-    { "battery.voltage.nominal", VCONV_NONE, 2, 0, 3, { 0x00840004, 0x00840024, 0x00840040 } },
-    { "battery.voltage", VCONV_NONE, 2, 0, 3, { 0x00840004, 0x00840024, 0x00840030 } },
-    { "battery.charge.warning", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x00840024, 0x0085008c } },
-    { "battery.charge", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860010, 0x00860039 } },
-    { "battery.charge.low", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850029 } },
-    { "battery.voltage", VCONV_DIV10, 0, 0, 3, { 0x00840004, 0x00860010, 0x00860030 } },
-    { "battery.voltage.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860026, 0x00860044 } },
-    { "input.frequency", VCONV_DIV10, 0, 0, 4, { 0x00840004, 0x0086002a, 0x0086001a, 0x00860032 } },
-    { "input.frequency.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860026, 0x00860042 } },
-    { "input.transfer.high", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860026, 0x00860054 } },
-    { "input.transfer.high.max", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860026, 0x0086005d } },
-    { "input.transfer.high.min", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860026, 0x0086005e } },
-    { "input.transfer.low", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860026, 0x00860053 } },
-    { "input.transfer.low.max", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860026, 0x0086005b } },
-    { "input.transfer.low.min", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860026, 0x0086005c } },
-    { "input.voltage", VCONV_DIV10, 0, 0, 4, { 0x00840004, 0x0086002a, 0x0086001a, 0x00860030 } },
-    { "input.voltage.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860026, 0x00860040 } },
-    { "output.frequency", VCONV_DIV10, 0, 0, 4, { 0x00840004, 0x0086002a, 0x0086001c, 0x00860032 } },
-    { "output.voltage", VCONV_DIV10, 0, 0, 4, { 0x00840004, 0x0086002a, 0x0086001c, 0x00860030 } },
-    { "ups.beeper.status", VCONV_BEEPER, 0, 0, 3, { 0x00840004, 0x00860027, 0x0086005a } },
-    { "ups.timer.start", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860027, 0x00860056 } },
-    { "ups.timer.shutdown", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860027, 0x00860057 } },
-    { "ups.timer.reboot", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860027, 0x00860055 } },
-    { "ups.load", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x0086002a, 0x0086001c, 0x00860035 } },
-    { "ups.load.high", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860026, 0x00860045 } },
-    { "ups.power.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00860026, 0x00860043 } },
-    { "ups.serial", VCONV_STRINGID, 0, 0, 3, { 0x00840004, 0x00840024, 0x008400ff } },
-    { "input.frequency", VCONV_DIV10, 0, 0, 3, { 0x00840004, 0x0084001a, 0x00840032 } },
-    { "ups.load", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840035 } },
-    { "input.voltage.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001e, 0x00840040 } },
-    { "input.frequency", VCONV_DIV100, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001a, 0x00840032 } },
-    { "output.voltage.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001e, 0x00840040 } },
-    { "output.frequency", VCONV_DIV100, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840032 } },
-    { "ups.load", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840018, 0x00840020, 0x00840035 } },
-    { "battery.voltage.nominal", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840010, 0x00840012, 0x00840040 } },
-    { "battery.capacity", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001e, 0x00840043 } },
-    { "battery.mfr.date", VCONV_STRINGID, 0, 0, 3, { 0x00840004, 0x00840024, 0x0085008f } },
-    { "battery.charge", VCONV_CPS_BATTCHARGE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850066 } },
-    { "battery.voltage.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840040 } },
-    { "battery.voltage", VCONV_CPS_BATTVOLT, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840030 } },
-    { "ups.test.result", VCONV_TEST, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840058 } },
-    { "ups.power", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840033 } },
-    { "ups.power.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840043 } },
-    { "ups.realpower", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840034 } },
-    { "ups.firmware", VCONV_STRINGID, 0, 2, 3, { 0x00840004, 0x00840024, 0xff0100d0 } },
-    { "input.frequency", VCONV_CPS_INFREQ, 1, 0, 3, { 0x00840004, 0x0084001a, 0x00840032 } },
-    { "output.frequency", VCONV_CPS_OUTFREQ, 1, 0, 3, { 0x00840004, 0x0084001c, 0x00840032 } },
-    { "output.voltage.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840040 } },
-    { "input.voltage.nominal", VCONV_NONE, 1, 1, 4, { 0x00840004, 0x00840024, 0x0084001a, 0x00840040 } },
-    { "input.voltage", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840024, 0x0084001a, 0x00840030 } },
-    { "input.voltage", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840016, 0x0084001a, 0x00840030 } },
-    { "input.transfer.low", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840053 } },
-    { "input.transfer.high", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840054 } },
-    { "input.transfer.low.min", VCONV_NONE, 1, 2, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0058 } },
-    { "input.transfer.low.max", VCONV_NONE, 1, 2, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0057 } },
-    { "input.transfer.high.min", VCONV_NONE, 1, 2, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff005a } },
-    { "input.transfer.high.max", VCONV_NONE, 1, 2, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0059 } },
-    { "input.frequency", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840016, 0x0084001a, 0x00840032 } },
-    { "battery.voltage.nominal", VCONV_NONE, 1, 2, 4, { 0x00840004, 0x00840010, 0x00840012, 0x00840040 } },
-    { "battery.voltage", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840010, 0x00840012, 0x00840030 } },
-    { "battery.charge", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840010, 0x00840012, 0x00850066 } },
-    { "battery.temperature", VCONV_KELVIN, 0, 0, 3, { 0x00840004, 0x00840010, 0x00840036 } },
-    { "battery.capacity", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x00840024, 0x00850083 } },
-    { "battery.capacity", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x00840024, 0x00850067 } },
-    { "output.voltage.nominal", VCONV_NONE, 1, 1, 3, { 0x00840004, 0x0084001e, 0x00840040 } },
-    { "output.frequency.nominal", VCONV_NONE, 1, 1, 3, { 0x00840004, 0x0084001e, 0x00840042 } },
-    { "output.current", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840031 } },
-    { "ups.test.result", VCONV_TEST, 0, 0, 3, { 0x00840004, 0x00840010, 0x00840058 } },
-    { "ups.start.auto", VCONV_YESNO, 0, 0, 4, { 0x00840004, 0xffff0010, 0x00ff0001, 0xffff009c } },
-    { "ups.power.nominal", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x0084001e, 0x00840043 } },
-    { "ups.realpower", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840018, 0x00840020, 0x00840034 } },
-    { "ups.realpower", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840034 } },
-    { "ups.load", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840018, 0x00840020, 0x00840035 } },
-    { "ups.delay.start", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840018, 0x00840020, 0xffff0081 } },
-    { "ups.timer.start", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840018, 0x00840020, 0x00840056 } },
-    { "ups.timer.shutdown", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840018, 0x00840020, 0x00840057 } },
-    { "ups.timer.reboot", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840018, 0x00840020, 0x00840055 } },
-    { "ups.power.nominal", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840044 } },
-    { "battery.voltage.nominal", VCONV_NONE, 1, 1, 3, { 0x00840004, 0x00840024, 0x00840040 } },
-    { "battery.capacity.nominal", VCONV_NONE, 0, 1, 3, { 0x00840004, 0x00840024, 0x00850083 } },
-    { "experimental.ups.powersummary.ioeminformation", VCONV_STRINGID, 0, 2, 3, { 0x00840004, 0x00840024, 0x0085008f } },
-    { "experimental.ups.powersummary.presentstatus.shutdownrequested", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840068 } },
-    { "experimental.ups.powersummary.presentstatus.voltagenotregulated", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840024, 0x00840002, 0x008500db } },
-    { "experimental.ups.powersummary.rechargeable", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x0085008b } },
-    { "experimental.battery.batteryid", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840010, 0x00840012, 0x00840013 } },
-    { "experimental.battery.systemid", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840010, 0x00840011 } },
-    { "experimental.battery.chargerid", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840010, 0x00840014, 0x00840015 } },
-    { "experimental.battery.input_flowid", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840010, 0x0084001a, 0x0084001f } },
-    { "experimental.battery.input_id", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840010, 0x0084001a, 0x0084001b } },
-    { "experimental.battery.output_flowid", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840010, 0x0084001c, 0x0084001f } },
-    { "experimental.battery.output_id", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840010, 0x0084001c, 0x0084001d } },
-    { "ups.temperature", VCONV_KELVIN, 0, 0, 3, { 0x00840004, 0x00000000, 0xff000040 } },
-    { "battery.temperature", VCONV_KELVIN, 0, 0, 3, { 0x00840004, 0x00000000, 0xff000041 } },
-    { "output.powerfactor", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff000042 } },
-    { "experimental.control.ups_on", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000043, 0xff000044 } },
-    { "experimental.control.clear_fault", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000043, 0xff000045 } },
-    { "experimental.control.clear_battery_fault", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000043, 0xff000046 } },
-    { "experimental.control.epo_blocked", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000050, 0xff000051 } },
-    { "experimental.control.green_mode", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000050, 0xff000052 } },
-    { "experimental.control.button_sound", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000050, 0xff000053 } },
-    { "experimental.control.audible_alarm", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000050, 0xff000054 } },
-    { "output.voltage", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff000060 } },
-    { "experimental.config.overload_clearance_threshold", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff000066 } },
-    { "experimental.config.stb_charge", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff000067 } },
-    { "battery.packs.external", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff000068 } },
-    { "experimental.statistics.mains_loss_counter", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff000069 } },
-    { "experimental.statistics.lowering_AVR_trigger_counter", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff00006a } },
-    { "experimental.statistics.rising_AVR_trigger_counter", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff00006b } },
-    { "experimental.statistics.overload_counter", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff00006c } },
-    { "experimental.statistics.short_circuit_counter", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff00006d } },
-    { "experimental.statistics.discharge_counter", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff00006e } },
-    { "experimental.statistics.overheat_counter", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff00006f } },
-    { "experimental.statistics.mains_operation_time", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff000070 } },
-    { "experimental.statistics.autonomous_operation_time", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff000071 } },
-    { "experimental.statistics.overload_operation_time", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00000000, 0xff000072 } },
-    { "experimental.networkcard.config_dhcp_enabled", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000080, 0xff000081 } },
-    { "experimental.networkcard.config_ethernet_enabled", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000080, 0xff000082 } },
-    { "experimental.networkcard.config_http_enabled", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000080, 0xff000083 } },
-    { "experimental.networkcard.config_snmp_enabled", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000080, 0xff000084 } },
-    { "experimental.networkcard.config_snmp_trap_enabled", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000080, 0xff000085 } },
-    { "experimental.networkcard.config_readonly", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000080, 0xff000086 } },
-    { "experimental.networkcard.config_restart_eth", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00000000, 0xff000080, 0xff00008b } },
-    { "ups.realpower.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001e, 0x00840044 } },
-    { "ups.power.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001e, 0x00840043 } },
-    { "output.frequency.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001e, 0x00840042 } },
-    { "experimental.ups.flow_id", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001e, 0x0084001f } },
-    { "outlet.1.id", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840018, 0x00840020, 0x00840021 } },
-    { "experimental.outlet.1.present", VCONV_YESNO, 0, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00840002, 0x00840060 } },
-    { "outlet.1.switchable", VCONV_YESNO, 0, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00840002, 0x0084006c } },
-    { "outlet.1.status", VCONV_NONE, 0, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00840002, 0x0084006b } },
-    { "experimental.outlet.1.undefined", VCONV_NONE, 0, 0, 5, { 0x00840004, 0x00840018, 0x00840020, 0x00840002, 0x00840000 } },
-    { "experimental.outlet.1.system_id", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840018, 0x00840019 } },
-    { "experimental.outlet.1.switch_off_control", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840018, 0x00840020, 0x00840051 } },
-    { "experimental.outlet.1.switch_on_control", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840018, 0x00840020, 0x00840050 } },
-    { "experimental.powerconverter.input_flow_id", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001a, 0x0084001f } },
-    { "input.frequency", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001a, 0x00840032 } },
-    { "experimental.powerconverter.input_id", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001a, 0x0084001b } },
-    { "input.voltage", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001a, 0x00840030 } },
-    { "output.current", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840031 } },
-    { "experimental.powerconverter.output_flowid", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x0084001f } },
-    { "output.frequency", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840032 } },
-    { "experimental.powerconverter.output_id", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x0084001d } },
-    { "ups.load", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840035 } },
-    { "output.voltage", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840030 } },
-    { "experimental.powersummary.capacity_granularity_1", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x0085008d } },
-    { "experimental.powersummary.capacity_granularity_2", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x0085008e } },
-    { "experimental.powersummary.capacity_mode", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x0085002c } },
-    { "battery.capacity", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850083 } },
-    { "experimental.powersummary.flow_id", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x0084001f } },
-    { "battery.capacity", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850067 } },
-    { "battery.type", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850089 } },
-    { "experimental.powersummary.rechargeable", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x0085008b } },
-    { "battery.voltage", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840030 } },
-    { "device.mfr", VCONV_STRINGID, 0, 2, 3, { 0x00840004, 0x00840024, 0x008400fd } },
-    { "device.model", VCONV_STRINGID, 0, 2, 3, { 0x00840004, 0x00840024, 0x008400fe } },
-    { "device.serial", VCONV_STRINGID, 0, 2, 3, { 0x00840004, 0x00840024, 0x008400ff } },
-    { "battery.capacity.design", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x00840024, 0x00850083 } },
-    { "battery.charge.low", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x00840024, 0x0085008c } },
-    { "battery.capacity.full", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850067 } },
-    { "input.transfer.high", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840054 } },
-    { "input.transfer.low", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840053 } },
-    { "output.voltage.nominal", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840040 } },
-    { "battery.voltage.nominal", VCONV_NONE, 1, 2, 3, { 0x00840004, 0x00840024, 0x00840040 } },
-    { "input.voltage", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001a, 0x00840030 } },
-    { "input.transfer.high", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x0084001a, 0x00840054 } },
-    { "input.transfer.low", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x0084001a, 0x00840053 } },
-    { "input.voltage.nominal", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x0084001a, 0x00840040 } },
-    { "input.voltage.nominal", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x0084001e, 0x00840040 } },
-    { "battery.voltage.nominal", VCONV_DIV10, 0, 2, 3, { 0x00840004, 0x00840024, 0x00840040 } },
-    { "battery.voltage.nominal", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x00840010, 0x00840012, 0x00840040 } },
-    { "battery.voltage", VCONV_DIV10, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840030 } },
-    { "battery.charge.warning", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x00840024, 0x0085008c } },
-    { "output.voltage", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840030 } },
-    { "output.frequency", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001c, 0x00840032 } },
-    { "ups.realpower.nominal", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x0084001c, 0x00840044 } },
-    { "ups.realpower.nominal", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x0084001e, 0x00840043 } },
-    { "experimental.battery.capacity", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850067 } },
-    { "experimental.battery.capacity.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850083 } },
-    { "ups.power.nominal", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840043 } },
-    { "ups.realpower.nominal", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840044 } },
-    { "output.voltage.nominal", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840040 } },
-    { "output.frequency", VCONV_NONE, 2, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840032 } },
-    { "output.frequency.nominal", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840042 } },
-    { "output.transfer.high", VCONV_NONE, 1, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840054 } },
-    { "output.transfer.low", VCONV_NONE, 1, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840053 } },
-    { "input.frequency", VCONV_NONE, 2, 0, 5, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840032 } },
-    { "input.transfer.low", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0057 } },
-    { "input.transfer.high", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0058 } },
-    { "input.frequency.transfer.low", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff00f9 } },
-    { "input.frequency.transfer.high", VCONV_NONE, 0, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff00f8 } },
-    { "battery.capacity.full", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x00840024, 0x00850067 } },
-    { "battery.mfr.date", VCONV_STRINGID, 0, 2, 3, { 0x00840004, 0x00840024, 0x0085008f } },
-    { "battery.current", VCONV_NONE, 3, 0, 3, { 0x00840004, 0x00840024, 0x00840031 } },
-    { "battery.capacity", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x00840024, 0x00850083 } },
-    { "battery.charge", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840012, 0x00850066 } },
-    { "battery.mfr.date", VCONV_DATE, 0, 2, 3, { 0x00840004, 0x00840012, 0x00850085 } },
-    { "ups.date", VCONV_DATE, 0, 2, 3, { 0x00840004, 0x00840024, 0x00850085 } },
-    { "input.frequency", VCONV_NONE, 1, 0, 3, { 0x00840004, 0x0084001a, 0x00840032 } },
-    { "output.voltage.nominal", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x0084001c, 0x00840040 } },
-    { "ups.serial", VCONV_STRINGID, 0, 0, 2, { 0x00020004, 0x00020086 } },
-    { "ups.mfr", VCONV_STRINGID, 0, 0, 2, { 0x00020004, 0x00020087 } },
-    { "ups.mfr.date", VCONV_DATE, 0, 0, 2, { 0x00020004, 0x00020085 } },
-    { "battery.temperature", VCONV_NONE, 0, 0, 3, { 0x00020004, 0x00020010, 0x00020036 } },
-    { "battery.temperature", VCONV_NONE, 1, 0, 3, { 0x00840004, 0x00840012, 0x00840036 } },
-    { "battery.charge", VCONV_NONE, 0, 0, 3, { 0x00020004, 0x00020010, 0x00020030 } },
-    { "input.frequency", VCONV_NONE, 0, 0, 4, { 0x00020004, 0x00020016, 0x0002001a, 0x00020032 } },
-    { "ups.load", VCONV_NONE, 0, 0, 4, { 0x00020004, 0x00020016, 0x0002001c, 0x00020035 } },
-    { "output.frequency", VCONV_NONE, 0, 0, 4, { 0x00020004, 0x00020016, 0x0002001c, 0x00020032 } },
-    { "ups.test.result", VCONV_TEST, 0, 0, 3, { 0x00020004, 0x00020016, 0x00020058 } },
-    { "ups.delay.shutdown", VCONV_NONE, 0, 0, 3, { 0x00020004, 0x00020016, 0x00020057 } },
-    { "ups.delay.start", VCONV_NONE, 0, 0, 3, { 0x00020004, 0x00020016, 0x00020056 } },
-    { "ups.realpower.nominal", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x0084001e, 0x00ff0004, 0x00840044 } },
-    { "output.voltage.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840040 } },
-    { "device.part", VCONV_STRINGID, 0, 2, 4, { 0x00840004, 0xffff0010, 0x00ff0001, 0xffff007f } },
-    { "ups.timer.start", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840018, 0x00840020, 0xffff0056 } },
-    { "ups.power", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840018, 0x00840020, 0x00840033 } },
-    { "ups.power", VCONV_NONE, 1, 0, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840033 } },
-    { "ups.realpower.nominal", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x0084001e, 0x00840044 } },
-    { "ups.firmware", VCONV_NONE, 0, 2, 4, { 0x00840004, 0xffff0010, 0x00ff0001, 0xffff007c } },
-    { "ups.watchdog.status", VCONV_NONE, 0, 0, 4, { 0x00840004, 0x00840018, 0x00840020, 0xffff0092 } },
-    { "ups.load.nominal", VCONV_NONE, 0, 0, 3, { 0x00840004, 0x0084001e, 0x00840045 } },
-    { "input.voltage.nominal", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x00840024, 0x0084001a, 0x00840040 } },
-    { "input.transfer.low", VCONV_NONE, 1, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840053 } },
-    { "input.transfer.low.max", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0057 } },
-    { "input.transfer.low.min", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0058 } },
-    { "input.transfer.high", VCONV_NONE, 1, 1, 4, { 0x00840004, 0x00840016, 0x0084001c, 0x00840054 } },
-    { "input.transfer.high.max", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff0059 } },
-    { "input.transfer.high.min", VCONV_NONE, 0, 2, 4, { 0x00840004, 0x00840016, 0x0084001c, 0xffff005a } },
-    { "output.voltage.nominal", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x0084001e, 0x00840040 } },
-    { "output.voltage", VCONV_NONE, 1, 0, 3, { 0x00840004, 0x00840024, 0x00840030 } },
-    { "output.frequency.nominal", VCONV_NONE, 0, 2, 3, { 0x00840004, 0x0084001e, 0x00840042 } },
-    { "battery.runtime", VCONV_RUNTIME_UNKNOWN, 0, 0, 3, { 0x00840004, 0x00840024, 0x00850068 } },
-    { "ups.temperature", VCONV_TEMP_NOSENSOR, 0, 0, 3, { 0x00840004, 0x00840024, 0x00840036 } },
+/* The rows' collection paths, outermost first (ups_vartab.h). */
+const uint32_t ups_vartab_paths[260] = {
+    0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff0001,
+    0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff0002,
+    0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff0003,
+    0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff000c,
+    0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff0017,
+    0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0xffff0010, 0x00ff001f,
+    0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff0001,
+    0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff0002,
+    0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff0003,
+    0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff000c,
+    0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff0017,
+    0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0xffff0010, 0x00ff001f,
+    0x00840004, 0x00840016, 0x0084001c, 0x00840065, 0x00ff0001, 0x00840002,
+    0x00840004, 0x00840016, 0x0084001c, 0x00840065, 0x00ff0002, 0x00840002,
+    0x00840004, 0xffff0004, 0x0084001a, 0x00ff0001, 0xffff0003, 0x00ff0001,
+    0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840002, 0x00840004,
+    0x00840016, 0x0084001a, 0x00ff0002, 0x00840002, 0x00840004, 0x00840016,
+    0x0084001a, 0x00ff0003, 0x00840002, 0x00840004, 0x00840016, 0x0084001a,
+    0x00ff0003, 0xffff0046, 0x00840004, 0x00840016, 0x0084001a, 0x00ff0004,
+    0x00840002, 0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0001,
+    0x00840004, 0x00840016, 0x0084001c, 0xffff0010, 0x00ff0002, 0x00840004,
+    0x00840016, 0x0084001c, 0xffff0010, 0x00ff0003, 0x00840004, 0x00840016,
+    0x0084001c, 0xffff0010, 0x00ff000c, 0x00840004, 0x00840016, 0x0084001c,
+    0xffff0010, 0x00ff0017, 0x00840004, 0x00840016, 0x0084001c, 0xffff0010,
+    0x00ff001f, 0x00840004, 0x00840018, 0x00840020, 0x00ff0001, 0x00840002,
+    0x00840004, 0x00840018, 0x00840020, 0x00ff0002, 0x00840002, 0x00840004,
+    0x00840018, 0x00840020, 0x00ff0003, 0x00840002, 0x00840004, 0x00840018,
+    0x00840020, 0x00ff0004, 0x00840002, 0x00840004, 0xffff0018, 0xffff001a,
+    0x00ff0002, 0x00840002, 0x00840004, 0x00840010, 0x00840012, 0x00840002,
+    0x00840004, 0x00840010, 0x00840014, 0x00840002, 0x00840004, 0x00840018,
+    0x00840020, 0x00840002, 0x00020004, 0x00020016, 0x0002001a, 0x00020004,
+    0x00020016, 0x0002001c, 0x00840004, 0x00000000, 0xff000016, 0x00840004,
+    0x00000000, 0xff000030, 0x00840004, 0x00000000, 0xff000043, 0x00840004,
+    0x00000000, 0xff000050, 0x00840004, 0x00000000, 0xff000080, 0x00840004,
+    0x00840010, 0x0084001a, 0x00840004, 0x00840010, 0x0084001c, 0x00840004,
+    0x00840016, 0x00840002, 0x00840004, 0x0084001e, 0x00ff0001, 0x00840004,
+    0x0084001e, 0x00ff0002, 0x00840004, 0x0084001e, 0x00ff0004, 0x00840004,
+    0x00840024, 0x00840002, 0x00840004, 0x00840024, 0x0084001a, 0x00840004,
+    0x0086002a, 0x0086001a, 0x00840004, 0x0086002a, 0x0086001c, 0x00840004,
+    0xff860006, 0xff860007, 0x00840004, 0xffff0010, 0x00ff0001, 0x00840004,
+    0xffff00e5, 0xffff0005, 0x00020004, 0x00020010, 0x00840004, 0x00840002,
+    0x00840004, 0x00840012, 0x00840004, 0x0084001a, 0x00840004, 0x0084001c,
+    0x00840004, 0x00860010, 0x00840004, 0x00860026, 0x00840004, 0x00860027,
+    0x00840004, 0xff860005,
 };
-const size_t ups_vartab_row_count = 412;
+
+const ups_vartab_row_t ups_vartab_rows[414] = {
+    { "device.usb.version", 0xffff00f1, 239, VCONV_STRINGID, 4, 0, 2 },
+    { "battery.charge", 0x00850066, 221, VCONV_NONE, 3, 0, 0 },
+    { "battery.charge.low", 0xffff004d, 221, VCONV_NONE, 3, 0, 1 },
+    { "battery.charge.low", 0x00850029, 221, VCONV_NONE, 3, 0, 2 },
+    { "battery.charge.restart", 0xffff005f, 221, VCONV_NONE, 3, 0, 1 },
+    { "battery.runtime", 0x00850068, 221, VCONV_NONE, 3, 0, 0 },
+    { "battery.runtime.low", 0x0085002a, 221, VCONV_NONE, 3, 0, 0 },
+    { "battery.runtime.elapsed", 0xffff0097, 84, VCONV_NONE, 7, 0, 0 },
+    { "battery.temperature", 0x00840036, 170, VCONV_KELVIN, 4, 0, 0 },
+    { "battery.type", 0x00850089, 221, VCONV_STRINGID, 3, 0, 2 },
+    { "battery.voltage", 0x00840030, 170, VCONV_NONE, 3, 1, 0 },
+    { "battery.voltage", 0x00840030, 221, VCONV_MGE_BATTVOLT, 3, 1, 0 },
+    { "battery.voltage.nominal", 0x00840040, 170, VCONV_NONE, 3, 0, 2 },
+    { "battery.voltage.nominal", 0x00840040, 221, VCONV_MGE_BATTVOLT_NOM, 3, 0, 2 },
+    { "battery.protection", 0xffff0049, 170, VCONV_YESNO, 4, 0, 1 },
+    { "battery.energysave", 0xffff0046, 100, VCONV_YESNO, 5, 0, 1 },
+    { "battery.energysave.load", 0x00840045, 100, VCONV_NONE, 5, 0, 1 },
+    { "battery.energysave.delay", 0xffff005d, 105, VCONV_NONE, 6, 0, 1 },
+    { "battery.energysave.delay", 0xffff005d, 100, VCONV_NONE, 5, 0, 1 },
+    { "battery.energysave.realpower", 0x00840044, 100, VCONV_NONE, 5, 0, 1 },
+    { "ups.efficiency", 0xffff0086, 72, VCONV_NONE, 4, 0, 0 },
+    { "ups.firmware", 0xffff00f1, 221, VCONV_STRINGID, 3, 0, 2 },
+    { "ups.load", 0x00840035, 221, VCONV_NONE, 3, 0, 0 },
+    { "ups.load.high", 0x00840045, 218, VCONV_NONE, 4, 0, 1 },
+    { "ups.timer.start", 0x00840056, 221, VCONV_NONE, 3, 0, 0 },
+    { "ups.timer.shutdown", 0x00840057, 221, VCONV_NONE, 3, 0, 0 },
+    { "ups.timer.reboot", 0x00840055, 221, VCONV_NONE, 3, 0, 0 },
+    { "ups.test.result", 0x00840058, 170, VCONV_TEST, 4, 0, 0 },
+    { "ups.test.interval", 0xffff0045, 170, VCONV_NONE, 4, 0, 1 },
+    { "ups.beeper.status", 0x0084005a, 170, VCONV_BEEPER, 4, 0, 1 },
+    { "ups.beeper.status", 0x0084005a, 221, VCONV_BEEPER, 3, 0, 1 },
+    { "ups.beeper.status", 0x0084005a, 0, VCONV_BEEPER, 2, 0, 1 },
+    { "ups.temperature", 0x00840036, 221, VCONV_KELVIN, 3, 0, 0 },
+    { "ups.power", 0x00840033, 72, VCONV_NONE, 4, 0, 0 },
+    { "ups.L1.power", 0x00840033, 115, VCONV_NONE, 6, 0, 0 },
+    { "ups.L2.power", 0x00840033, 120, VCONV_NONE, 6, 0, 0 },
+    { "ups.L3.power", 0x00840033, 125, VCONV_NONE, 6, 0, 0 },
+    { "ups.power.nominal", 0x00840043, 218, VCONV_NONE, 4, 0, 2 },
+    { "ups.realpower", 0x00840034, 72, VCONV_NONE, 4, 0, 0 },
+    { "ups.L1.realpower", 0x00840034, 115, VCONV_NONE, 6, 0, 0 },
+    { "ups.L2.realpower", 0x00840034, 120, VCONV_NONE, 6, 0, 0 },
+    { "ups.L3.realpower", 0x00840034, 125, VCONV_NONE, 6, 0, 0 },
+    { "ups.realpower.nominal", 0x00840044, 218, VCONV_NONE, 4, 0, 2 },
+    { "ups.start.auto", 0xffff0043, 0, VCONV_YESNO, 5, 0, 1 },
+    { "ups.start.battery", 0xffff0047, 100, VCONV_YESNO, 5, 0, 1 },
+    { "ups.start.reboot", 0xffff0044, 72, VCONV_YESNO, 4, 0, 1 },
+    { "input.voltage", 0x00840030, 0, VCONV_NONE, 5, 1, 0 },
+    { "input.L1-N.voltage", 0x00840030, 0, VCONV_NONE, 7, 1, 0 },
+    { "input.L2-N.voltage", 0x00840030, 6, VCONV_NONE, 7, 1, 0 },
+    { "input.L3-N.voltage", 0x00840030, 12, VCONV_NONE, 7, 1, 0 },
+    { "input.L1-L2.voltage", 0x00840030, 18, VCONV_NONE, 7, 1, 0 },
+    { "input.L2-L3.voltage", 0x00840030, 24, VCONV_NONE, 7, 1, 0 },
+    { "input.L3-L1.voltage", 0x00840030, 30, VCONV_NONE, 7, 1, 0 },
+    { "input.voltage.nominal", 0x00840040, 212, VCONV_NONE, 4, 0, 2 },
+    { "input.current", 0x00840031, 0, VCONV_NONE, 5, 2, 0 },
+    { "input.L1.current", 0x00840031, 0, VCONV_NONE, 7, 1, 0 },
+    { "input.L2.current", 0x00840031, 6, VCONV_NONE, 7, 1, 0 },
+    { "input.L3.current", 0x00840031, 12, VCONV_NONE, 7, 1, 0 },
+    { "input.current.nominal", 0x00840041, 212, VCONV_NONE, 4, 2, 2 },
+    { "input.frequency", 0x00840032, 0, VCONV_NONE, 5, 1, 0 },
+    { "input.frequency.nominal", 0x00840042, 212, VCONV_NONE, 4, 0, 2 },
+    { "input.transfer.low", 0x00840053, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.transfer.eco.low", 0xffff005a, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.transfer.bypass.low", 0xffff0057, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.transfer.boost.low", 0xffff0050, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.transfer.boost.high", 0xffff0051, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.transfer.trim.low", 0xffff0052, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.transfer.high", 0x00840054, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.transfer.eco.high", 0xffff005b, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.transfer.bypass.high", 0xffff0058, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.transfer.frequency.bypass.range", 0xffff0059, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.transfer.frequency.eco.range", 0xffff005c, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.transfer.hysteresis", 0xffff009c, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.transfer.trim.high", 0xffff0053, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.voltage.extended", 0xffff004b, 72, VCONV_YESNO, 4, 0, 1 },
+    { "input.frequency.extended", 0xffff004e, 72, VCONV_YESNO, 4, 0, 1 },
+    { "input.bypass.voltage", 0x00840030, 36, VCONV_NONE, 5, 1, 0 },
+    { "input.bypass.L1-N.voltage", 0x00840030, 36, VCONV_NONE, 7, 1, 0 },
+    { "input.bypass.L2-N.voltage", 0x00840030, 42, VCONV_NONE, 7, 1, 0 },
+    { "input.bypass.L3-N.voltage", 0x00840030, 48, VCONV_NONE, 7, 1, 0 },
+    { "input.bypass.L1-L2.voltage", 0x00840030, 54, VCONV_NONE, 7, 1, 0 },
+    { "input.bypass.L2-L3.voltage", 0x00840030, 60, VCONV_NONE, 7, 1, 0 },
+    { "input.bypass.L3-L1.voltage", 0x00840030, 66, VCONV_NONE, 7, 1, 0 },
+    { "input.bypass.voltage.nominal", 0x00840040, 215, VCONV_NONE, 4, 0, 2 },
+    { "input.bypass.current", 0x00840031, 36, VCONV_NONE, 5, 2, 0 },
+    { "input.bypass.L1.current", 0x00840031, 36, VCONV_NONE, 7, 1, 0 },
+    { "input.bypass.L2.current", 0x00840031, 42, VCONV_NONE, 7, 1, 0 },
+    { "input.bypass.L3.current", 0x00840031, 48, VCONV_NONE, 7, 1, 0 },
+    { "input.bypass.current.nominal", 0x00840041, 215, VCONV_NONE, 4, 2, 2 },
+    { "input.bypass.frequency", 0x00840032, 36, VCONV_NONE, 5, 1, 0 },
+    { "input.bypass.frequency.nominal", 0x00840042, 215, VCONV_NONE, 4, 0, 2 },
+    { "output.voltage", 0x00840030, 72, VCONV_NONE, 4, 1, 0 },
+    { "output.L1-N.voltage", 0x00840030, 115, VCONV_NONE, 6, 1, 0 },
+    { "output.L2-N.voltage", 0x00840030, 120, VCONV_NONE, 6, 1, 0 },
+    { "output.L3-N.voltage", 0x00840030, 125, VCONV_NONE, 6, 1, 0 },
+    { "output.L1-L2.voltage", 0x00840030, 130, VCONV_NONE, 6, 1, 0 },
+    { "output.L2-L3.voltage", 0x00840030, 135, VCONV_NONE, 6, 1, 0 },
+    { "output.L3-L1.voltage", 0x00840030, 140, VCONV_NONE, 6, 1, 0 },
+    { "output.current", 0x00840031, 72, VCONV_NONE, 4, 2, 0 },
+    { "output.L1.current", 0x00840031, 115, VCONV_NONE, 6, 1, 0 },
+    { "output.L2.current", 0x00840031, 120, VCONV_NONE, 6, 1, 0 },
+    { "output.L3.current", 0x00840031, 125, VCONV_NONE, 6, 1, 0 },
+    { "output.current.nominal", 0x00840041, 218, VCONV_NONE, 4, 2, 0 },
+    { "output.frequency", 0x00840032, 72, VCONV_NONE, 4, 1, 0 },
+    { "output.frequency.nominal", 0x00840042, 218, VCONV_NONE, 4, 0, 2 },
+    { "outlet.id", 0x00840021, 145, VCONV_NONE, 5, 0, 2 },
+    { "outlet.switchable", 0x0084006c, 145, VCONV_YESNO, 6, 0, 2 },
+    { "outlet.power", 0x00840033, 145, VCONV_NONE, 5, 0, 0 },
+    { "outlet.realpower", 0x00840034, 145, VCONV_NONE, 5, 0, 0 },
+    { "outlet.current", 0x00840031, 145, VCONV_NONE, 5, 2, 0 },
+    { "outlet.powerfactor", 0xffff0069, 145, VCONV_NONE, 5, 2, 0 },
+    { "outlet.1.id", 0x00840021, 150, VCONV_NONE, 5, 0, 2 },
+    { "outlet.1.switchable", 0x0084006c, 150, VCONV_YESNO, 6, 0, 2 },
+    { "outlet.1.status", 0x0084006b, 150, VCONV_ONOFF, 6, 0, 0 },
+    { "outlet.1.designator", 0xffff00ba, 150, VCONV_STRINGID, 5, 0, 2 },
+    { "outlet.1.status", 0x008500d0, 221, VCONV_ONOFF, 4, 0, 0 },
+    { "outlet.1.autoswitch.charge.low", 0x00850029, 150, VCONV_NONE, 5, 0, 1 },
+    { "outlet.1.delay.shutdown", 0xffff005d, 150, VCONV_NONE, 5, 0, 1 },
+    { "outlet.1.delay.start", 0xffff005e, 150, VCONV_NONE, 5, 0, 1 },
+    { "outlet.1.power", 0x00840033, 150, VCONV_NONE, 5, 0, 0 },
+    { "outlet.1.realpower", 0x00840034, 150, VCONV_NONE, 5, 0, 0 },
+    { "outlet.1.current", 0x00840031, 150, VCONV_NONE, 5, 2, 0 },
+    { "outlet.1.powerfactor", 0xffff0069, 150, VCONV_NONE, 5, 2, 0 },
+    { "outlet.2.id", 0x00840021, 155, VCONV_NONE, 5, 0, 2 },
+    { "outlet.2.switchable", 0x0084006c, 155, VCONV_YESNO, 6, 0, 0 },
+    { "outlet.2.status", 0x0084006b, 155, VCONV_ONOFF, 6, 0, 0 },
+    { "outlet.2.autoswitch.charge.low", 0x00850029, 155, VCONV_NONE, 5, 0, 1 },
+    { "outlet.2.delay.shutdown", 0xffff005d, 155, VCONV_NONE, 5, 0, 1 },
+    { "outlet.2.delay.start", 0xffff005e, 155, VCONV_NONE, 5, 0, 1 },
+    { "outlet.2.power", 0x00840033, 155, VCONV_NONE, 5, 0, 0 },
+    { "outlet.2.realpower", 0x00840034, 155, VCONV_NONE, 5, 0, 0 },
+    { "outlet.2.current", 0x00840031, 155, VCONV_NONE, 5, 2, 0 },
+    { "outlet.2.powerfactor", 0xffff0069, 155, VCONV_NONE, 5, 2, 0 },
+    { "outlet.3.id", 0x00840021, 160, VCONV_NONE, 5, 0, 2 },
+    { "outlet.3.switchable", 0x0084006c, 160, VCONV_YESNO, 6, 0, 0 },
+    { "outlet.3.status", 0x0084006b, 160, VCONV_ONOFF, 6, 0, 0 },
+    { "outlet.3.autoswitch.charge.low", 0x00850029, 160, VCONV_NONE, 5, 0, 1 },
+    { "outlet.3.delay.shutdown", 0xffff005d, 160, VCONV_NONE, 5, 0, 1 },
+    { "outlet.3.delay.start", 0xffff005e, 160, VCONV_NONE, 5, 0, 1 },
+    { "outlet.3.power", 0x00840033, 160, VCONV_NONE, 5, 0, 0 },
+    { "outlet.3.realpower", 0x00840034, 160, VCONV_NONE, 5, 0, 0 },
+    { "outlet.3.current", 0x00840031, 160, VCONV_NONE, 5, 2, 0 },
+    { "outlet.3.powerfactor", 0xffff0069, 160, VCONV_NONE, 5, 2, 0 },
+    { "battery.charge.low", 0x00850029, 221, VCONV_NONE, 3, 0, 1 },
+    { "battery.charge.warning", 0x0085008c, 221, VCONV_NONE, 3, 0, 0 },
+    { "battery.runtime", 0x00850068, 246, VCONV_NONE, 3, 0, 0 },
+    { "battery.runtime.low", 0x0085002a, 246, VCONV_NONE, 3, 0, 1 },
+    { "battery.runtime.low", 0x0085002a, 221, VCONV_NONE, 3, 0, 1 },
+    { "battery.voltage", 0x00840030, 246, VCONV_NONE, 3, 1, 0 },
+    { "battery.voltage", 0x00840030, 221, VCONV_NONE, 3, 1, 0 },
+    { "battery.voltage.nominal", 0x00840040, 246, VCONV_NONE, 3, 1, 0 },
+    { "battery.voltage.nominal", 0x00840040, 221, VCONV_NONE, 3, 1, 0 },
+    { "battery.temperature", 0x00840036, 246, VCONV_KELVIN, 3, 0, 0 },
+    { "battery.type", 0x00850089, 221, VCONV_STRINGID, 3, 0, 0 },
+    { "battery.mfr.date", 0x00850085, 246, VCONV_DATE, 3, 0, 1 },
+    { "ups.load", 0x00840035, 250, VCONV_NONE, 3, 1, 0 },
+    { "ups.load", 0x00840035, 0, VCONV_NONE, 3, 0, 0 },
+    { "ups.timer.start", 0x00840056, 250, VCONV_NONE, 3, 0, 0 },
+    { "ups.timer.shutdown", 0x00840057, 250, VCONV_NONE, 3, 0, 0 },
+    { "ups.timer.reboot", 0x00840055, 250, VCONV_NONE, 3, 0, 0 },
+    { "ups.timer.start", 0xff86007e, 258, VCONV_NONE, 3, 0, 0 },
+    { "ups.timer.shutdown", 0xff86007d, 258, VCONV_NONE, 3, 0, 0 },
+    { "ups.timer.reboot", 0xff86007c, 258, VCONV_NONE, 3, 0, 0 },
+    { "ups.test.result", 0x00840058, 246, VCONV_TEST, 3, 0, 0 },
+    { "ups.beeper.status", 0x0084005a, 221, VCONV_BEEPER, 3, 0, 0 },
+    { "ups.mfr.date", 0x00850085, 0, VCONV_DATE, 2, 0, 0 },
+    { "ups.mfr.date", 0x00850085, 221, VCONV_DATE, 3, 0, 0 },
+    { "ups.realpower.nominal", 0x00840044, 0, VCONV_NONE, 3, 0, 0 },
+    { "ups.realpower.nominal", 0x00840044, 250, VCONV_NONE, 3, 0, 0 },
+    { "input.voltage", 0x00840030, 248, VCONV_NONE, 3, 1, 0 },
+    { "input.voltage.nominal", 0x00840040, 248, VCONV_NONE, 3, 0, 0 },
+    { "input.transfer.low", 0x00840053, 250, VCONV_NONE, 3, 0, 1 },
+    { "input.transfer.high", 0x00840054, 250, VCONV_NONE, 3, 0, 1 },
+    { "input.transfer.low", 0x00840053, 248, VCONV_NONE, 3, 0, 1 },
+    { "input.transfer.high", 0x00840054, 248, VCONV_NONE, 3, 0, 1 },
+    { "output.voltage", 0x00840030, 250, VCONV_NONE, 3, 1, 0 },
+    { "output.voltage.nominal", 0x00840040, 250, VCONV_NONE, 3, 1, 0 },
+    { "output.current", 0x00840031, 250, VCONV_NONE, 3, 2, 0 },
+    { "output.frequency", 0x00840032, 250, VCONV_NONE, 3, 1, 0 },
+    { "ambient.temperature", 0x00840036, 233, VCONV_KELVIN, 4, 0, 0 },
+    { "ambient.humidity", 0x00840037, 233, VCONV_NONE, 4, 1, 0 },
+    { "battery.voltage.nominal", 0x00840040, 221, VCONV_NONE, 3, 2, 0 },
+    { "battery.voltage", 0x00840030, 221, VCONV_NONE, 3, 2, 0 },
+    { "battery.charge.warning", 0x0085008c, 221, VCONV_NONE, 3, 0, 1 },
+    { "battery.charge", 0x00860039, 252, VCONV_NONE, 3, 0, 0 },
+    { "battery.charge.low", 0x00850029, 221, VCONV_NONE, 3, 0, 0 },
+    { "battery.voltage", 0x00860030, 252, VCONV_DIV10, 3, 0, 0 },
+    { "battery.voltage.nominal", 0x00860044, 254, VCONV_NONE, 3, 0, 0 },
+    { "input.frequency", 0x00860032, 227, VCONV_DIV10, 4, 0, 0 },
+    { "input.frequency.nominal", 0x00860042, 254, VCONV_NONE, 3, 0, 0 },
+    { "input.transfer.high", 0x00860054, 254, VCONV_NONE, 3, 0, 0 },
+    { "input.transfer.high.max", 0x0086005d, 254, VCONV_NONE, 3, 0, 0 },
+    { "input.transfer.high.min", 0x0086005e, 254, VCONV_NONE, 3, 0, 0 },
+    { "input.transfer.low", 0x00860053, 254, VCONV_NONE, 3, 0, 0 },
+    { "input.transfer.low.max", 0x0086005b, 254, VCONV_NONE, 3, 0, 0 },
+    { "input.transfer.low.min", 0x0086005c, 254, VCONV_NONE, 3, 0, 0 },
+    { "input.voltage", 0x00860030, 227, VCONV_DIV10, 4, 0, 0 },
+    { "input.voltage.nominal", 0x00860040, 254, VCONV_NONE, 3, 0, 0 },
+    { "output.frequency", 0x00860032, 230, VCONV_DIV10, 4, 0, 0 },
+    { "output.voltage", 0x00860030, 230, VCONV_DIV10, 4, 0, 0 },
+    { "ups.beeper.status", 0x0086005a, 256, VCONV_BEEPER, 3, 0, 0 },
+    { "ups.timer.start", 0x00860056, 256, VCONV_NONE, 3, 0, 0 },
+    { "ups.timer.shutdown", 0x00860057, 256, VCONV_NONE, 3, 0, 0 },
+    { "ups.timer.reboot", 0x00860055, 256, VCONV_NONE, 3, 0, 0 },
+    { "ups.load", 0x00860035, 230, VCONV_NONE, 4, 0, 0 },
+    { "ups.load.high", 0x00860045, 254, VCONV_NONE, 3, 0, 0 },
+    { "ups.power.nominal", 0x00860043, 254, VCONV_NONE, 3, 0, 0 },
+    { "ups.serial", 0x008400ff, 221, VCONV_STRINGID, 3, 0, 0 },
+    { "input.frequency", 0x00840032, 248, VCONV_DIV10, 3, 0, 0 },
+    { "ups.load", 0x00840035, 250, VCONV_NONE, 3, 0, 0 },
+    { "input.voltage.nominal", 0x00840040, 212, VCONV_NONE, 3, 0, 0 },
+    { "input.frequency", 0x00840032, 0, VCONV_DIV100, 4, 0, 0 },
+    { "output.voltage.nominal", 0x00840040, 212, VCONV_NONE, 3, 0, 0 },
+    { "output.frequency", 0x00840032, 72, VCONV_DIV100, 4, 0, 0 },
+    { "ups.load", 0x00840035, 145, VCONV_NONE, 4, 0, 0 },
+    { "battery.voltage.nominal", 0x00840040, 170, VCONV_NONE, 4, 0, 0 },
+    { "battery.capacity", 0x00840043, 212, VCONV_NONE, 3, 0, 0 },
+    { "battery.mfr.date", 0x0085008f, 221, VCONV_STRINGID, 3, 0, 0 },
+    { "battery.charge", 0x00850066, 221, VCONV_CPS_BATTCHARGE, 3, 0, 0 },
+    { "battery.voltage.nominal", 0x00840040, 221, VCONV_NONE, 3, 0, 0 },
+    { "battery.voltage", 0x00840030, 221, VCONV_CPS_BATTVOLT, 3, 0, 0 },
+    { "ups.test.result", 0x00840058, 250, VCONV_TEST, 3, 0, 0 },
+    { "ups.power", 0x00840033, 250, VCONV_NONE, 3, 0, 0 },
+    { "ups.power.nominal", 0x00840043, 250, VCONV_NONE, 3, 0, 0 },
+    { "ups.realpower", 0x00840034, 250, VCONV_NONE, 3, 0, 0 },
+    { "ups.firmware", 0xff0100d0, 221, VCONV_STRINGID, 3, 0, 2 },
+    { "input.frequency", 0x00840032, 248, VCONV_CPS_INFREQ, 3, 1, 0 },
+    { "output.frequency", 0x00840032, 250, VCONV_CPS_OUTFREQ, 3, 1, 0 },
+    { "output.voltage.nominal", 0x00840040, 250, VCONV_NONE, 3, 0, 0 },
+    { "input.voltage.nominal", 0x00840040, 224, VCONV_NONE, 4, 1, 1 },
+    { "input.voltage", 0x00840030, 224, VCONV_NONE, 4, 1, 0 },
+    { "input.voltage", 0x00840030, 0, VCONV_NONE, 4, 1, 0 },
+    { "input.transfer.low", 0x00840053, 72, VCONV_NONE, 4, 1, 0 },
+    { "input.transfer.high", 0x00840054, 72, VCONV_NONE, 4, 1, 0 },
+    { "input.transfer.low.min", 0xffff0058, 72, VCONV_NONE, 4, 1, 2 },
+    { "input.transfer.low.max", 0xffff0057, 72, VCONV_NONE, 4, 1, 2 },
+    { "input.transfer.high.min", 0xffff005a, 72, VCONV_NONE, 4, 1, 2 },
+    { "input.transfer.high.max", 0xffff0059, 72, VCONV_NONE, 4, 1, 2 },
+    { "input.frequency", 0x00840032, 0, VCONV_NONE, 4, 1, 0 },
+    { "battery.voltage.nominal", 0x00840040, 170, VCONV_NONE, 4, 1, 2 },
+    { "battery.voltage", 0x00840030, 170, VCONV_NONE, 4, 1, 0 },
+    { "battery.charge", 0x00850066, 170, VCONV_NONE, 4, 0, 0 },
+    { "battery.temperature", 0x00840036, 170, VCONV_KELVIN, 3, 0, 0 },
+    { "battery.capacity", 0x00850083, 221, VCONV_NONE, 3, 0, 1 },
+    { "battery.capacity", 0x00850067, 221, VCONV_NONE, 3, 0, 1 },
+    { "output.voltage.nominal", 0x00840040, 212, VCONV_NONE, 3, 1, 1 },
+    { "output.frequency.nominal", 0x00840042, 212, VCONV_NONE, 3, 1, 1 },
+    { "output.current", 0x00840031, 72, VCONV_NONE, 4, 1, 0 },
+    { "ups.test.result", 0x00840058, 170, VCONV_TEST, 3, 0, 0 },
+    { "ups.start.auto", 0xffff009c, 236, VCONV_YESNO, 4, 0, 0 },
+    { "ups.power.nominal", 0x00840043, 212, VCONV_NONE, 3, 0, 2 },
+    { "ups.realpower", 0x00840034, 145, VCONV_NONE, 4, 1, 0 },
+    { "ups.realpower", 0x00840034, 72, VCONV_NONE, 4, 1, 0 },
+    { "ups.load", 0x00840035, 145, VCONV_NONE, 4, 1, 0 },
+    { "ups.delay.start", 0xffff0081, 145, VCONV_NONE, 4, 0, 0 },
+    { "ups.timer.start", 0x00840056, 145, VCONV_NONE, 4, 0, 0 },
+    { "ups.timer.shutdown", 0x00840057, 145, VCONV_NONE, 4, 0, 0 },
+    { "ups.timer.reboot", 0x00840055, 145, VCONV_NONE, 4, 0, 0 },
+    { "ups.power.nominal", 0x00840044, 218, VCONV_NONE, 4, 0, 2 },
+    { "battery.voltage.nominal", 0x00840040, 221, VCONV_NONE, 3, 1, 1 },
+    { "battery.capacity.nominal", 0x00850083, 221, VCONV_NONE, 3, 0, 1 },
+    { "experimental.ups.powersummary.ioeminformation", 0x0085008f, 221, VCONV_STRINGID, 3, 0, 2 },
+    { "experimental.ups.powersummary.presentstatus.shutdownrequested", 0x00840068, 221, VCONV_NONE, 4, 0, 0 },
+    { "experimental.ups.powersummary.presentstatus.voltagenotregulated", 0x008500db, 221, VCONV_NONE, 4, 0, 0 },
+    { "experimental.ups.powersummary.rechargeable", 0x0085008b, 221, VCONV_NONE, 3, 0, 0 },
+    { "experimental.battery.batteryid", 0x00840013, 170, VCONV_NONE, 4, 0, 0 },
+    { "experimental.battery.systemid", 0x00840011, 170, VCONV_NONE, 3, 0, 0 },
+    { "experimental.battery.chargerid", 0x00840015, 174, VCONV_NONE, 4, 0, 0 },
+    { "experimental.battery.input_flowid", 0x0084001f, 203, VCONV_NONE, 4, 0, 0 },
+    { "experimental.battery.input_id", 0x0084001b, 203, VCONV_NONE, 4, 0, 0 },
+    { "experimental.battery.output_flowid", 0x0084001f, 206, VCONV_NONE, 4, 0, 0 },
+    { "experimental.battery.output_id", 0x0084001d, 206, VCONV_NONE, 4, 0, 0 },
+    { "ups.temperature", 0xff000040, 188, VCONV_KELVIN, 3, 0, 0 },
+    { "battery.temperature", 0xff000041, 188, VCONV_KELVIN, 3, 0, 0 },
+    { "output.powerfactor", 0xff000042, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.control.ups_on", 0xff000044, 194, VCONV_NONE, 4, 0, 0 },
+    { "experimental.control.clear_fault", 0xff000045, 194, VCONV_NONE, 4, 0, 0 },
+    { "experimental.control.clear_battery_fault", 0xff000046, 194, VCONV_NONE, 4, 0, 0 },
+    { "experimental.control.epo_blocked", 0xff000051, 197, VCONV_NONE, 4, 0, 0 },
+    { "experimental.control.green_mode", 0xff000052, 197, VCONV_NONE, 4, 0, 0 },
+    { "experimental.control.button_sound", 0xff000053, 197, VCONV_NONE, 4, 0, 0 },
+    { "experimental.control.audible_alarm", 0xff000054, 197, VCONV_NONE, 4, 0, 0 },
+    { "output.voltage", 0xff000060, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.config.overload_clearance_threshold", 0xff000066, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.config.stb_charge", 0xff000067, 188, VCONV_NONE, 3, 0, 0 },
+    { "battery.packs.external", 0xff000068, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.statistics.mains_loss_counter", 0xff000069, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.statistics.lowering_AVR_trigger_counter", 0xff00006a, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.statistics.rising_AVR_trigger_counter", 0xff00006b, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.statistics.overload_counter", 0xff00006c, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.statistics.short_circuit_counter", 0xff00006d, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.statistics.discharge_counter", 0xff00006e, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.statistics.overheat_counter", 0xff00006f, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.statistics.mains_operation_time", 0xff000070, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.statistics.autonomous_operation_time", 0xff000071, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.statistics.overload_operation_time", 0xff000072, 188, VCONV_NONE, 3, 0, 0 },
+    { "experimental.networkcard.config_dhcp_enabled", 0xff000081, 200, VCONV_NONE, 4, 0, 0 },
+    { "experimental.networkcard.config_ethernet_enabled", 0xff000082, 200, VCONV_NONE, 4, 0, 0 },
+    { "experimental.networkcard.config_http_enabled", 0xff000083, 200, VCONV_NONE, 4, 0, 0 },
+    { "experimental.networkcard.config_snmp_enabled", 0xff000084, 200, VCONV_NONE, 4, 0, 0 },
+    { "experimental.networkcard.config_snmp_trap_enabled", 0xff000085, 200, VCONV_NONE, 4, 0, 0 },
+    { "experimental.networkcard.config_readonly", 0xff000086, 200, VCONV_NONE, 4, 0, 0 },
+    { "experimental.networkcard.config_restart_eth", 0xff00008b, 200, VCONV_NONE, 4, 0, 0 },
+    { "ups.realpower.nominal", 0x00840044, 212, VCONV_NONE, 3, 0, 0 },
+    { "ups.power.nominal", 0x00840043, 212, VCONV_NONE, 3, 0, 0 },
+    { "output.frequency.nominal", 0x00840042, 212, VCONV_NONE, 3, 0, 0 },
+    { "experimental.ups.flow_id", 0x0084001f, 212, VCONV_NONE, 3, 0, 0 },
+    { "outlet.1.id", 0x00840021, 145, VCONV_NONE, 4, 0, 0 },
+    { "experimental.outlet.1.present", 0x00840060, 178, VCONV_YESNO, 5, 0, 0 },
+    { "outlet.1.switchable", 0x0084006c, 178, VCONV_YESNO, 5, 0, 0 },
+    { "outlet.1.status", 0x0084006b, 178, VCONV_NONE, 5, 0, 0 },
+    { "experimental.outlet.1.undefined", 0x00840000, 178, VCONV_NONE, 5, 0, 0 },
+    { "experimental.outlet.1.system_id", 0x00840019, 145, VCONV_NONE, 3, 0, 0 },
+    { "experimental.outlet.1.switch_off_control", 0x00840051, 145, VCONV_NONE, 4, 0, 0 },
+    { "experimental.outlet.1.switch_on_control", 0x00840050, 145, VCONV_NONE, 4, 0, 0 },
+    { "experimental.powerconverter.input_flow_id", 0x0084001f, 0, VCONV_NONE, 4, 0, 0 },
+    { "input.frequency", 0x00840032, 0, VCONV_NONE, 4, 0, 0 },
+    { "experimental.powerconverter.input_id", 0x0084001b, 0, VCONV_NONE, 4, 0, 0 },
+    { "input.voltage", 0x00840030, 0, VCONV_NONE, 4, 0, 0 },
+    { "output.current", 0x00840031, 72, VCONV_NONE, 4, 0, 0 },
+    { "experimental.powerconverter.output_flowid", 0x0084001f, 72, VCONV_NONE, 4, 0, 0 },
+    { "output.frequency", 0x00840032, 72, VCONV_NONE, 4, 0, 0 },
+    { "experimental.powerconverter.output_id", 0x0084001d, 72, VCONV_NONE, 4, 0, 0 },
+    { "ups.load", 0x00840035, 72, VCONV_NONE, 4, 0, 0 },
+    { "output.voltage", 0x00840030, 72, VCONV_NONE, 4, 0, 0 },
+    { "experimental.powersummary.capacity_granularity_1", 0x0085008d, 221, VCONV_NONE, 3, 0, 0 },
+    { "experimental.powersummary.capacity_granularity_2", 0x0085008e, 221, VCONV_NONE, 3, 0, 0 },
+    { "experimental.powersummary.capacity_mode", 0x0085002c, 221, VCONV_NONE, 3, 0, 0 },
+    { "battery.capacity", 0x00850083, 221, VCONV_NONE, 3, 0, 0 },
+    { "experimental.powersummary.flow_id", 0x0084001f, 221, VCONV_NONE, 3, 0, 0 },
+    { "battery.capacity", 0x00850067, 221, VCONV_NONE, 3, 0, 0 },
+    { "battery.type", 0x00850089, 221, VCONV_NONE, 3, 0, 0 },
+    { "experimental.powersummary.rechargeable", 0x0085008b, 221, VCONV_NONE, 3, 0, 0 },
+    { "battery.voltage", 0x00840030, 221, VCONV_NONE, 3, 0, 0 },
+    { "device.mfr", 0x008400fd, 221, VCONV_STRINGID, 3, 0, 2 },
+    { "device.model", 0x008400fe, 221, VCONV_STRINGID, 3, 0, 2 },
+    { "device.serial", 0x008400ff, 221, VCONV_STRINGID, 3, 0, 2 },
+    { "battery.capacity.design", 0x00850083, 221, VCONV_NONE, 3, 0, 2 },
+    { "battery.charge.low", 0x0085008c, 221, VCONV_NONE, 3, 0, 2 },
+    { "battery.capacity.full", 0x00850067, 221, VCONV_NONE, 3, 0, 0 },
+    { "input.transfer.high", 0x00840054, 72, VCONV_NONE, 4, 0, 2 },
+    { "input.transfer.low", 0x00840053, 72, VCONV_NONE, 4, 0, 2 },
+    { "output.voltage.nominal", 0x00840040, 218, VCONV_NONE, 4, 0, 2 },
+    { "battery.voltage.nominal", 0x00840040, 221, VCONV_NONE, 3, 1, 2 },
+    { "input.voltage", 0x00840030, 248, VCONV_NONE, 3, 0, 0 },
+    { "input.transfer.high", 0x00840054, 248, VCONV_NONE, 3, 0, 2 },
+    { "input.transfer.low", 0x00840053, 248, VCONV_NONE, 3, 0, 2 },
+    { "input.voltage.nominal", 0x00840040, 248, VCONV_NONE, 3, 0, 2 },
+    { "input.voltage.nominal", 0x00840040, 212, VCONV_NONE, 3, 0, 2 },
+    { "battery.voltage.nominal", 0x00840040, 221, VCONV_DIV10, 3, 0, 2 },
+    { "battery.voltage.nominal", 0x00840040, 170, VCONV_NONE, 4, 0, 2 },
+    { "battery.voltage", 0x00840030, 221, VCONV_DIV10, 3, 0, 0 },
+    { "battery.charge.warning", 0x0085008c, 221, VCONV_NONE, 3, 0, 2 },
+    { "output.voltage", 0x00840030, 250, VCONV_NONE, 3, 0, 0 },
+    { "output.frequency", 0x00840032, 250, VCONV_NONE, 3, 0, 0 },
+    { "ups.realpower.nominal", 0x00840044, 250, VCONV_NONE, 3, 0, 2 },
+    { "ups.realpower.nominal", 0x00840043, 212, VCONV_NONE, 3, 0, 2 },
+    { "experimental.battery.capacity", 0x00850067, 221, VCONV_NONE, 3, 0, 0 },
+    { "experimental.battery.capacity.nominal", 0x00850083, 221, VCONV_NONE, 3, 0, 0 },
+    { "ups.power.nominal", 0x00840043, 218, VCONV_NONE, 4, 0, 1 },
+    { "ups.realpower.nominal", 0x00840044, 218, VCONV_NONE, 4, 0, 1 },
+    { "output.voltage.nominal", 0x00840040, 218, VCONV_NONE, 4, 0, 1 },
+    { "output.frequency", 0x00840032, 72, VCONV_NONE, 4, 2, 0 },
+    { "output.frequency.nominal", 0x00840042, 218, VCONV_NONE, 4, 0, 1 },
+    { "output.transfer.high", 0x00840054, 72, VCONV_NONE, 4, 1, 1 },
+    { "output.transfer.low", 0x00840053, 72, VCONV_NONE, 4, 1, 1 },
+    { "input.frequency", 0x00840032, 0, VCONV_NONE, 5, 2, 0 },
+    { "input.transfer.low", 0xffff0057, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.transfer.high", 0xffff0058, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.frequency.transfer.low", 0xffff00f9, 72, VCONV_NONE, 4, 0, 1 },
+    { "input.frequency.transfer.high", 0xffff00f8, 72, VCONV_NONE, 4, 0, 1 },
+    { "battery.capacity.full", 0x00850067, 221, VCONV_NONE, 3, 0, 2 },
+    { "battery.mfr.date", 0x0085008f, 221, VCONV_STRINGID, 3, 0, 2 },
+    { "battery.current", 0x00840031, 221, VCONV_NONE, 3, 3, 0 },
+    { "battery.capacity", 0x00850083, 221, VCONV_NONE, 3, 0, 2 },
+    { "battery.charge", 0x00850066, 246, VCONV_NONE, 3, 0, 0 },
+    { "battery.mfr.date", 0x00850085, 246, VCONV_DATE, 3, 0, 2 },
+    { "ups.date", 0x00850085, 221, VCONV_DATE, 3, 0, 2 },
+    { "input.frequency", 0x00840032, 248, VCONV_NONE, 3, 1, 0 },
+    { "output.voltage.nominal", 0x00840040, 250, VCONV_NONE, 3, 0, 2 },
+    { "ups.serial", 0x00020086, 182, VCONV_STRINGID, 2, 0, 0 },
+    { "ups.mfr", 0x00020087, 182, VCONV_STRINGID, 2, 0, 0 },
+    { "ups.mfr.date", 0x00020085, 182, VCONV_DATE, 2, 0, 0 },
+    { "battery.temperature", 0x00020036, 242, VCONV_NONE, 3, 0, 0 },
+    { "battery.temperature", 0x00840036, 246, VCONV_NONE, 3, 1, 0 },
+    { "battery.charge", 0x00020030, 242, VCONV_NONE, 3, 0, 0 },
+    { "input.frequency", 0x00020032, 182, VCONV_NONE, 4, 0, 0 },
+    { "ups.load", 0x00020035, 185, VCONV_NONE, 4, 0, 0 },
+    { "output.frequency", 0x00020032, 185, VCONV_NONE, 4, 0, 0 },
+    { "ups.test.result", 0x00020058, 182, VCONV_TEST, 3, 0, 0 },
+    { "ups.delay.shutdown", 0x00020057, 182, VCONV_NONE, 3, 0, 0 },
+    { "ups.delay.start", 0x00020056, 182, VCONV_NONE, 3, 0, 0 },
+    { "ups.realpower.nominal", 0x00840044, 218, VCONV_NONE, 4, 0, 0 },
+    { "output.voltage.nominal", 0x00840040, 221, VCONV_NONE, 3, 0, 0 },
+    { "device.part", 0xffff007f, 236, VCONV_STRINGID, 4, 0, 2 },
+    { "ups.timer.start", 0xffff0056, 145, VCONV_NONE, 4, 0, 0 },
+    { "ups.power", 0x00840033, 145, VCONV_NONE, 4, 1, 0 },
+    { "ups.power", 0x00840033, 72, VCONV_NONE, 4, 1, 0 },
+    { "ups.realpower.nominal", 0x00840044, 212, VCONV_NONE, 3, 0, 2 },
+    { "ups.firmware", 0xffff007c, 236, VCONV_NONE, 4, 0, 2 },
+    { "ups.watchdog.status", 0xffff0092, 145, VCONV_NONE, 4, 0, 0 },
+    { "ups.load.nominal", 0x00840045, 212, VCONV_NONE, 3, 0, 0 },
+    { "input.voltage.nominal", 0x00840040, 224, VCONV_NONE, 4, 0, 2 },
+    { "input.transfer.low", 0x00840053, 72, VCONV_NONE, 4, 1, 1 },
+    { "input.transfer.low.max", 0xffff0057, 72, VCONV_NONE, 4, 0, 2 },
+    { "input.transfer.low.min", 0xffff0058, 72, VCONV_NONE, 4, 0, 2 },
+    { "input.transfer.high", 0x00840054, 72, VCONV_NONE, 4, 1, 1 },
+    { "input.transfer.high.max", 0xffff0059, 72, VCONV_NONE, 4, 0, 2 },
+    { "input.transfer.high.min", 0xffff005a, 72, VCONV_NONE, 4, 0, 2 },
+    { "output.voltage.nominal", 0x00840040, 212, VCONV_NONE, 3, 0, 2 },
+    { "output.voltage", 0x00840030, 221, VCONV_NONE, 3, 1, 0 },
+    { "output.frequency.nominal", 0x00840042, 212, VCONV_NONE, 3, 0, 2 },
+    { "battery.runtime", 0x00850068, 221, VCONV_RUNTIME_UNKNOWN, 3, 0, 0 },
+    { "ups.temperature", 0x00840036, 221, VCONV_TEMP_NOSENSOR, 3, 0, 0 },
+};
+const size_t ups_vartab_row_count = 414;
 
 static const uint16_t s_explore[] = { 0 };
-static const uint16_t s_mge[] = { 0, 1, 2, 3, 4, 5, 6, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140 };
-static const uint16_t s_apc[] = { 1, 141, 142, 143, 5, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 22, 23, 24, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178 };
-static const uint16_t s_arduino[] = { 22, 23, 24, 9, 179, 180, 5, 145, 1, 141, 181, 20, 44, 89 };
-static const uint16_t s_belkin[] = { 182, 183, 142, 5, 151, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 164, 204, 205, 1, 206, 207, 208, 209, 210, 211, 212, 213, 214 };
-static const uint16_t s_cps[] = { 151, 152, 215, 142, 141, 216, 5, 145, 217, 218, 207, 162, 219, 220, 221, 222, 166, 155, 156, 157, 223, 30, 224, 168, 167, 171, 172, 169, 170, 225, 173, 226 };
-static const uint16_t s_delta_ups[] = { 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 1, 239, 141, 181, 240, 5, 9, 241, 242, 243, 244, 89, 101, 245, 162, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255 };
-static const uint16_t s_ecoflow[] = { 162, 256, 257, 255, 254, 258, 242, 9, 259, 164, 260, 261, 262, 1, 141, 145, 5, 147, 181 };
-static const uint16_t s_ever[] = { 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 210, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 36, 31, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 20, 330, 1, 6, 5, 331, 23 };
-static const uint16_t s_idowell[] = { 332, 333, 334, 335, 1, 3, 336, 337, 5, 9, 22, 23, 20, 35, 338, 339, 89, 147, 340, 341, 102 };
-static const uint16_t s_legrand[] = { 342, 343, 344, 339, 345, 346, 347, 348, 349, 1, 350, 3, 351, 352, 207, 212, 353, 354, 28 };
-static const uint16_t s_liebert[] = { 180, 1, 355, 356, 5, 151, 20, 357, 31, 36, 358, 25, 28, 89, 359, 360, 361, 362, 363, 44, 364, 365, 366, 367, 368 };
-static const uint16_t s_microdowell[] = { 332, 333, 334, 335, 369, 1, 3, 350, 9, 147, 341, 35, 340, 102 };
-static const uint16_t s_openups[] = { 205, 9, 370, 180, 371, 372, 1, 183, 142, 5 };
-static const uint16_t s_powercom[] = { 1, 373, 183, 142, 5, 374, 9, 207, 375, 161, 167, 345, 376, 173, 377, 176, 378, 379, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389 };
-static const uint16_t s_powervar[] = { 151, 1, 328 };
-static const uint16_t s_salicru[] = { 151, 1, 142, 141, 5, 145, 217, 180, 207, 162, 219, 166, 376, 168, 167, 338, 339, 176, 173, 226, 20, 25, 390, 36, 57, 44, 101, 89, 391, 25 };
-static const uint16_t s_tripplite[] = { 392, 1, 239, 141, 142, 5, 237, 238, 240, 253, 393, 254, 255, 246, 162, 248, 394, 395, 396, 249, 250, 212, 397, 398, 399, 400, 228, 229, 236, 401, 402, 403, 404, 405, 406, 407, 89, 408, 409, 101 };
-static const uint16_t s_ugreen[] = { 22, 23, 24, 9, 179, 180, 410, 145, 1, 141, 181 };
-static const uint16_t s_vertiv[] = { 1, 3, 350, 5, 147, 20, 411, 162 };
-static const uint16_t s_fenicepower[] = { 332, 333, 334, 335, 1, 3, 336, 337, 5, 9, 22, 23, 20, 35, 338, 339, 89, 147, 340, 341, 102 };
-static const uint16_t s_common[] = { 1, 3, 5, 6, 9, 20, 22, 23, 24, 25, 28, 30, 31, 35, 36, 44, 57, 89, 101, 102, 141, 142, 145, 147, 151, 152, 155, 156, 157, 161, 162, 164, 166, 167, 168, 169, 170, 171, 172, 173, 176, 179, 180, 181, 183, 205, 207, 210, 212, 217, 219, 226, 228, 229, 236, 237, 238, 239, 240, 242, 246, 248, 249, 250, 253, 254, 255, 328, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 345, 350, 376 };
+static const uint16_t s_mge[] = { 0, 1, 2, 3, 4, 5, 6, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142 };
+static const uint16_t s_apc[] = { 1, 143, 144, 145, 5, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 24, 25, 26, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180 };
+static const uint16_t s_arduino[] = { 24, 25, 26, 9, 181, 182, 5, 147, 1, 143, 183, 22, 46, 91 };
+static const uint16_t s_belkin[] = { 184, 185, 144, 5, 153, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 166, 206, 207, 1, 208, 209, 210, 211, 212, 213, 214, 215, 216 };
+static const uint16_t s_cps[] = { 153, 154, 217, 144, 143, 218, 5, 147, 219, 220, 209, 164, 221, 222, 223, 224, 168, 157, 158, 159, 225, 32, 226, 170, 169, 173, 174, 171, 172, 227, 175, 228 };
+static const uint16_t s_delta_ups[] = { 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 1, 241, 143, 183, 242, 5, 9, 243, 244, 245, 246, 91, 103, 247, 164, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257 };
+static const uint16_t s_ecoflow[] = { 164, 258, 259, 257, 256, 260, 244, 9, 261, 166, 262, 263, 264, 1, 143, 147, 5, 149, 183 };
+static const uint16_t s_ever[] = { 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 212, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 38, 33, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 22, 332, 1, 6, 5, 333, 25 };
+static const uint16_t s_idowell[] = { 334, 335, 336, 337, 1, 3, 338, 339, 5, 9, 24, 25, 22, 37, 340, 341, 91, 149, 342, 343, 104 };
+static const uint16_t s_legrand[] = { 344, 345, 346, 341, 347, 348, 349, 350, 351, 1, 352, 3, 353, 354, 209, 214, 355, 356, 30 };
+static const uint16_t s_liebert[] = { 182, 1, 357, 358, 5, 153, 22, 359, 33, 38, 360, 27, 30, 91, 361, 362, 363, 364, 365, 46, 366, 367, 368, 369, 370 };
+static const uint16_t s_microdowell[] = { 334, 335, 336, 337, 371, 1, 3, 352, 9, 149, 343, 37, 342, 104 };
+static const uint16_t s_openups[] = { 207, 9, 372, 182, 373, 374, 1, 185, 144, 5 };
+static const uint16_t s_powercom[] = { 1, 375, 185, 144, 5, 376, 9, 209, 377, 163, 169, 347, 378, 175, 379, 178, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391 };
+static const uint16_t s_powervar[] = { 153, 1, 330 };
+static const uint16_t s_salicru[] = { 153, 1, 144, 143, 5, 147, 219, 182, 209, 164, 221, 168, 378, 170, 169, 340, 341, 178, 175, 228, 22, 27, 392, 38, 59, 46, 103, 91, 393, 27 };
+static const uint16_t s_tripplite[] = { 394, 1, 241, 143, 144, 5, 239, 240, 242, 255, 395, 256, 257, 248, 164, 250, 396, 397, 398, 251, 252, 214, 399, 400, 401, 402, 230, 231, 238, 403, 404, 405, 406, 407, 408, 409, 91, 410, 411, 103 };
+static const uint16_t s_ugreen[] = { 24, 25, 26, 9, 181, 182, 412, 147, 1, 143, 183 };
+static const uint16_t s_vertiv[] = { 1, 3, 352, 5, 149, 22, 413, 164 };
+static const uint16_t s_fenicepower[] = { 334, 335, 336, 337, 1, 3, 338, 339, 5, 9, 24, 25, 22, 37, 340, 341, 91, 149, 342, 343, 104 };
+static const uint16_t s_common[] = { 1, 3, 5, 6, 9, 22, 24, 25, 26, 27, 30, 32, 33, 37, 38, 46, 59, 91, 103, 104, 143, 144, 147, 149, 153, 154, 157, 158, 159, 163, 164, 166, 168, 169, 170, 171, 172, 173, 174, 175, 178, 181, 182, 183, 185, 207, 209, 212, 214, 219, 221, 228, 230, 231, 238, 239, 240, 241, 242, 244, 248, 250, 251, 252, 255, 256, 257, 330, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 347, 352, 378 };
 
 static const uint16_t *const s_lists[] = {
     s_explore,
@@ -471,7 +521,7 @@ static const uint16_t *const s_lists[] = {
 };
 static const uint16_t s_list_len[] = {
     0,
-    142,
+    144,
     43,
     14,
     38,
@@ -685,103 +735,103 @@ static const ups_st_lkp_t s_lk_ugreen_discharging_info[] = { { UPS_ST_NONZERO_OF
 static const ups_st_lkp_t s_lk_vrange_info[] = { { 0, 28, 1 }, { 1, 28, 0 } };
 
 const ups_st_row_t ups_st_rows[97] = {
-    { s_lk_online_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x008500d0 } },  /* online_info */
-    { s_lk_mge_onbatt_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0003, 0x00840002, 0x0084006d } },  /* mge_onbatt_info */
-    { s_lk_lowbatt_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850042 } },  /* lowbatt_info */
-    { s_lk_overload_info, 2, 7, { 0x00840004, 0x00840016, 0x0084001c, 0x00840065, 0x00ff0001, 0x00840002, 0xffff007e } },  /* overload_info */
-    { s_lk_overload_info, 2, 7, { 0x00840004, 0x00840016, 0x0084001c, 0x00840065, 0x00ff0002, 0x00840002, 0xffff007e } },  /* overload_info */
-    { s_lk_overload_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840065 } },  /* overload_info */
-    { s_lk_replacebatt_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x0085004b } },  /* replacebatt_info */
-    { s_lk_replacebatt_info, 2, 6, { 0x00840004, 0xffff0018, 0xffff001a, 0x00ff0002, 0x00840002, 0xffff0093 } },  /* replacebatt_info */
-    { s_lk_trim_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840002, 0x0084006f } },  /* trim_info */
-    { s_lk_boost_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840002, 0x0084006e } },  /* boost_info */
-    { s_lk_vrange_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840002, 0x00840063 } },  /* vrange_info */
-    { s_lk_frange_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840002, 0x00840064 } },  /* frange_info */
-    { s_lk_off_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840061 } },  /* off_info */
-    { s_lk_bypass_auto_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0002, 0x00840002, 0x0084006d } },  /* bypass_auto_info */
-    { s_lk_bypass_manual_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0004, 0x00840002, 0x0084006d } },  /* bypass_manual_info */
-    { s_lk_fanfail_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0xffff0077 } },  /* fanfail_info */
-    { s_lk_nobattery_info, 2, 5, { 0x00840004, 0x00840010, 0x00840012, 0x00840002, 0x00840060 } },  /* nobattery_info */
-    { s_lk_chargerfail_info, 2, 5, { 0x00840004, 0x00840010, 0x00840014, 0x00840002, 0x00840062 } },  /* chargerfail_info */
-    { s_lk_battvolthi_info, 2, 5, { 0x00840004, 0x00840010, 0x00840014, 0x00840002, 0xffff0074 } },  /* battvolthi_info */
-    { s_lk_battvolthi_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840002, 0xffff0074 } },  /* battvolthi_info */
-    { s_lk_battvolthi_info, 2, 5, { 0x00840004, 0x00840010, 0x00840012, 0x00840002, 0xffff0074 } },  /* battvolthi_info */
-    { s_lk_battvoltlo_info, 2, 5, { 0x00840004, 0x00840010, 0x00840014, 0x00840002, 0xffff0075 } },  /* battvoltlo_info */
-    { s_lk_mge_onbatt_info, 2, 6, { 0x00840004, 0x00840016, 0x0084001a, 0x00ff0001, 0x00840002, 0xffff0075 } },  /* mge_onbatt_info */
-    { s_lk_commfault_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840062 } },  /* commfault_info */
-    { s_lk_overheat_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840067 } },  /* overheat_info */
-    { s_lk_shutdownimm_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840069 } },  /* shutdownimm_info */
-    { s_lk_discharging_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850045 } },  /* discharging_info */
-    { s_lk_charging_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850044 } },  /* charging_info */
-    { s_lk_timelimitexpired_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850043 } },  /* timelimitexpired_info */
-    { s_lk_nobattery_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x008500d1 } },  /* nobattery_info */
-    { s_lk_charging_info, 2, 3, { 0x00840004, 0x00840024, 0x00850044 } },  /* charging_info */
-    { s_lk_discharging_info, 2, 3, { 0x00840004, 0x00840024, 0x00850045 } },  /* discharging_info */
-    { s_lk_online_info, 2, 3, { 0x00840004, 0x00840024, 0x008500d0 } },  /* online_info */
-    { s_lk_lowbatt_info, 2, 3, { 0x00840004, 0x00840024, 0x00850042 } },  /* lowbatt_info */
-    { s_lk_shutdownimm_info, 2, 3, { 0x00840004, 0x00840024, 0x00840069 } },  /* shutdownimm_info */
-    { s_lk_apcstatusflag_info, 3, 3, { 0x00840004, 0x00840024, 0xff860060 } },  /* apcstatusflag_info */
-    { s_lk_apc_linefailcause_vrange_info, 6, 3, { 0x00840004, 0x0084001a, 0xff860052 } },  /* apc_linefailcause_vrange_info */
-    { s_lk_apc_linefailcause_frange_info, 2, 3, { 0x00840004, 0x0084001a, 0xff860052 } },  /* apc_linefailcause_frange_info */
-    { s_lk_fullycharged_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850046 } },  /* fullycharged_info */
-    { s_lk_depleted_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850047 } },  /* depleted_info */
-    { s_lk_liebert_discharging_info, 1, 3, { 0x00840004, 0x00840024, 0x00850045 } },  /* liebert_discharging_info */
-    { s_lk_liebert_charging_info, 1, 3, { 0x00840004, 0x00840024, 0x00850044 } },  /* liebert_charging_info */
-    { s_lk_liebert_shutdownimm_info, 1, 3, { 0x00840004, 0x00840024, 0x00840069 } },  /* liebert_shutdownimm_info */
-    { s_lk_liebert_online_info, 1, 3, { 0x00840004, 0x00840024, 0x008500d0 } },  /* liebert_online_info */
-    { s_lk_liebert_discharging_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850045 } },  /* liebert_discharging_info */
-    { s_lk_liebert_charging_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850044 } },  /* liebert_charging_info */
-    { s_lk_liebert_shutdownimm_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840069 } },  /* liebert_shutdownimm_info */
-    { s_lk_liebert_online_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x008500d0 } },  /* liebert_online_info */
-    { s_lk_liebert_replacebatt_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x0085004b } },  /* liebert_replacebatt_info */
-    { s_lk_liebert_lowbatt_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850042 } },  /* liebert_lowbatt_info */
-    { s_lk_boost_info, 2, 3, { 0x00840004, 0x0084001c, 0x0084006e } },  /* boost_info */
-    { s_lk_overload_info, 2, 3, { 0x00840004, 0x0084001c, 0x00840065 } },  /* overload_info */
-    { s_lk_vrange_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x00840063 } },  /* vrange_info */
-    { s_lk_trim_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x0084006f } },  /* trim_info */
-    { s_lk_boost_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x0084006e } },  /* boost_info */
-    { s_lk_overload_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x00840065 } },  /* overload_info */
-    { s_lk_nobattery_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x0084006d } },  /* nobattery_info */
-    { s_lk_overheat_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x00840067 } },  /* overheat_info */
-    { s_lk_commfault_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x00840062 } },  /* commfault_info */
-    { s_lk_awaitingpower_info, 2, 4, { 0x00840004, 0x00840016, 0x00840002, 0x00840072 } },  /* awaitingpower_info */
-    { s_lk_commfault_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840073 } },  /* commfault_info */
-    { s_lk_awaitingpower_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840072 } },  /* awaitingpower_info */
-    { s_lk_overload_info, 2, 4, { 0x00840004, 0x00000000, 0xff000016, 0xff000017 } },  /* overload_info */
-    { s_lk_lowbatt_info, 2, 4, { 0x00840004, 0x00000000, 0xff000016, 0xff000018 } },  /* lowbatt_info */
-    { s_lk_boost_info, 2, 4, { 0x00840004, 0x00000000, 0xff000016, 0xff000019 } },  /* boost_info */
-    { s_lk_trim_info, 2, 4, { 0x00840004, 0x00000000, 0xff000016, 0xff00001a } },  /* trim_info */
-    { s_lk_charging_info, 2, 4, { 0x00840004, 0x00000000, 0xff000016, 0xff00001d } },  /* charging_info */
-    { s_lk_replacebatt_info, 2, 4, { 0x00840004, 0x00000000, 0xff000016, 0xff000020 } },  /* replacebatt_info */
-    { s_lk_overload_info, 2, 4, { 0x00840004, 0x00000000, 0xff000030, 0xff000031 } },  /* overload_info */
-    { s_lk_commfault_info, 2, 4, { 0x00840004, 0x00000000, 0xff000030, 0xff000038 } },  /* commfault_info */
-    { s_lk_openups_charging_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850044 } },  /* openups_charging_info */
-    { s_lk_openups_discharging_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850045 } },  /* openups_discharging_info */
-    { s_lk_openups_online_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x008500d0 } },  /* openups_online_info */
-    { s_lk_online_info, 2, 3, { 0x00840004, 0x00840002, 0x008500d0 } },  /* online_info */
-    { s_lk_nobattery_info, 2, 3, { 0x00840004, 0x00840002, 0x008500d1 } },  /* nobattery_info */
-    { s_lk_lowbatt_info, 2, 3, { 0x00840004, 0x00840002, 0x00850042 } },  /* lowbatt_info */
-    { s_lk_boost_info, 2, 3, { 0x00840004, 0x00840002, 0x0084006e } },  /* boost_info */
-    { s_lk_trim_info, 2, 3, { 0x00840004, 0x00840002, 0x0084006f } },  /* trim_info */
-    { s_lk_charging_info, 2, 3, { 0x00840004, 0x00840002, 0x00850044 } },  /* charging_info */
-    { s_lk_commfault_info, 2, 3, { 0x00840004, 0x00840002, 0x00840073 } },  /* commfault_info */
-    { s_lk_discharging_info, 2, 3, { 0x00840004, 0x00840002, 0x00850045 } },  /* discharging_info */
-    { s_lk_replacebatt_info, 2, 3, { 0x00840004, 0x00840002, 0x0085004b } },  /* replacebatt_info */
-    { s_lk_overload_info, 2, 3, { 0x00840004, 0x00840002, 0x00840065 } },  /* overload_info */
-    { s_lk_timelimitexpired_info, 2, 3, { 0x00840004, 0x00840002, 0x00850043 } },  /* timelimitexpired_info */
-    { s_lk_shutdownimm_info, 2, 3, { 0x00840004, 0x00840002, 0x00840069 } },  /* shutdownimm_info */
-    { s_lk_commfault_info, 2, 3, { 0x00840004, 0x0084001c, 0x00840073 } },  /* commfault_info */
-    { s_lk_online_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x008400d0 } },  /* online_info */
-    { s_lk_discharging_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840045 } },  /* discharging_info */
-    { s_lk_charging_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00840044 } },  /* charging_info */
-    { s_lk_replacebatt_info, 2, 4, { 0x00840004, 0x00840024, 0x00840002, 0x0084004b } },  /* replacebatt_info */
-    { s_lk_ugreen_discharging_info, 1, 4, { 0x00840004, 0x00840024, 0x00840002, 0x00850045 } },  /* ugreen_discharging_info */
-    { s_lk_overload_info, 2, 3, { 0x00840004, 0x00840024, 0x00840065 } },  /* overload_info */
-    { s_lk_replacebatt_info, 2, 3, { 0x00840004, 0x00840024, 0x0085004b } },  /* replacebatt_info */
-    { s_lk_overheat_info, 2, 3, { 0x00840004, 0x00840024, 0x00840067 } },  /* overheat_info */
-    { s_lk_fullycharged_info, 2, 3, { 0x00840004, 0x00840024, 0x00850046 } },  /* fullycharged_info */
-    { s_lk_depleted_info, 2, 3, { 0x00840004, 0x00840024, 0x00850047 } },  /* depleted_info */
-    { s_lk_commfault_info, 2, 3, { 0x00840004, 0x00840024, 0x00840073 } },  /* commfault_info */
+    { s_lk_online_info, 0x008500d0, 221, 2, 4 },  /* online_info */
+    { s_lk_mge_onbatt_info, 0x0084006d, 100, 2, 6 },  /* mge_onbatt_info */
+    { s_lk_lowbatt_info, 0x00850042, 221, 2, 4 },  /* lowbatt_info */
+    { s_lk_overload_info, 0xffff007e, 72, 2, 7 },  /* overload_info */
+    { s_lk_overload_info, 0xffff007e, 78, 2, 7 },  /* overload_info */
+    { s_lk_overload_info, 0x00840065, 221, 2, 4 },  /* overload_info */
+    { s_lk_replacebatt_info, 0x0085004b, 221, 2, 4 },  /* replacebatt_info */
+    { s_lk_replacebatt_info, 0xffff0093, 165, 2, 6 },  /* replacebatt_info */
+    { s_lk_trim_info, 0x0084006f, 90, 2, 6 },  /* trim_info */
+    { s_lk_boost_info, 0x0084006e, 90, 2, 6 },  /* boost_info */
+    { s_lk_vrange_info, 0x00840063, 90, 2, 6 },  /* vrange_info */
+    { s_lk_frange_info, 0x00840064, 90, 2, 6 },  /* frange_info */
+    { s_lk_off_info, 0x00840061, 221, 2, 4 },  /* off_info */
+    { s_lk_bypass_auto_info, 0x0084006d, 95, 2, 6 },  /* bypass_auto_info */
+    { s_lk_bypass_manual_info, 0x0084006d, 110, 2, 6 },  /* bypass_manual_info */
+    { s_lk_fanfail_info, 0xffff0077, 221, 2, 4 },  /* fanfail_info */
+    { s_lk_nobattery_info, 0x00840060, 170, 2, 5 },  /* nobattery_info */
+    { s_lk_chargerfail_info, 0x00840062, 174, 2, 5 },  /* chargerfail_info */
+    { s_lk_battvolthi_info, 0xffff0074, 174, 2, 5 },  /* battvolthi_info */
+    { s_lk_battvolthi_info, 0xffff0074, 90, 2, 6 },  /* battvolthi_info */
+    { s_lk_battvolthi_info, 0xffff0074, 170, 2, 5 },  /* battvolthi_info */
+    { s_lk_battvoltlo_info, 0xffff0075, 174, 2, 5 },  /* battvoltlo_info */
+    { s_lk_mge_onbatt_info, 0xffff0075, 90, 2, 6 },  /* mge_onbatt_info */
+    { s_lk_commfault_info, 0x00840062, 221, 2, 4 },  /* commfault_info */
+    { s_lk_overheat_info, 0x00840067, 221, 2, 4 },  /* overheat_info */
+    { s_lk_shutdownimm_info, 0x00840069, 221, 2, 4 },  /* shutdownimm_info */
+    { s_lk_discharging_info, 0x00850045, 221, 2, 4 },  /* discharging_info */
+    { s_lk_charging_info, 0x00850044, 221, 2, 4 },  /* charging_info */
+    { s_lk_timelimitexpired_info, 0x00850043, 221, 2, 4 },  /* timelimitexpired_info */
+    { s_lk_nobattery_info, 0x008500d1, 221, 2, 4 },  /* nobattery_info */
+    { s_lk_charging_info, 0x00850044, 221, 2, 3 },  /* charging_info */
+    { s_lk_discharging_info, 0x00850045, 221, 2, 3 },  /* discharging_info */
+    { s_lk_online_info, 0x008500d0, 221, 2, 3 },  /* online_info */
+    { s_lk_lowbatt_info, 0x00850042, 221, 2, 3 },  /* lowbatt_info */
+    { s_lk_shutdownimm_info, 0x00840069, 221, 2, 3 },  /* shutdownimm_info */
+    { s_lk_apcstatusflag_info, 0xff860060, 221, 3, 3 },  /* apcstatusflag_info */
+    { s_lk_apc_linefailcause_vrange_info, 0xff860052, 248, 6, 3 },  /* apc_linefailcause_vrange_info */
+    { s_lk_apc_linefailcause_frange_info, 0xff860052, 248, 2, 3 },  /* apc_linefailcause_frange_info */
+    { s_lk_fullycharged_info, 0x00850046, 221, 2, 4 },  /* fullycharged_info */
+    { s_lk_depleted_info, 0x00850047, 221, 2, 4 },  /* depleted_info */
+    { s_lk_liebert_discharging_info, 0x00850045, 221, 1, 3 },  /* liebert_discharging_info */
+    { s_lk_liebert_charging_info, 0x00850044, 221, 1, 3 },  /* liebert_charging_info */
+    { s_lk_liebert_shutdownimm_info, 0x00840069, 221, 1, 3 },  /* liebert_shutdownimm_info */
+    { s_lk_liebert_online_info, 0x008500d0, 221, 1, 3 },  /* liebert_online_info */
+    { s_lk_liebert_discharging_info, 0x00850045, 221, 1, 4 },  /* liebert_discharging_info */
+    { s_lk_liebert_charging_info, 0x00850044, 221, 1, 4 },  /* liebert_charging_info */
+    { s_lk_liebert_shutdownimm_info, 0x00840069, 221, 1, 4 },  /* liebert_shutdownimm_info */
+    { s_lk_liebert_online_info, 0x008500d0, 221, 1, 4 },  /* liebert_online_info */
+    { s_lk_liebert_replacebatt_info, 0x0085004b, 221, 1, 4 },  /* liebert_replacebatt_info */
+    { s_lk_liebert_lowbatt_info, 0x00850042, 221, 1, 4 },  /* liebert_lowbatt_info */
+    { s_lk_boost_info, 0x0084006e, 250, 2, 3 },  /* boost_info */
+    { s_lk_overload_info, 0x00840065, 250, 2, 3 },  /* overload_info */
+    { s_lk_vrange_info, 0x00840063, 209, 2, 4 },  /* vrange_info */
+    { s_lk_trim_info, 0x0084006f, 209, 2, 4 },  /* trim_info */
+    { s_lk_boost_info, 0x0084006e, 209, 2, 4 },  /* boost_info */
+    { s_lk_overload_info, 0x00840065, 209, 2, 4 },  /* overload_info */
+    { s_lk_nobattery_info, 0x0084006d, 209, 2, 4 },  /* nobattery_info */
+    { s_lk_overheat_info, 0x00840067, 209, 2, 4 },  /* overheat_info */
+    { s_lk_commfault_info, 0x00840062, 209, 2, 4 },  /* commfault_info */
+    { s_lk_awaitingpower_info, 0x00840072, 209, 2, 4 },  /* awaitingpower_info */
+    { s_lk_commfault_info, 0x00840073, 221, 2, 4 },  /* commfault_info */
+    { s_lk_awaitingpower_info, 0x00840072, 221, 2, 4 },  /* awaitingpower_info */
+    { s_lk_overload_info, 0xff000017, 188, 2, 4 },  /* overload_info */
+    { s_lk_lowbatt_info, 0xff000018, 188, 2, 4 },  /* lowbatt_info */
+    { s_lk_boost_info, 0xff000019, 188, 2, 4 },  /* boost_info */
+    { s_lk_trim_info, 0xff00001a, 188, 2, 4 },  /* trim_info */
+    { s_lk_charging_info, 0xff00001d, 188, 2, 4 },  /* charging_info */
+    { s_lk_replacebatt_info, 0xff000020, 188, 2, 4 },  /* replacebatt_info */
+    { s_lk_overload_info, 0xff000031, 191, 2, 4 },  /* overload_info */
+    { s_lk_commfault_info, 0xff000038, 191, 2, 4 },  /* commfault_info */
+    { s_lk_openups_charging_info, 0x00850044, 221, 1, 4 },  /* openups_charging_info */
+    { s_lk_openups_discharging_info, 0x00850045, 221, 1, 4 },  /* openups_discharging_info */
+    { s_lk_openups_online_info, 0x008500d0, 221, 1, 4 },  /* openups_online_info */
+    { s_lk_online_info, 0x008500d0, 244, 2, 3 },  /* online_info */
+    { s_lk_nobattery_info, 0x008500d1, 244, 2, 3 },  /* nobattery_info */
+    { s_lk_lowbatt_info, 0x00850042, 244, 2, 3 },  /* lowbatt_info */
+    { s_lk_boost_info, 0x0084006e, 244, 2, 3 },  /* boost_info */
+    { s_lk_trim_info, 0x0084006f, 244, 2, 3 },  /* trim_info */
+    { s_lk_charging_info, 0x00850044, 244, 2, 3 },  /* charging_info */
+    { s_lk_commfault_info, 0x00840073, 244, 2, 3 },  /* commfault_info */
+    { s_lk_discharging_info, 0x00850045, 244, 2, 3 },  /* discharging_info */
+    { s_lk_replacebatt_info, 0x0085004b, 244, 2, 3 },  /* replacebatt_info */
+    { s_lk_overload_info, 0x00840065, 244, 2, 3 },  /* overload_info */
+    { s_lk_timelimitexpired_info, 0x00850043, 244, 2, 3 },  /* timelimitexpired_info */
+    { s_lk_shutdownimm_info, 0x00840069, 244, 2, 3 },  /* shutdownimm_info */
+    { s_lk_commfault_info, 0x00840073, 250, 2, 3 },  /* commfault_info */
+    { s_lk_online_info, 0x008400d0, 221, 2, 4 },  /* online_info */
+    { s_lk_discharging_info, 0x00840045, 221, 2, 4 },  /* discharging_info */
+    { s_lk_charging_info, 0x00840044, 221, 2, 4 },  /* charging_info */
+    { s_lk_replacebatt_info, 0x0084004b, 221, 2, 4 },  /* replacebatt_info */
+    { s_lk_ugreen_discharging_info, 0x00850045, 221, 1, 4 },  /* ugreen_discharging_info */
+    { s_lk_overload_info, 0x00840065, 221, 2, 3 },  /* overload_info */
+    { s_lk_replacebatt_info, 0x0085004b, 221, 2, 3 },  /* replacebatt_info */
+    { s_lk_overheat_info, 0x00840067, 221, 2, 3 },  /* overheat_info */
+    { s_lk_fullycharged_info, 0x00850046, 221, 2, 3 },  /* fullycharged_info */
+    { s_lk_depleted_info, 0x00850047, 221, 2, 3 },  /* depleted_info */
+    { s_lk_commfault_info, 0x00840073, 221, 2, 3 },  /* commfault_info */
 };
 static const uint16_t s_st_explore[] = { 0 };
 static const uint16_t s_st_mge[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25 };
@@ -862,7 +912,7 @@ const uint16_t *ups_st_list(int sub, size_t *len)
 }
 
 /* Vendor-page usages a row reads, sorted, for hid_parser's keep test. */
-const uint32_t ups_vartab_vendor_usages[85] = {
+const uint32_t ups_vartab_vendor_usages[86] = {
     0xff000017, 0xff000018, 0xff000019, 0xff00001a, 0xff00001d, 0xff000020,
     0xff000031, 0xff000038, 0xff000040, 0xff000041, 0xff000042, 0xff000044,
     0xff000045, 0xff000046, 0xff000051, 0xff000052, 0xff000053, 0xff000054,
@@ -876,7 +926,168 @@ const uint32_t ups_vartab_vendor_usages[85] = {
     0xffff0058, 0xffff0059, 0xffff005a, 0xffff005b, 0xffff005c, 0xffff005d,
     0xffff005e, 0xffff005f, 0xffff0069, 0xffff0074, 0xffff0075, 0xffff0077,
     0xffff007c, 0xffff007e, 0xffff007f, 0xffff0081, 0xffff0086, 0xffff0092,
-    0xffff0093, 0xffff0097, 0xffff009c, 0xffff00ba, 0xffff00f1, 0xffff00f8,
-    0xffff00f9,
+    0xffff0093, 0xffff0097, 0xffff009c, 0xffff00ba, 0xffff00f0, 0xffff00f1,
+    0xffff00f8, 0xffff00f9,
 };
-const size_t ups_vartab_vendor_usage_count = 85;
+const size_t ups_vartab_vendor_usage_count = 86;
+
+/* mge-hid.c mge_model_names[]: USB product string + the UPS's iModel string
+ * -> series type and, where NUT gives one, the model name. iModel is
+ * compared with trailing spaces stripped. */
+const uint8_t ups_mge_models[] =
+    "ELLIPSE\0" "\x09"
+        "\x00\x00" "300\0" "ellipse 300\0"
+        "\x00\x00" "500\0" "ellipse 500\0"
+        "\x00\x00" "650\0" "ellipse 650\0"
+        "\x00\x00" "800\0" "ellipse 800\0"
+        "\x00\x00" "1200\0" "ellipse 1200\0"
+        "\x00\x00" "600\0" "Ellipse 600\0"
+        "\x00\x00" "750\0" "Ellipse 750\0"
+        "\x00\x00" "1000\0" "Ellipse 1000\0"
+        "\x00\x00" "1500\0" "Ellipse 1500\0"
+    "ellipse\0" "\x04"
+        "\x00\x00" "PR500\0" "ellipse premium 500\0"
+        "\x00\x00" "PR650\0" "ellipse premium 650\0"
+        "\x00\x00" "PR800\0" "ellipse premium 800\0"
+        "\x00\x00" "PR1200\0" "ellipse premium 1200\0"
+    "PROTECTIONCENTER\0" "\x03"
+        "\x00\x00" "420\0" "Protection Center 420\0"
+        "\x00\x00" "500\0" "Protection Center 500\0"
+        "\x00\x00" "675\0" "Protection Center 675\0"
+    "Evolution\0" "\x10"
+        "\x02\x00" "500\0" "Pulsar Evolution 500\0"
+        "\x02\x00" "800\0" "Pulsar Evolution 800\0"
+        "\x02\x00" "1100\0" "Pulsar Evolution 1100\0"
+        "\x02\x00" "1500\0" "Pulsar Evolution 1500\0"
+        "\x02\x00" "2200\0" "Pulsar Evolution 2200\0"
+        "\x02\x00" "3000\0" "Pulsar Evolution 3000\0"
+        "\x02\x00" "3000XL\0" "Pulsar Evolution 3000 XL\0"
+        "\x03\x01" "650\0" "\0"
+        "\x03\x02" "850\0" "\0"
+        "\x03\x03" "1150\0" "\0"
+        "\x03\x04" "S 1250\0" "\0"
+        "\x03\x05" "1550\0" "\0"
+        "\x03\x06" "S 1750\0" "\0"
+        "\x03\x07" "2000\0" "\0"
+        "\x03\x08" "S 2500\0" "\0"
+        "\x03\x09" "S 3000\0" "\0"
+    "Eaton 5P\0" "\x0c"
+        "\x05\x00" "650\0" "5P 650\0"
+        "\x05\x00" "850\0" "5P 850\0"
+        "\x05\x00" "1150\0" "5P 1150\0"
+        "\x05\x00" "1550\0" "5P 1550\0"
+        "\x05\x00" "650iR G2\0" "\0"
+        "\x05\x00" "850iR G2\0" "\0"
+        "\x05\x00" "1150iR G2\0" "\0"
+        "\x05\x00" "1550iR G2\0" "\0"
+        "\x05\x00" "650i G2\0" "\0"
+        "\x05\x00" "850i G2\0" "\0"
+        "\x05\x00" "1150i G2\0" "\0"
+        "\x05\x00" "1550i G2\0" "\0"
+    "Eaton 5PX\0" "\x04"
+        "\x05\x00" "1500\0" "\0"
+        "\x05\x00" "2200\0" "\0"
+        "\x05\x00" "3000\0" "\0"
+        "\x05\x00" "2200i RT3U G2\0" "\0"
+    "Eaton 5SC\0" "\x06"
+        "\x05\x00" "500\0" "\0"
+        "\x05\x00" "750\0" "\0"
+        "\x05\x00" "1000\0" "\0"
+        "\x05\x00" "1500\0" "\0"
+        "\x05\x00" "2200\0" "\0"
+        "\x05\x00" "3000\0" "\0"
+    "Ellipse PRO\0" "\x03"
+        "\x05\x00" "1200\0" "Eaton 5S1200\0"
+        "\x05\x00" "1500\0" "Eaton 5S1500\0"
+        "\x05\x00" "1600\0" "Eaton 5S1600\0"
+    "Eaton 9E\0" "\x0e"
+        "\x09\x00" "1000\0" "9E1000\0"
+        "\x09\x00" "1000i\0" "9E1000i\0"
+        "\x09\x00" "1000iau\0" "9E1000iau\0"
+        "\x09\x00" "1000ir\0" "9E1000ir\0"
+        "\x09\x00" "2000\0" "9E2000\0"
+        "\x09\x00" "2000i\0" "9E2000i\0"
+        "\x09\x00" "2000iau\0" "9E2000iau\0"
+        "\x09\x00" "2000ir\0" "9E2000ir\0"
+        "\x09\x00" "3000\0" "9E3000\0"
+        "\x09\x00" "3000i\0" "9E3000i\0"
+        "\x09\x00" "3000iau\0" "9E3000iau\0"
+        "\x09\x00" "3000ir\0" "9E3000ir\0"
+        "\x09\x00" "3000ixl\0" "9E3000ixl\0"
+        "\x09\x00" "3000ixlau\0" "9E3000ixlau\0"
+    "unknown\0" "\x03"
+        "\x09\x00" "1000\0" "9E1000i (presumed)\0"
+        "\x09\x00" "2000\0" "9E2000i (presumed)\0"
+        "\x09\x00" "3000\0" "9E3000i (presumed)\0"
+    "Eaton 9SX\0" "\x0b"
+        "\x09\x00" "700i\0" "9SX700i\0"
+        "\x09\x00" "1000i\0" "9SX1000i\0"
+        "\x09\x00" "1000im\0" "9SX1000im\0"
+        "\x09\x00" "1500i\0" "9SX1500i\0"
+        "\x09\x00" "2000i\0" "9SX2000i\0"
+        "\x09\x00" "3000i\0" "9SX3000i\0"
+        "\x09\x00" "3000im\0" "9SX3000im\0"
+        "\x09\x00" "1000ir\0" "9SX1000ir\0"
+        "\x09\x00" "1500ir\0" "9SX1500ir\0"
+        "\x09\x00" "2000ir\0" "9SX2000ir\0"
+        "\x09\x00" "3000ir\0" "9SX3000ir\0"
+    "Eaton 9PX\0" "\x08"
+        "\x09\x00" "1000irt2u\0" "9px1000irt2u\0"
+        "\x09\x00" "1500irt2u\0" "9px1500irt2u\0"
+        "\x09\x00" "1500irtm\0" "9px1500irtm\0"
+        "\x09\x00" "2200irt2u\0" "9px2200irt2u\0"
+        "\x09\x00" "2200irt3u\0" "9px2200irt3u\0"
+        "\x09\x00" "3000irt2u\0" "9px3000irt2u\0"
+        "\x09\x00" "3000irt3u\0" "9px3000irt3u\0"
+        "\x09\x00" "3000irtm\0" "9px3000irtm\0"
+    "PULSAR M\0" "\x03"
+        "\x04\x01" "2200\0" "\0"
+        "\x04\x02" "3000\0" "\0"
+        "\x04\x03" "3000 XL\0" "\0"
+    "EX\0" "\x0e"
+        "\x04\x01" "2200\0" "\0"
+        "\x04\x02" "3000\0" "\0"
+        "\x04\x02" "3000 XL\0" "\0"
+        "\x02\x00" "700RT\0" "Pulsar EX 700 RT\0"
+        "\x02\x00" "1000RT\0" "Pulsar EX 1000 RT\0"
+        "\x02\x00" "1500RT\0" "Pulsar EX 1500 RT\0"
+        "\x02\x00" "2200RT\0" "Pulsar EX 2200 RT\0"
+        "\x02\x00" "3200RT\0" "Pulsar EX 3200 RT\0"
+        "\x02\x00" "5RT31\0" "EX 5 RT 3:1\0"
+        "\x02\x00" "7RT31\0" "EX 7 RT 3:1\0"
+        "\x02\x00" "11RT31\0" "EX 11 RT 3:1\0"
+        "\x02\x00" "5RT\0" "EX 5 RT\0"
+        "\x02\x00" "7RT\0" "EX 7 RT\0"
+        "\x02\x00" "11RT\0" "EX 11 RT\0"
+    "PULSAR\0" "\x02"
+        "\x02\x00" "MX4000\0" "Pulsar MX 4000 RT\0"
+        "\x02\x00" "MX5000\0" "Pulsar MX 5000 RT\0"
+    "NOVA AVR\0" "\x05"
+        "\x02\x00" "500\0" "Nova 500 AVR\0"
+        "\x02\x00" "600\0" "Nova 600 AVR\0"
+        "\x02\x00" "625\0" "Nova 625 AVR\0"
+        "\x02\x00" "1100\0" "Nova 1100 AVR\0"
+        "\x02\x00" "1250\0" "Nova 1250 AVR\0"
+    "EXtreme\0" "\x06"
+        "\x02\x00" "700C\0" "Pulsar EXtreme 700C\0"
+        "\x02\x00" "1000C\0" "Pulsar EXtreme 1000C\0"
+        "\x02\x00" "1500C\0" "Pulsar EXtreme 1500C\0"
+        "\x02\x00" "1500CCLA\0" "Pulsar EXtreme 1500C CLA\0"
+        "\x02\x00" "2200C\0" "Pulsar EXtreme 2200C\0"
+        "\x02\x00" "3200C\0" "Pulsar EXtreme 3200C\0"
+    "GALAXY\0" "\x04"
+        "\x02\x00" "3000_10\0" "Galaxy 3000 10 kVA\0"
+        "\x02\x00" "3000_15\0" "Galaxy 3000 15 kVA\0"
+        "\x02\x00" "3000_20\0" "Galaxy 3000 20 kVA\0"
+        "\x02\x00" "3000_30\0" "Galaxy 3000 30 kVA\0"
+    ;
+const uint16_t ups_mge_type_default = 0x0200;
+/* Series (type & 0xFF00) whose UPS.PowerSummary.Voltage is battery.voltage,
+ * and whose UPS.PowerSummary.ConfigVoltage is battery.voltage.nominal. */
+const uint16_t ups_mge_battvolt_series[4] = { 0x0300, 0x0400, 0x0500, 0x0900 };
+const size_t ups_mge_battvolt_series_count = 4;
+const uint16_t ups_mge_battnom_series[4] = { 0x0300, 0x0400, 0x0500, 0x0900 };
+const size_t ups_mge_battnom_series_count = 4;
+/* The one model whose nominal NUT states itself. */
+const uint16_t ups_mge_battnom_fixed_type = 0x0301;
+const float ups_mge_battnom_fixed_volts = 12.0f;

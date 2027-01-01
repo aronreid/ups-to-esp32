@@ -14,6 +14,7 @@
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -39,7 +40,7 @@ static uint32_t        s_cfg_gen;      /* bumped by every settings change */
 
 static uint8_t           s_boot_levels;
 
-static out_log_t s_log[OUT_LOG_N];
+static out_log_t *s_log;         /* OUT_LOG_N of them, from the first entry on */
 static int       s_log_head, s_log_n;
 
 typedef struct {
@@ -170,6 +171,7 @@ static void save_on(void)
 
 static void log_add(int i, uint8_t act, out_src_t src, bool ok)
 {
+    if (!s_log && !(s_log = calloc(OUT_LOG_N, sizeof(*s_log)))) return;
     time_t now = time(NULL);
     out_log_t *e = &s_log[s_log_head];
     e->up_s = (uint32_t)(esp_timer_get_time() / 1000000);
@@ -252,12 +254,6 @@ esp_err_t outputs_init(void)
         s_on[i] = on;
         if (BOARD_HAS_OUTPUTS) setup_pin(i, on);
         if (on) log_add(i, 1, OUT_SRC_BOOT, true);
-        const esp_timer_create_args_t a = {
-            .callback = pulse_end, .arg = (void *)(intptr_t)i, .name = "out_pulse",
-        };
-        /* A failure leaves s_pulse[i] NULL: outputs_press() tries again,
-         * and refuses the press if it still cannot be timed. */
-        if (esp_timer_create(&a, &s_pulse[i]) != ESP_OK) s_pulse[i] = NULL;
     }
     esp_register_shutdown_handler(release_buttons);
     int used = 0;
@@ -368,7 +364,7 @@ esp_err_t outputs_press(int i, out_src_t src, char *why, size_t why_len)
         err = ESP_ERR_NOT_ALLOWED;
     }
     /* The timer that lets go is started before the pin is driven: without
-     * it (not made at start, or not started) the Button would stay pressed
+     * it (not made, or not started) the Button would stay pressed
      * until the next restart. Its callback waits on s_lock, so it cannot
      * run before s_on is set below. */
     if (err == ESP_OK && !s_pulse[i]) {
