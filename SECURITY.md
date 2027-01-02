@@ -51,7 +51,8 @@ What to do:
   can reach it.
 - If a board is lost, stolen or given away, change your Wi-Fi password. If you still
   have it, press BOOT five times first: that clears the Wi-Fi details, the login, the
-  SNMP settings, the HTTPS keys and, on Rev B, the Tailscale identity.
+  SNMP settings, the HTTPS keys and, on Rev B, the Tailscale identity. The Ethernet dev
+  board takes `factory-reset` on its serial console instead.
 - On Rev B, remove the board from your Tailscale admin page when it leaves your hands.
   Use a single-use or expiring key: the board erases it once joined, but holds it until
   then.

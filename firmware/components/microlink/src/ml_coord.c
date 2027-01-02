@@ -2180,7 +2180,7 @@ static int add_endpoints_to_json(microlink_t *ml, cJSON *root) {
     if (!ep_array || !et_array) return 0;
 
     /* LAN endpoint (WiFi STA) */
-    esp_netif_t *sta_netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_t *sta_netif = ml_lan_netif();  /* local patch */
     if (sta_netif) {
         esp_netif_ip_info_t ip_info;
         if (esp_netif_get_ip_info(sta_netif, &ip_info) == ESP_OK && ip_info.ip.addr != 0) {

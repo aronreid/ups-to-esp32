@@ -33,6 +33,12 @@ static const char *TAG = "improv";
 
 #define SCAN_MAX           16
 
+#if CONFIG_IDF_TARGET_ESP32P4
+#define CHIP_NAME          "ESP32-P4"
+#else
+#define CHIP_NAME          "ESP32-S3"
+#endif
+
 /* Half a kilobyte, made when the first byte arrives or the first answer goes
  * out, then kept: most boards never have anything on their serial console. */
 typedef struct {
@@ -177,7 +183,7 @@ static void handle(const uint8_t *data, uint8_t len)
         /* The firmware name is the board's, as the installer's manifests
          * name it, so the installer offers "Update" for the same board. */
         const esp_app_desc_t *app = esp_app_get_description();
-        const char *s[] = { BOARD_NAME, app->version, "ESP32-S3", netmgr_hostname() };
+        const char *s[] = { BOARD_NAME, app->version, CHIP_NAME, netmgr_hostname() };
         send_result(cmd, s, 4);
         break;
     }

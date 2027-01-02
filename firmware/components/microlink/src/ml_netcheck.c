@@ -85,7 +85,7 @@ uint16_t ml_netcheck_pick_best_derp(microlink_t *ml) {
      * link, not the WireGuard tunnel. Critical when exit-node mode has set
      * netif_default to the WG netif — otherwise probes get filtered by the
      * WG AllowedIPs check and never reach the public STUN servers. */
-    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_t *sta = ml_lan_netif();  /* local patch */
     if (sta) {
         esp_netif_ip_info_t ip_info;
         if (esp_netif_get_ip_info(sta, &ip_info) == ESP_OK && ip_info.ip.addr != 0) {

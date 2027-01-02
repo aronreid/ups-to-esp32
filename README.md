@@ -87,7 +87,7 @@ update as before.
 - [Updates](docs/updates.md): signed images and update channels
 - [Firmware](docs/firmware.md): architecture, HID-to-NUT mapping, web API
 - [Building from source](firmware/README.md)
-- [Dev boards](docs/dev-board.md): running on a generic ESP32-S3
+- [Dev boards](docs/dev-board.md): running on a generic ESP32-S3, or a Waveshare ESP32-P4 board with Ethernet and PoE
 - [Hardware](docs/hardware.md): Rev A board, case, spec, pin map, circuit
 - [Schematic](docs/hardware-schematic.md): every Rev A net and pin
 - [Bill of materials](docs/BOM.md): parts and ordering from JLCPCB

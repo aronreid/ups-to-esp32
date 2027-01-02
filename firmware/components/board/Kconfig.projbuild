@@ -68,15 +68,28 @@ config UPSA_BOARD_DEV_S3_PSRAM
         and memory settings are Rev B's and follow them; see that file. An
         N8R8 or N8R2 takes the no-PSRAM choice above.
 
+config UPSA_BOARD_WS_P4_ETH
+    bool "Waveshare ESP32-P4-ETH / ESP32-P4-POE-ETH (build from source)"
+    depends on IDF_TARGET_ESP32P4
+    select UPSA_NET_ETHERNET
+    help
+        Waveshare's ESP32-P4 board with 100 Mbit Ethernet; the POE-ETH is the
+        same board with a PoE module fitted. No radio, so it is set up over
+        its cable. The UPS goes on the 4-pin USB connector (J3), whose 5 V is
+        not switched. Gets Rev B's features. Build it with
+        sdkconfig.defaults.revb then sdkconfig.defaults.ws-p4-eth; see that
+        file, and docs/dev-board.md.
+
 endchoice
 
-# Boards with Rev B's module (N16R8: 8 MB octal PSRAM, 16 MB flash): what
-# Tailscale, HTTPS and the outage log need. Not user-visible. Rev B, and the
-# PSRAM dev board that takes Rev B's flash layout and memory settings.
+# Boards with Rev B's module (N16R8: 8 MB octal PSRAM, 16 MB flash) or better:
+# what Tailscale, HTTPS and the outage log need. Not user-visible. Rev B, and
+# the boards that take Rev B's flash layout and memory settings.
 config UPSA_BOARD_PSRAM_CLASS
     bool
     default y if UPSA_BOARD_REV_B
     default y if UPSA_BOARD_DEV_S3_PSRAM
+    default y if UPSA_BOARD_WS_P4_ETH
 
 # The network is wired Ethernet instead of Wi-Fi. Not user-visible: a fact about
 # the board. Boards without a radio cannot offer a setup access point either.

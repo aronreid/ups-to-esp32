@@ -6,14 +6,16 @@
  * OLED is a second firmware IDENTITY on the same PCB, for a VCC-first display
  * module; it is not a second board. The two DEV_S3 targets are generic
  * ESP32-S3 boards people flash themselves (docs/dev-board.md): build from
- * source only, never released, never offered an update.
+ * source only, never released, never offered an update. So is WS_P4_ETH, the
+ * Waveshare ESP32-P4-ETH and ESP32-P4-POE-ETH.
  *
  * Every pin the application touches is named here. Application code must not
  * contain GPIO numbers, so that a future board is a new block below and
  * nothing else.
  *
- * GPIO19/20 (USB D-/D+) are deliberately absent. They are fixed by silicon and
- * are owned by the usb_host peripheral, not by us.
+ * GPIO19/20 (USB D-/D+ on the S3) are deliberately absent. They are fixed by
+ * silicon and are owned by the usb_host peripheral, not by us. The P4's
+ * high-speed USB pins are not GPIOs at all.
  */
 #ifndef UPSA_BOARD_H
 #define UPSA_BOARD_H
@@ -166,6 +168,48 @@
 /* No Outputs: nothing is known about what a dev board's pins are wired to. */
 #define BOARD_HAS_OUTPUTS       0
 
+#elif defined(CONFIG_UPSA_BOARD_WS_P4_ETH)
+
+/* Waveshare ESP32-P4-ETH, and the ESP32-P4-POE-ETH, which is the same PCB with
+ * a PoE module fitted. Pins from Waveshare's schematic (Rev1.1, 2025-08-12).
+ * ESP32-P4 with 32 MB PSRAM in the package, 32 MB flash, IP101GRI PHY, no
+ * radio. The UPS goes on J3, the 4-pin MX1.25 connector: 5 V, D-, D+, GND,
+ * wired to the P4's high-speed OTG port. J3's 5 V is the board's own 5 V rail,
+ * with no switch and no fault line, so a wedged UPS is recovered by
+ * re-enumeration only, as on the S3 dev boards.
+ *
+ * Build from source only, like the S3 dev boards: its own OTA target and
+ * image name, and none is published. */
+#define BOARD_NAME              "Waveshare ESP32-P4-ETH"
+#define BOARD_OTA_TARGET        "ws-p4-eth"
+#define BOARD_IMAGE_NAME        "ups-adaptor-ws-p4-eth"
+#define BOARD_PIN_VBUS_EN       GPIO_NUM_NC  /* no load switch: VBUS is wired */
+#define BOARD_PIN_VBUS_FAULT    GPIO_NUM_NC
+#define BOARD_PIN_LED_STATUS    GPIO_NUM_NC  /* only a power LED, hardwired */
+#define BOARD_PIN_LED_FAULT     GPIO_NUM_NC
+#define BOARD_PIN_I2C_SDA       GPIO_NUM_7   /* unused: no display on this target */
+#define BOARD_PIN_I2C_SCL       GPIO_NUM_8
+/* BOOT is on GPIO35, which is also RMII TXD1. Once Ethernet runs the pin
+ * carries transmit data, which would read as presses, and five of those are a
+ * factory reset. So this board has no button as far as the firmware is
+ * concerned; "factory-reset" on the serial console does its job (main.c). */
+#define BOARD_PIN_FACTORY_BTN   GPIO_NUM_NC
+#define BOARD_HAS_FACTORY_BTN   0
+#define BOARD_HAS_VBUS_SWITCH   0
+#define BOARD_HAS_VBUS_FAULT    0
+#define BOARD_HAS_STATUS_LEDS   0
+#define BOARD_HAS_OUTPUTS       0
+/* The PHY, for netmgr_eth.c. The RMII data pins are ESP-IDF's P4 defaults, as
+ * wired here: TX_EN 49, TXD0 34, TXD1 35, CRS_DV 28, RXD0 29, RXD1 30. */
+#define BOARD_ETH_PIN_MDC       GPIO_NUM_31
+#define BOARD_ETH_PIN_MDIO      GPIO_NUM_52
+#define BOARD_ETH_PIN_RESET     GPIO_NUM_51
+#define BOARD_ETH_PIN_REFCLK    GPIO_NUM_50  /* 50 MHz, from the PHY */
+#define BOARD_ETH_PHY_ADDR      1            /* AD0 pulled up, AD3 down */
+#if !defined(CONFIG_ESPTOOLPY_FLASHSIZE_16MB) || !defined(CONFIG_SPIRAM_MODE_HEX)
+#error "The Waveshare P4 board needs sdkconfig.defaults.revb then sdkconfig.defaults.ws-p4-eth (see that file)"
+#endif
+
 #else
 #error "No target board selected. Run idf.py menuconfig -> My UPS Pal board."
 #endif
@@ -183,6 +227,12 @@
 #ifndef BOARD_OLED_SDA
 #define BOARD_OLED_SDA          BOARD_PIN_I2C_SDA
 #define BOARD_OLED_SCL          BOARD_PIN_I2C_SCL
+#endif
+
+/* A button the firmware can read while it runs. Every board but one: there
+ * the BOOT pin belongs to Ethernet. */
+#ifndef BOARD_HAS_FACTORY_BTN
+#define BOARD_HAS_FACTORY_BTN   1
 #endif
 
 /* The MAC that names this board in the fleet heartbeat and on the status page:
@@ -214,7 +264,8 @@ esp_err_t board_vbus_cycle(void);
  * Always false where the board has no FLAG line. */
 bool board_vbus_fault(void);
 
-/* True while the factory-reset button is held (active low). */
+/* True while the factory-reset button is held (active low). Always false where
+ * the board has none (BOARD_HAS_FACTORY_BTN). */
 bool board_factory_button_pressed(void);
 
 /* Coarse device state, shown on two plain LEDs.

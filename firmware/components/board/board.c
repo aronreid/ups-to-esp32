@@ -140,6 +140,7 @@ esp_err_t board_init(void)
     gpio_set_level(BOARD_PIN_LED_FAULT, 0);
 #endif
 
+#if BOARD_HAS_FACTORY_BTN
     gpio_config_t btn = {
         .pin_bit_mask = 1ULL << BOARD_PIN_FACTORY_BTN,
         .mode         = GPIO_MODE_INPUT,
@@ -148,6 +149,7 @@ esp_err_t board_init(void)
         .intr_type    = GPIO_INTR_DISABLE,
     };
     ESP_ERROR_CHECK(gpio_config(&btn));
+#endif
 
 #if BOARD_HAS_STATUS_LEDS
     const esp_timer_create_args_t led = { .callback = led_tick, .name = "led" };
@@ -213,5 +215,9 @@ bool board_vbus_fault(void)
 
 bool board_factory_button_pressed(void)
 {
+#if BOARD_HAS_FACTORY_BTN
     return gpio_get_level(BOARD_PIN_FACTORY_BTN) == 0;  /* active low */
+#else
+    return false;
+#endif
 }
